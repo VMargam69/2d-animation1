@@ -36,12 +36,13 @@ import com.example.engine.FullBodyAnimationDef
 import com.example.model.*
 import com.example.ui.components.CharacterPreviewCanvas
 import com.example.ui.components.FullBodySilhouetteCanvas
+import com.example.ui.components.StudioSilhouettePalette
 import com.example.ui.theme.*
 import java.util.Locale
 
-private val SilhouetteCardSurface = Color(0xFF141820)
-private val SilhouetteCardBorder = Color(0xFF232A38)
-private val OrientationTabActiveBg = Color(0xFFF8FAFC)
+private val SilhouetteCardSurface = StudioSilhouettePalette.CardSurface
+private val SilhouetteCardBorder = StudioSilhouettePalette.CardBorder
+private val OrientationTabActiveBg = Color(0xFFFFFFFF)
 private val OrientationTabActiveFg = Color(0xFF0E1117)
 
 private val OrientationTabOrder: List<CharacterOrientation> = listOf(
@@ -517,13 +518,13 @@ private fun FullBodyAnimationSilhouetteCard(
         border = BorderStroke(1.dp, SilhouetteCardBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .height(176.dp)
+            .height(184.dp)
             .testTag("anim_card_${definition.id}")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -547,12 +548,12 @@ private fun FullBodyAnimationSilhouetteCard(
             // Clean Animation Title Below Silhouette
             Text(
                 text = definition.name,
-                color = StudioTextPrimary,
-                fontSize = 12.5.sp,
+                color = Color(0xFFCBD5E1),
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
-                lineHeight = 15.sp,
+                lineHeight = 14.5.sp,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth()
             )

@@ -21,15 +21,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -43,7 +39,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.*
 import com.example.model.*
-import com.example.ui.theme.*
+import com.example.ui.components.StudioSilhouettePalette
+import com.example.ui.components.drawRefinedSilhouetteFace
+import com.example.ui.components.drawSculptedBezierLimb
+import com.example.ui.components.drawSculptedHumanHeadSilhouette
+import com.example.ui.components.drawSculptedSilhouetteHand
+import com.example.ui.components.drawSculptedSilhouetteShoe
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
@@ -52,17 +53,14 @@ import kotlin.math.min
 import kotlin.math.sin
 
 // Reference Matte-Dark Control Palette
-private val ControlBg = Color(0xFF121316)
-private val ControlCardBg = Color(0xFF181A1E)
-private val ControlCardSelectedBg = Color(0xFF1D2433)
-private val ControlBorder = Color(0xFF26282E)
-private val ControlDivider = Color(0xFF21242B)
+private val ControlBg = Color(0xFF0E1015)
+private val ControlCardBg = StudioSilhouettePalette.CardSurface
+private val ControlCardSelectedBg = StudioSilhouettePalette.CardSelectedSurface
+private val ControlBorder = StudioSilhouettePalette.CardBorder
+private val ControlDivider = Color(0xFF1F232C)
 private val ControlBlue = Color(0xFF3B82F6)
 private val ControlTextPrimary = Color(0xFFF3F4F6)
 private val ControlTextSecondary = Color(0xFF9CA3AF)
-private val SilhouetteWhite = Color(0xFFF5F6F8)
-private val SilhouetteSoftWhite = Color(0xFFE5E7EB)
-private val SilhouetteInk = Color(0xFF14161A)
 
 /**
  * Pure JVM-testable helper computing the 2D silhouette limb endpoints for a [ModularActionSample].
@@ -808,7 +806,7 @@ private fun LiveSilhouetteActionCard(
                     accent = ControlBlue,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(74.dp)
+                        .height(86.dp)
                 )
 
                 Text(
@@ -869,7 +867,7 @@ fun LiveSilhouettePreviewCanvas(
         val geom = SilhouettePreviewGeometryBuilder.build(action, sample, w, h)
 
         when (action.track) {
-            ModularActionTrack.FACIAL -> drawIsolatedHeadSilhouette(geom, sample)
+            ModularActionTrack.FACIAL -> drawIsolatedHeadSilhouette(action, geom, sample)
             ModularActionTrack.HANDS -> drawIsolatedArmsSilhouette(geom, sample)
             ModularActionTrack.LEGS -> drawIsolatedLegsSilhouette(geom, sample)
         }
@@ -877,25 +875,38 @@ fun LiveSilhouettePreviewCanvas(
 }
 
 /**
- * Isolated sculpted white cartoon head ONLY (matching Reference Screenshot 1):
- * Rounded hair crest, subtle ear nub, crisp dark eyebrows, expressive eyes with gaze/blink/arcs,
- * nose mark, expressive mouth with teeth/tongue details, and head turn for left/right/behind.
+ * Studio-grade sculpted white cartoon head silhouette ONLY:
+ * Textured short wavy hair crown, both perspective-accurate ears, tapered cheekbone-to-jawline-to-chin,
+ * and detailed `#14171F` ink face art (tapered eyebrows, upper-lid almond eyes with iris + catchlight,
+ * subtle nose bridge/tip, and lip-contoured mouths with teeth).
  */
 private fun DrawScope.drawIsolatedHeadSilhouette(
+    action: ModularActionDef,
     g: SilhouetteRigGeometry,
     sample: ModularActionSample
 ) {
-    val r = g.headRadius.coerceAtLeast(10f)
+    val r = g.headRadius.coerceAtLeast(11f)
     val cx = g.headCenterX
-    val cy = g.headCenterY
+    val cy = g.headCenterY + r * 0.06f
     val style = sample.silhouetteStyle
 
     val headTurnX = when (style) {
         "head_turn_left" -> -0.26f
         "head_turn_right" -> 0.26f
         "head_turn_behind" -> 0.34f
-        else -> (sample.gazeX * 0.10f).coerceIn(-0.18f, 0.18f)
+        else -> (sample.gazeX * 0.08f).coerceIn(-0.14f, 0.14f)
     }
+    val headOrientation = when (style) {
+        "head_turn_behind" -> CharacterOrientation.BACK
+        "head_turn_left", "head_turn_right" -> CharacterOrientation.THREE_QUARTER_FRONT
+        else -> CharacterOrientation.FRONT
+    }
+    val isDoubt = action.name.contains("Doubt", ignoreCase = true) ||
+        action.name.contains("Question", ignoreCase = true) ||
+        action.name.contains("Think", ignoreCase = true)
+
+    val rx = r * 0.86f
+    val ry = r * 0.99f
 
     withTransform({
         rotate(degrees = g.headTiltDeg.coerceIn(-22f, 22f), pivot = Offset(cx, cy))
@@ -905,268 +916,68 @@ private fun DrawScope.drawIsolatedHeadSilhouette(
             pivot = Offset(cx, cy)
         )
     }) {
-        // Subtle back/side ear nub
-        val earSide = if (headTurnX >= 0f) -1f else 1f
-        drawOval(
-            color = SilhouetteSoftWhite,
-            topLeft = Offset(cx + earSide * r * 0.88f - r * 0.16f, cy - r * 0.12f),
-            size = Size(r * 0.32f, r * 0.42f)
+        drawSculptedHumanHeadSilhouette(
+            cx = cx,
+            cy = cy,
+            rx = rx,
+            ry = ry,
+            orientation = headOrientation,
+            headTurnNormalized = headTurnX,
+            fillColor = StudioSilhouettePalette.PureWhite,
+            separatorColor = null,
+            showEarDetail = true
         )
 
-        // Sculpted cartoon head contour (slightly taller jaw + rounded hair crown)
-        val headPath = Path().apply {
-            moveTo(cx - r * 0.84f, cy - r * 0.18f)
-            cubicTo(
-                cx - r * 0.90f, cy - r * 0.94f,
-                cx - r * 0.30f, cy - r * 1.10f,
-                cx + r * 0.08f, cy - r * 1.06f
-            )
-            cubicTo(
-                cx + r * 0.66f, cy - r * 1.04f,
-                cx + r * 0.94f, cy - r * 0.72f,
-                cx + r * 0.88f, cy - r * 0.12f
-            )
-            cubicTo(
-                cx + r * 0.86f, cy + r * 0.56f,
-                cx + r * 0.44f, cy + r * 0.98f,
-                cx, cy + r * 0.98f
-            )
-            cubicTo(
-                cx - r * 0.46f, cy + r * 0.98f,
-                cx - r * 0.84f, cy + r * 0.54f,
-                cx - r * 0.84f, cy - r * 0.18f
-            )
-            close()
-        }
-        drawPath(path = headPath, color = SilhouetteWhite)
-
-        // If turned almost fully behind, show minimal hair contour lines only
         if (style == "head_turn_behind") {
             drawArc(
-                color = SilhouetteInk.copy(alpha = 0.25f),
+                color = StudioSilhouettePalette.FaceInk.copy(alpha = 0.22f),
                 startAngle = 210f,
                 sweepAngle = 115f,
                 useCenter = false,
-                topLeft = Offset(cx - r * 0.55f, cy - r * 0.68f),
-                size = Size(r * 1.10f, r * 0.78f),
-                style = Stroke(width = (r * 0.07f).coerceAtLeast(1.2f), cap = StrokeCap.Round)
+                topLeft = Offset(cx - rx * 0.55f, cy - ry * 0.62f),
+                size = Size(rx * 1.10f, ry * 0.72f),
+                style = Stroke(width = (r * 0.065f).coerceAtLeast(1.1f), cap = StrokeCap.Round)
             )
             return@withTransform
         }
 
-        val fcx = cx + headTurnX * r
-        val eyeDx = r * 0.30f
-        val eyeY = cy - r * 0.06f + sample.gazeY * r * 0.10f
-        val gazeShiftX = sample.gazeX * r * 0.12f
-        val isClosed = sample.blinkOverride == true || sample.eyeShapeOverride == EyeShapeOverride.CLOSED_SLEEP
-        val isHappyArc = sample.eyeShapeOverride == EyeShapeOverride.HAPPY_ARC
-        val isWide = sample.eyeShapeOverride == EyeShapeOverride.WIDE_SHOCK
-        val isSquint = sample.eyeShapeOverride == EyeShapeOverride.SQUINT_ANGRY
-        val isWinkRight = sample.eyeShapeOverride == EyeShapeOverride.WINK_RIGHT
-
-        // Eyebrows (crisp cartoon strokes)
-        val browY = eyeY - r * 0.28f
-        val browTilt = when (sample.eyebrowShapeOverride) {
-            EyebrowShapeOverride.FURROWED_ANGRY -> r * 0.12f
-            EyebrowShapeOverride.WORRIED_SAD -> -r * 0.11f
-            EyebrowShapeOverride.RAISED_SURPRISE -> -r * 0.14f
+        val fcx = cx + headTurnX * rx * 0.78f
+        val effectiveExpression = sample.expressionOverride ?: FacialExpression.AUTO
+        val isSmile = sample.mouthShapeOverride == MouthShapeOverride.SMILE ||
+            effectiveExpression == FacialExpression.HAPPY ||
+            action.name.contains("Happy", ignoreCase = true) ||
+            action.name.contains("Smile", ignoreCase = true)
+        val mouthOpenAmt = when (sample.mouthShapeOverride) {
+            MouthShapeOverride.TALK_AA, MouthShapeOverride.OPEN_LAUGH -> 0.72f
+            MouthShapeOverride.TALK_EE -> 0.28f
             else -> 0f
         }
-        val browLift = when (sample.eyebrowShapeOverride) {
-            EyebrowShapeOverride.RAISED_SURPRISE -> -r * 0.08f
-            EyebrowShapeOverride.FURROWED_ANGRY -> r * 0.04f
-            else -> 0f
-        }
-        listOf(-1f, 1f).forEach { side ->
-            val bx = fcx + side * eyeDx
-            val innerX = bx - side * r * 0.15f
-            val outerX = bx + side * r * 0.17f
-            val innerY = browY + browLift + browTilt
-            val outerY = browY + browLift - browTilt * 0.45f
-            drawLine(
-                color = SilhouetteInk,
-                start = Offset(innerX, innerY),
-                end = Offset(outerX, outerY),
-                strokeWidth = (r * 0.115f).coerceAtLeast(1.8f),
-                cap = StrokeCap.Round
-            )
-        }
 
-        // Eyes (expressive crisp dark ink)
-        listOf(-1f, 1f).forEach { side ->
-            val ex = fcx + side * eyeDx + gazeShiftX
-            val closedHere = isClosed || (isWinkRight && side > 0f)
-            when {
-                closedHere -> {
-                    drawArc(
-                        color = SilhouetteInk,
-                        startAngle = 15f,
-                        sweepAngle = 150f,
-                        useCenter = false,
-                        topLeft = Offset(ex - r * 0.15f, eyeY - r * 0.06f),
-                        size = Size(r * 0.30f, r * 0.16f),
-                        style = Stroke(width = (r * 0.10f).coerceAtLeast(1.6f), cap = StrokeCap.Round)
-                    )
-                }
-                isHappyArc -> {
-                    drawArc(
-                        color = SilhouetteInk,
-                        startAngle = 195f,
-                        sweepAngle = 150f,
-                        useCenter = false,
-                        topLeft = Offset(ex - r * 0.15f, eyeY - r * 0.09f),
-                        size = Size(r * 0.30f, r * 0.22f),
-                        style = Stroke(width = (r * 0.10f).coerceAtLeast(1.6f), cap = StrokeCap.Round)
-                    )
-                }
-                else -> {
-                    val ew = when {
-                        isWide -> r * 0.15f
-                        isSquint -> r * 0.13f
-                        else -> r * 0.12f
-                    }
-                    val eh = when {
-                        isWide -> r * 0.17f
-                        isSquint -> r * 0.075f
-                        else -> r * 0.13f
-                    }
-                    drawOval(
-                        color = SilhouetteInk,
-                        topLeft = Offset(ex - ew, eyeY - eh),
-                        size = Size(ew * 2f, eh * 2f)
-                    )
-                    if (!isSquint) {
-                        drawCircle(
-                            color = SilhouetteWhite,
-                            radius = (r * 0.04f).coerceAtLeast(0.8f),
-                            center = Offset(ex + ew * 0.28f, eyeY - eh * 0.28f)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Subtle cartoon nose mark
-        val noseY = cy + r * 0.16f
-        drawArc(
-            color = SilhouetteInk.copy(alpha = 0.65f),
-            startAngle = 25f,
-            sweepAngle = 130f,
-            useCenter = false,
-            topLeft = Offset(fcx - r * 0.07f, noseY - r * 0.05f),
-            size = Size(r * 0.14f, r * 0.11f),
-            style = Stroke(width = (r * 0.065f).coerceAtLeast(1.1f), cap = StrokeCap.Round)
+        drawRefinedSilhouetteFace(
+            fcx = fcx,
+            cy = cy + ry * 0.04f,
+            rx = rx,
+            ry = ry,
+            expression = effectiveExpression,
+            eyeOverride = sample.eyeShapeOverride ?: EyeShapeOverride.AUTO,
+            eyebrowOverride = sample.eyebrowShapeOverride ?: EyebrowShapeOverride.AUTO,
+            mouthOverride = sample.mouthShapeOverride ?: MouthShapeOverride.AUTO,
+            blinkClosed = sample.blinkOverride == true,
+            mouthOpen = mouthOpenAmt,
+            happySmile = isSmile,
+            gazeX = sample.gazeX,
+            gazeY = sample.gazeY,
+            isSide = false,
+            detailed = true,
+            isDoubtAsymmetric = isDoubt
         )
-
-        // Expressive Mouth
-        val my = cy + r * 0.44f
-        when (sample.mouthShapeOverride) {
-            MouthShapeOverride.SMILE, MouthShapeOverride.SMIRK -> {
-                drawArc(
-                    color = SilhouetteInk,
-                    startAngle = 15f,
-                    sweepAngle = 150f,
-                    useCenter = false,
-                    topLeft = Offset(fcx - r * 0.24f, my - r * 0.14f),
-                    size = Size(r * 0.48f, r * 0.26f),
-                    style = Stroke(width = (r * 0.10f).coerceAtLeast(1.7f), cap = StrokeCap.Round)
-                )
-            }
-            MouthShapeOverride.OPEN_LAUGH, MouthShapeOverride.TALK_AA -> {
-                drawOval(
-                    color = SilhouetteInk,
-                    topLeft = Offset(fcx - r * 0.21f, my - r * 0.11f),
-                    size = Size(r * 0.42f, r * 0.28f)
-                )
-                // Upper teeth hint
-                drawRoundRect(
-                    color = SilhouetteWhite,
-                    topLeft = Offset(fcx - r * 0.14f, my - r * 0.09f),
-                    size = Size(r * 0.28f, r * 0.065f),
-                    cornerRadius = CornerRadius(r * 0.03f, r * 0.03f)
-                )
-            }
-            MouthShapeOverride.SHOCK_O -> {
-                drawOval(
-                    color = SilhouetteInk,
-                    topLeft = Offset(fcx - r * 0.14f, my - r * 0.10f),
-                    size = Size(r * 0.28f, r * 0.28f)
-                )
-            }
-            MouthShapeOverride.TALK_EE, MouthShapeOverride.GRIT_ANGRY -> {
-                drawRoundRect(
-                    color = SilhouetteInk,
-                    topLeft = Offset(fcx - r * 0.24f, my - r * 0.06f),
-                    size = Size(r * 0.48f, r * 0.16f),
-                    cornerRadius = CornerRadius(r * 0.06f, r * 0.06f)
-                )
-                drawLine(
-                    color = SilhouetteWhite,
-                    start = Offset(fcx - r * 0.18f, my + r * 0.02f),
-                    end = Offset(fcx + r * 0.18f, my + r * 0.02f),
-                    strokeWidth = (r * 0.04f).coerceAtLeast(0.8f)
-                )
-            }
-            MouthShapeOverride.FROWN -> {
-                drawArc(
-                    color = SilhouetteInk,
-                    startAngle = 195f,
-                    sweepAngle = 150f,
-                    useCenter = false,
-                    topLeft = Offset(fcx - r * 0.22f, my - r * 0.02f),
-                    size = Size(r * 0.44f, r * 0.22f),
-                    style = Stroke(width = (r * 0.095f).coerceAtLeast(1.6f), cap = StrokeCap.Round)
-                )
-            }
-            else -> {
-                drawLine(
-                    color = SilhouetteInk,
-                    start = Offset(fcx - r * 0.17f, my + r * 0.02f),
-                    end = Offset(fcx + r * 0.17f, my + r * 0.02f),
-                    strokeWidth = (r * 0.09f).coerceAtLeast(1.5f),
-                    cap = StrokeCap.Round
-                )
-            }
-        }
     }
 }
 
 /**
- * Draws a tapered cartoon limb segment (thick at proximal joint, sleeker at distal joint)
- * so arms and legs read like authentic vector character cutouts instead of thin stick lines.
- */
-private fun DrawScope.drawTaperedLimb(
-    start: Offset,
-    end: Offset,
-    startRadius: Float,
-    endRadius: Float,
-    color: Color
-) {
-    val dx = end.x - start.x
-    val dy = end.y - start.y
-    val len = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
-    if (len < 0.5f) {
-        drawCircle(color = color, radius = startRadius, center = start)
-        return
-    }
-    val nx = -dy / len
-    val ny = dx / len
-    val path = Path().apply {
-        moveTo(start.x + nx * startRadius, start.y + ny * startRadius)
-        lineTo(end.x + nx * endRadius, end.y + ny * endRadius)
-        lineTo(end.x - nx * endRadius, end.y - ny * endRadius)
-        lineTo(start.x - nx * startRadius, start.y - ny * startRadius)
-        close()
-    }
-    drawPath(path = path, color = color)
-    drawCircle(color = color, radius = startRadius, center = start)
-    drawCircle(color = color, radius = endRadius, center = end)
-}
-
-/**
- * Isolated white cartoon arms & hands ONLY (NO head, NO torso — matching Reference Screenshots 2 & 3).
- * Auto-fits bounding box to canvas center so raised, crossed, wide, or single-right-arm poses
- * never clip outside the card!
+ * Studio-grade isolated white cartoon arms & 5-finger hands ONLY (NO head, NO torso):
+ * Solid filled Bezier upper-arm sleeves, contoured forearms with wrist cuffs, anatomically clear
+ * gesturing palms / fists / pointing fingers, and `#12151C` dark overlap separator on the foreground arm.
  */
 private fun DrawScope.drawIsolatedArmsSilhouette(
     g: SilhouetteRigGeometry,
@@ -1196,70 +1007,84 @@ private fun DrawScope.drawIsolatedArmsSilhouette(
     val maxY = rawPoints.maxOf { it.y }
     val bboxW = (maxX - minX).coerceAtLeast(14f)
     val bboxH = (maxY - minY).coerceAtLeast(18f)
-    val fitScale = min((size.width * 0.62f) / bboxW, (size.height * 0.72f) / bboxH).coerceIn(0.62f, 1.25f)
+    val fitScale = min((size.width * 0.58f) / bboxW, (size.height * 0.68f) / bboxH).coerceIn(0.62f, 1.20f)
     val bCx = (minX + maxX) * 0.5f
     val bCy = (minY + maxY) * 0.5f
-    val tx = size.width * 0.5f - bCx
-    val ty = size.height * 0.5f - bCy
 
-    fun mapPt(p: Pair<Float, Float>): Offset {
-        return Offset(
-            size.width * 0.5f + (p.first - bCx) * fitScale,
-            size.height * 0.5f + (p.second - bCy) * fitScale
+    fun mapPt(p: Pair<Float, Float>): Offset = Offset(
+        size.width * 0.5f + (p.first - bCx) * fitScale,
+        size.height * 0.48f + (p.second - bCy) * fitScale
+    )
+
+    val baseR = (size.minDimension * 0.095f * fitScale.coerceIn(0.86f, 1.16f)).coerceIn(4.8f, 8.2f)
+    val handType = sample.handPoseOverride ?: HandPoseType.OPEN
+
+    fun drawSculptedArm(
+        sh: Offset,
+        el: Offset,
+        ha: Offset,
+        fillColor: Color,
+        separatorColor: Color?,
+        thumbSideSign: Float
+    ) {
+        drawSculptedBezierLimb(
+            start = sh,
+            end = el,
+            startRadius = baseR * 1.18f,
+            midRadius = baseR * 1.14f,
+            endRadius = baseR * 0.92f,
+            fillColor = fillColor,
+            separatorColor = separatorColor,
+            cuffFlareRatio = 1.0f
+        )
+        drawSculptedBezierLimb(
+            start = el,
+            end = ha,
+            startRadius = baseR * 0.90f,
+            midRadius = baseR * 0.86f,
+            endRadius = baseR * 0.72f,
+            fillColor = fillColor,
+            separatorColor = separatorColor,
+            cuffFlareRatio = 1.14f
+        )
+        drawSculptedSilhouetteHand(
+            wrist = ha,
+            dirX = ha.x - el.x,
+            dirY = ha.y - el.y,
+            handScale = baseR * 0.90f,
+            handPose = handType,
+            thumbSideSign = thumbSideSign,
+            fillColor = fillColor,
+            separatorColor = separatorColor
         )
     }
 
-    val baseR = (size.minDimension * 0.078f * fitScale.coerceIn(0.84f, 1.18f)).coerceIn(3.8f, 6.8f)
-    val handType = sample.handPoseOverride ?: HandPoseType.OPEN
-
-    fun drawArm(sh: Offset, el: Offset, ha: Offset, color: Color) {
-        drawTaperedLimb(sh, el, startRadius = baseR * 1.05f, endRadius = baseR * 0.84f, color = color)
-        drawTaperedLimb(el, ha, startRadius = baseR * 0.82f, endRadius = baseR * 0.62f, color = color)
-        // Sculpted palm / fist / pointing hand silhouette at wrist
-        val dirX = ha.x - el.x
-        val dirY = ha.y - el.y
-        val len = kotlin.math.hypot(dirX.toDouble(), dirY.toDouble()).toFloat().coerceAtLeast(1f)
-        val ux = dirX / len
-        val uy = dirY / len
-        when (handType) {
-            HandPoseType.FIST, HandPoseType.PROP_GRIP -> {
-                drawCircle(color = color, radius = baseR * 0.92f, center = Offset(ha.x + ux * baseR * 0.35f, ha.y + uy * baseR * 0.35f))
-            }
-            HandPoseType.POINT -> {
-                drawCircle(color = color, radius = baseR * 0.75f, center = ha)
-                drawLine(
-                    color = color,
-                    start = ha,
-                    end = Offset(ha.x + ux * baseR * 1.9f, ha.y + uy * baseR * 1.9f),
-                    strokeWidth = baseR * 0.65f,
-                    cap = StrokeCap.Round
-                )
-            }
-            else -> {
-                // Open palm oval + tiny thumb silhouette
-                val palmCenter = Offset(ha.x + ux * baseR * 0.55f, ha.y + uy * baseR * 0.55f)
-                drawCircle(color = color, radius = baseR * 0.88f, center = palmCenter)
-                drawLine(
-                    color = color,
-                    start = palmCenter,
-                    end = Offset(palmCenter.x - uy * baseR * 0.95f, palmCenter.y + ux * baseR * 0.95f),
-                    strokeWidth = baseR * 0.55f,
-                    cap = StrokeCap.Round
-                )
-            }
-        }
-    }
-
     if (!isSingleRight) {
-        drawArm(mapPt(g.leftShoulder), mapPt(g.leftElbow), mapPt(g.leftHand), SilhouetteSoftWhite)
+        drawSculptedArm(
+            sh = mapPt(g.leftShoulder),
+            el = mapPt(g.leftElbow),
+            ha = mapPt(g.leftHand),
+            fillColor = StudioSilhouettePalette.BackLimbWhite,
+            separatorColor = null,
+            thumbSideSign = 1f
+        )
     }
-    drawArm(mapPt(g.rightShoulder), mapPt(g.rightElbow), mapPt(g.rightHand), SilhouetteWhite)
+    drawSculptedArm(
+        sh = mapPt(g.rightShoulder),
+        el = mapPt(g.rightElbow),
+        ha = mapPt(g.rightHand),
+        fillColor = StudioSilhouettePalette.PureWhite,
+        separatorColor = StudioSilhouettePalette.SeparatorDark,
+        thumbSideSign = -1f
+    )
 }
 
 /**
- * Isolated white cartoon legs & shoes ONLY (NO head, NO torso, NO arms).
- * Supports standard walking/standing/kicking/jumping FK pairs plus dedicated sculpted silhouettes
- * for `cross_legged` (palathi), `figure_four` (wall lean), and `seated_profile` (driving/sitting).
+ * Studio-grade isolated white cartoon legs & shoes ONLY (NO head, NO torso, NO arms):
+ * Solid filled tapered thighs, contoured calves/trouser legs, distinct sculpted shoes,
+ * proper anatomical hip separation, and `#12151C` dark overlap contours so crossing legs
+ * (`Angry Fight Leg Part`, `Boat Drive Stand Leg Part`, `cross_legged`, `figure_four`, `seated_profile`)
+ * NEVER flatten into thin wire `X`-sticks.
  */
 private fun DrawScope.drawIsolatedLegsSilhouette(
     g: SilhouetteRigGeometry,
@@ -1267,58 +1092,91 @@ private fun DrawScope.drawIsolatedLegsSilhouette(
 ) {
     val u = size.minDimension
     val cx = size.width * 0.5f
-    val cy = size.height * 0.52f
-    val baseR = (u * 0.090f).coerceIn(4.2f, 7.2f)
+    val cy = size.height * 0.50f
+    val baseR = (u * 0.104f).coerceIn(5.4f, 8.6f)
+    val backColor = StudioSilhouettePalette.BackLimbWhite
+    val frontColor = StudioSilhouettePalette.PureWhite
+    val sep = StudioSilhouettePalette.SeparatorDark
+
+    fun drawTrouserLeg(
+        hip: Offset,
+        knee: Offset,
+        ankle: Offset,
+        legR: Float,
+        fillColor: Color,
+        separatorColor: Color?,
+        shoeView: ShoeAngleView,
+        flipShoe: Boolean = false
+    ) {
+        drawSculptedBezierLimb(
+            start = hip,
+            end = knee,
+            startRadius = legR * 1.32f,
+            midRadius = legR * 1.22f,
+            endRadius = legR * 0.98f,
+            fillColor = fillColor,
+            separatorColor = separatorColor,
+            cuffFlareRatio = 1.0f
+        )
+        drawSculptedBezierLimb(
+            start = knee,
+            end = ankle,
+            startRadius = legR * 0.96f,
+            midRadius = legR * 1.00f,
+            endRadius = legR * 0.82f,
+            fillColor = fillColor,
+            separatorColor = separatorColor,
+            cuffFlareRatio = 1.08f
+        )
+        drawSculptedSilhouetteShoe(
+            ankle = ankle,
+            shinDirX = ankle.x - knee.x,
+            shinDirY = ankle.y - knee.y,
+            shoeScale = legR * 0.92f,
+            shoeView = shoeView,
+            fillColor = fillColor,
+            separatorColor = separatorColor,
+            flipHorizontal = flipShoe
+        )
+    }
 
     when (sample.silhouetteStyle) {
         "cross_legged" -> {
-            // Iconic Indian palathi cross-legged silhouette
-            val hipY = cy - u * 0.14f
-            val lHip = Offset(cx - u * 0.14f, hipY)
-            val rHip = Offset(cx + u * 0.14f, hipY)
-            val lKnee = Offset(cx - u * 0.36f, cy + u * 0.08f)
-            val rKnee = Offset(cx + u * 0.36f, cy + u * 0.08f)
+            // Iconic Indian palathi cross-legged sculpted trouser silhouette
+            val hipY = cy - u * 0.15f
+            val lHip = Offset(cx - u * 0.16f, hipY)
+            val rHip = Offset(cx + u * 0.16f, hipY)
+            val lKnee = Offset(cx - u * 0.37f, cy + u * 0.08f)
+            val rKnee = Offset(cx + u * 0.37f, cy + u * 0.08f)
             val lFoot = Offset(cx + u * 0.14f, cy + u * 0.24f)
             val rFoot = Offset(cx - u * 0.14f, cy + u * 0.26f)
-            drawTaperedLimb(lHip, lKnee, baseR * 1.15f, baseR * 0.88f, SilhouetteSoftWhite)
-            drawTaperedLimb(lKnee, lFoot, baseR * 0.86f, baseR * 0.65f, SilhouetteSoftWhite)
-            drawTaperedLimb(rHip, rKnee, baseR * 1.15f, baseR * 0.88f, SilhouetteWhite)
-            drawTaperedLimb(rKnee, rFoot, baseR * 0.86f, baseR * 0.65f, SilhouetteWhite)
-            drawShoeCap(lFoot, dirRight = true, r = baseR, color = SilhouetteSoftWhite)
-            drawShoeCap(rFoot, dirRight = false, r = baseR, color = SilhouetteWhite)
+            drawTrouserLeg(lHip, lKnee, lFoot, baseR * 0.96f, backColor, null, ShoeAngleView.PROFILE_RIGHT)
+            drawTrouserLeg(rHip, rKnee, rFoot, baseR * 0.96f, frontColor, sep, ShoeAngleView.PROFILE_RIGHT, flipShoe = true)
             return
         }
         "figure_four" -> {
-            // Casual wall-lean crossed-ankle silhouette
-            val lHip = Offset(cx - u * 0.11f, cy - u * 0.30f)
-            val lKnee = Offset(cx - u * 0.12f, cy + u * 0.02f)
-            val lFoot = Offset(cx - u * 0.10f, cy + u * 0.34f)
-            val rHip = Offset(cx + u * 0.11f, cy - u * 0.30f)
-            val rKnee = Offset(cx + u * 0.22f, cy + u * 0.02f)
-            val rFoot = Offset(cx - u * 0.02f, cy + u * 0.28f)
-            drawTaperedLimb(lHip, lKnee, baseR * 1.10f, baseR * 0.85f, SilhouetteSoftWhite)
-            drawTaperedLimb(lKnee, lFoot, baseR * 0.82f, baseR * 0.62f, SilhouetteSoftWhite)
-            drawShoeCap(lFoot, dirRight = false, r = baseR, color = SilhouetteSoftWhite)
-            drawTaperedLimb(rHip, rKnee, baseR * 1.10f, baseR * 0.85f, SilhouetteWhite)
-            drawTaperedLimb(rKnee, rFoot, baseR * 0.82f, baseR * 0.62f, SilhouetteWhite)
-            drawShoeCap(rFoot, dirRight = true, r = baseR, color = SilhouetteWhite)
+            // Casual wall-lean crossed-ankle trouser silhouette with crisp dark leg separation
+            val lHip = Offset(cx - u * 0.13f, cy - u * 0.30f)
+            val lKnee = Offset(cx - u * 0.13f, cy + u * 0.02f)
+            val lFoot = Offset(cx - u * 0.11f, cy + u * 0.33f)
+            val rHip = Offset(cx + u * 0.13f, cy - u * 0.30f)
+            val rKnee = Offset(cx + u * 0.24f, cy + u * 0.02f)
+            val rFoot = Offset(cx - u * 0.01f, cy + u * 0.27f)
+            drawTrouserLeg(lHip, lKnee, lFoot, baseR * 0.94f, backColor, null, ShoeAngleView.FRONT_OUTWARD_LEFT)
+            drawTrouserLeg(rHip, rKnee, rFoot, baseR * 0.94f, frontColor, sep, ShoeAngleView.FRONT_OUTWARD_RIGHT)
             return
         }
         "seated_profile" -> {
-            // Profile seated pair (Car Drive / Bail Gadi / Sitting Chair)
+            // Profile seated pair (Car Drive / Bail Gadi / Sitting Chair) with crisp foreground separation
             val pedalShift = sin(sample.rightLegDelta * PI / 180.0).toFloat() * u * 0.06f
-            val hipBack = Offset(cx - u * 0.26f, cy - u * 0.12f)
-            val hipFront = Offset(cx - u * 0.18f, cy - u * 0.08f)
-            val kneeBack = Offset(cx + u * 0.08f, cy - u * 0.10f)
-            val kneeFront = Offset(cx + u * 0.16f, cy - u * 0.06f)
-            val footBack = Offset(cx + u * 0.14f, cy + u * 0.28f)
-            val footFront = Offset(cx + u * 0.26f + pedalShift, cy + u * 0.26f)
-            drawTaperedLimb(hipBack, kneeBack, baseR * 1.15f, baseR * 0.88f, SilhouetteSoftWhite)
-            drawTaperedLimb(kneeBack, footBack, baseR * 0.84f, baseR * 0.64f, SilhouetteSoftWhite)
-            drawShoeCap(footBack, dirRight = true, r = baseR, color = SilhouetteSoftWhite)
-            drawTaperedLimb(hipFront, kneeFront, baseR * 1.15f, baseR * 0.88f, SilhouetteWhite)
-            drawTaperedLimb(kneeFront, footFront, baseR * 0.84f, baseR * 0.64f, SilhouetteWhite)
-            drawShoeCap(footFront, dirRight = true, r = baseR, color = SilhouetteWhite)
+            val hipBack = Offset(cx - u * 0.28f, cy - u * 0.13f)
+            val hipFront = Offset(cx - u * 0.18f, cy - u * 0.07f)
+            val kneeBack = Offset(cx + u * 0.08f, cy - u * 0.11f)
+            val kneeFront = Offset(cx + u * 0.17f, cy - u * 0.05f)
+            val footBack = Offset(cx + u * 0.14f, cy + u * 0.27f)
+            val footFront = Offset(cx + u * 0.27f + pedalShift, cy + u * 0.25f)
+            drawTrouserLeg(hipBack, kneeBack, footBack, baseR * 0.94f, backColor, null, ShoeAngleView.PROFILE_RIGHT)
+            drawTrouserLeg(hipFront, kneeFront, footFront, baseR * 0.94f, frontColor, sep, ShoeAngleView.PROFILE_RIGHT)
             return
         }
     }
@@ -1338,43 +1196,61 @@ private fun DrawScope.drawIsolatedLegsSilhouette(
     val maxY = rawPoints.maxOf { it.y }
     val bboxW = (maxX - minX).coerceAtLeast(16f)
     val bboxH = (maxY - minY).coerceAtLeast(22f)
-    val fitScale = min((size.width * 0.62f) / bboxW, (size.height * 0.76f) / bboxH).coerceIn(0.62f, 1.18f)
+    val fitScale = min((size.width * 0.60f) / bboxW, (size.height * 0.72f) / bboxH).coerceIn(0.62f, 1.15f)
     val bCx = (minX + maxX) * 0.5f
     val bCy = (minY + maxY) * 0.5f
 
     fun mapPt(p: Pair<Float, Float>): Offset = Offset(
         size.width * 0.5f + (p.first - bCx) * fitScale,
-        size.height * 0.5f + (p.second - bCy) * fitScale
+        size.height * 0.47f + (p.second - bCy) * fitScale
     )
 
-    val lHp = mapPt(g.leftHip)
-    val lKn = mapPt(g.leftKnee)
-    val lFt = mapPt(g.leftFoot)
-    val rHp = mapPt(g.rightHip)
-    val rKn = mapPt(g.rightKnee)
-    val rFt = mapPt(g.rightFoot)
-    val legR = (baseR * fitScale.coerceIn(0.82f, 1.10f)).coerceIn(3.5f, 6.6f)
+    var lHp = mapPt(g.leftHip)
+    var lKn = mapPt(g.leftKnee)
+    var lFt = mapPt(g.leftFoot)
+    var rHp = mapPt(g.rightHip)
+    var rKn = mapPt(g.rightKnee)
+    var rFt = mapPt(g.rightFoot)
+
+    val legR = (baseR * fitScale.coerceIn(0.86f, 1.12f)).coerceIn(5.2f, 8.4f)
+
+    // Ensure clean anatomical hip spacing so thighs never pinch together at the pelvis while preserving exact leg angles
+    val minHipGap = legR * 2.15f
+    val currentHipGap = rHp.x - lHp.x
+    if (currentHipGap < minHipGap) {
+        val shift = (minHipGap - currentHipGap) * 0.5f
+        lHp = Offset(lHp.x - shift, lHp.y)
+        lKn = Offset(lKn.x - shift, lKn.y)
+        lFt = Offset(lFt.x - shift, lFt.y)
+        rHp = Offset(rHp.x + shift, rHp.y)
+        rKn = Offset(rKn.x + shift, rKn.y)
+        rFt = Offset(rFt.x + shift, rFt.y)
+    }
+
+    val leftFacesRight = lFt.x >= lKn.x - 1.5f
+    val rightFacesRight = rFt.x >= rKn.x - 1.5f
 
     // Back leg
-    drawTaperedLimb(lHp, lKn, legR * 1.12f, legR * 0.86f, SilhouetteSoftWhite)
-    drawTaperedLimb(lKn, lFt, legR * 0.84f, legR * 0.64f, SilhouetteSoftWhite)
-    drawShoeCap(lFt, dirRight = (lFt.x >= lKn.x), r = legR, color = SilhouetteSoftWhite)
+    drawTrouserLeg(
+        hip = lHp,
+        knee = lKn,
+        ankle = lFt,
+        legR = legR,
+        fillColor = backColor,
+        separatorColor = null,
+        shoeView = if (abs(lFt.x - lKn.x) < 3f) ShoeAngleView.FRONT_OUTWARD_LEFT else ShoeAngleView.PROFILE_RIGHT,
+        flipShoe = !leftFacesRight && abs(lFt.x - lKn.x) >= 3f
+    )
 
-    // Front leg
-    drawTaperedLimb(rHp, rKn, legR * 1.12f, legR * 0.86f, SilhouetteWhite)
-    drawTaperedLimb(rKn, rFt, legR * 0.84f, legR * 0.64f, SilhouetteWhite)
-    drawShoeCap(rFt, dirRight = (rFt.x >= rKn.x || abs(rFt.x - rKn.x) < 2f), r = legR, color = SilhouetteWhite)
-}
-
-private fun DrawScope.drawShoeCap(ankle: Offset, dirRight: Boolean, r: Float, color: Color) {
-    val dir = if (dirRight) 1f else -1f
-    val shoeW = r * 2.15f
-    val shoeH = r * 1.05f
-    val leftX = if (dir > 0f) ankle.x - r * 0.55f else ankle.x - shoeW + r * 0.55f
-    drawRoundRect(
-        color = color,
-        topLeft = Offset(leftX, ankle.y - shoeH * 0.35f),
-        size = Size(shoeW, shoeH),
-        cornerRadius = CornerRadius(shoeH * 0.5f, shoeH * 0.5f)
+    // Front leg with crisp `#12151C` dark overlap separator contour
+    drawTrouserLeg(
+        hip = rHp,
+        knee = rKn,
+        ankle = rFt,
+        legR = legR,
+        fillColor = frontColor,
+        separatorColor = sep,
+        shoeView = if (abs(rFt.x - rKn.x) < 3f) ShoeAngleView.FRONT_OUTWARD_RIGHT else ShoeAngleView.PROFILE_RIGHT,
+        flipShoe = !rightFacesRight && abs(rFt.x - rKn.x) >= 3f
     )
 }
