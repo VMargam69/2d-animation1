@@ -347,7 +347,11 @@ fun LiveRigPreviewPanel(
                 val nc = composeCanvas.nativeCanvas
                 val minDim = min(size.width, size.height)
                 val rigScale = (minDim / 210f) * previewZoom
-                val basePose = ProceduralRigRenderer.computePose(testAnimation.preset, phase)
+                val basePose = ProceduralRigRenderer.computePose(
+                    preset = testAnimation.preset,
+                    phase = phase,
+                    orientation = poseTemplate.defaultOrientation
+                )
                 val posed = basePose.withOffsets(PoseKeyframeOffsets(), testAnimation.expression, swayDeg = 0f)
 
                 nc.save()

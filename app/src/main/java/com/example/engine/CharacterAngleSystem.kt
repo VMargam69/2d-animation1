@@ -313,4 +313,134 @@ object CharacterAngleSystem {
             }
         }
     }
+
+    /** Orientation-aware upper-arm and forearm angles for natural walking/jogging/running cycles. */
+    data class LocomotionArmAngles(
+        val leftArmDeg: Float,
+        val rightArmDeg: Float,
+        val leftForearmDeg: Float,
+        val rightForearmDeg: Float
+    )
+
+    /** Subtle anatomical shoulder follow-through offset (in scaled canvas pixels) driven by arm swing. */
+    data class ShoulderFollowThrough(
+        val offsetX: Float,
+        val offsetY: Float
+    )
+
+    /**
+     * Computes anatomically accurate, orientation-aware locomotion arm & forearm angles.
+     *
+     * Canvas rotation convention (arm hanging down `(0, +L)` at `0°`):
+     * - Negative degrees (`θ < 0`) rotate counter-clockwise toward `+X` (forward in `3/4 FRONT` & `SIDE`).
+     * - Positive degrees (`θ > 0`) rotate clockwise toward `-X` (backward in `3/4 FRONT` & `SIDE`,
+     *   outward-left in `FRONT`, and forward in `3/4 BACK`).
+     *
+     * Therefore:
+     * - `FRONT` & `BACK`: Arms sway gently vertically/outward along the outer sides of the torso
+     *   (left upper arm `+4°..+10°`, right upper arm `-10°..-4°`; soft forearm bend `4.5°..10.5°`
+     *   opposing the outward splay so wrists stay strictly outside the torso and NEVER cross the chest).
+     * - `3/4 FRONT` & `SIDE`: Smooth opposite-phase pendulum swing (`leftArm` forward when `rightLeg` forward);
+     *   BOTH left and right elbows flex forward toward `+X` (`-forwardFlexDeg..-backFlexDeg`), smoothly
+     *   increasing flexion on the forward swing and relaxing on the back swing.
+     * - `3/4 BACK`: Mirrored sagittal pendulum facing `-X` (both elbows flex forward toward `-X`, `+deg`).
+     */
+    fun computeLocomotionArmPose(
+        orientation: CharacterOrientation,
+        rad: Float,
+        armAmpSagittal: Float,
+        backFlexDeg: Float,
+        forwardFlexDeg: Float,
+        frontMinOutwardDeg: Float = 4.0f,
+        frontMaxOutwardDeg: Float = 10.0f,
+        frontBackFlexDeg: Float = 4.5f,
+        frontForwardFlexDeg: Float = 10.5f
+    ): LocomotionArmAngles {
+        val stride = kotlin.math.sin(rad)
+        // 0.32 rad (~18°) elbow follow-through lag behind shoulder swing so forearm peaks smoothly on forward reach
+        val laggedStride = kotlin.math.sin(rad - 0.32f)
+        val leftForward01 = (0.5f - 0.5f * laggedStride).coerceIn(0f, 1f)
+        val rightForward01 = (0.5f + 0.5f * laggedStride).coerceIn(0f, 1f)
+
+        return when (orientation) {
+            CharacterOrientation.FRONT,
+            CharacterOrientation.BACK -> {
+                val leftOut = frontMinOutwardDeg + (frontMaxOutwardDeg - frontMinOutwardDeg) * leftForward01
+                val rightOut = frontMinOutwardDeg + (frontMaxOutwardDeg - frontMinOutwardDeg) * rightForward01
+                val leftFlex = frontBackFlexDeg + (frontForwardFlexDeg - frontBackFlexDeg) * leftForward01
+                val rightFlex = frontBackFlexDeg + (frontForwardFlexDeg - frontBackFlexDeg) * rightForward01
+                LocomotionArmAngles(
+                    leftArmDeg = leftOut,
+                    rightArmDeg = -rightOut,
+                    leftForearmDeg = -leftFlex,
+                    rightForearmDeg = rightFlex
+                )
+            }
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            CharacterOrientation.SIDE -> {
+                val leftFlex = backFlexDeg + (forwardFlexDeg - backFlexDeg) * leftForward01
+                val rightFlex = backFlexDeg + (forwardFlexDeg - backFlexDeg) * rightForward01
+                LocomotionArmAngles(
+                    leftArmDeg = stride * armAmpSagittal,
+                    rightArmDeg = -stride * armAmpSagittal,
+                    leftForearmDeg = -leftFlex,
+                    rightForearmDeg = -rightFlex
+                )
+            }
+            CharacterOrientation.THREE_QUARTER_BACK -> {
+                val leftFlex = backFlexDeg + (forwardFlexDeg - backFlexDeg) * leftForward01
+                val rightFlex = backFlexDeg + (forwardFlexDeg - backFlexDeg) * rightForward01
+                LocomotionArmAngles(
+                    leftArmDeg = -stride * armAmpSagittal,
+                    rightArmDeg = stride * armAmpSagittal,
+                    leftForearmDeg = leftFlex,
+                    rightForearmDeg = rightFlex
+                )
+            }
+        }
+    }
+
+    /**
+     * Subtle shoulder follow-through translation when the upper arm swings forward/backward,
+     * keeping the shoulder joint organically anchored to the torso without detaching.
+     */
+    fun computeShoulderFollowThrough(
+        orientation: CharacterOrientation,
+        upperArmDeg: Float,
+        rigScale: Float
+    ): ShoulderFollowThrough {
+        val rad = Math.toRadians(upperArmDeg.coerceIn(-90f, 90f).toDouble())
+        val sinA = kotlin.math.sin(rad).toFloat()
+        val absSin = kotlin.math.abs(sinA)
+        return when (orientation) {
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            CharacterOrientation.SIDE -> ShoulderFollowThrough(
+                offsetX = (-sinA * 2.2f * rigScale).coerceIn(-2.8f * rigScale, 2.8f * rigScale),
+                offsetY = -absSin * 1.0f * rigScale
+            )
+            CharacterOrientation.THREE_QUARTER_BACK -> ShoulderFollowThrough(
+                offsetX = (-sinA * 1.8f * rigScale).coerceIn(-2.4f * rigScale, 2.4f * rigScale),
+                offsetY = -absSin * 0.9f * rigScale
+            )
+            CharacterOrientation.FRONT,
+            CharacterOrientation.BACK -> ShoulderFollowThrough(
+                offsetX = 0f,
+                offsetY = -absSin * 0.7f * rigScale
+            )
+        }
+    }
+
+    /**
+     * Resolves anatomically correct thumb orientation for left/right hands across all 5 turnaround angles:
+     * - `FRONT` & `BACK`: thumbs point medially (inward toward body center).
+     * - `THREE_QUARTER_FRONT` & `SIDE`: both thumbs face forward (`+X`).
+     * - `THREE_QUARTER_BACK`: both thumbs face forward (`-X`).
+     */
+    fun resolveHandMirrorThumb(orientation: CharacterOrientation, isLeftArm: Boolean): Boolean = when (orientation) {
+        CharacterOrientation.FRONT,
+        CharacterOrientation.BACK -> isLeftArm
+        CharacterOrientation.THREE_QUARTER_FRONT,
+        CharacterOrientation.SIDE -> true
+        CharacterOrientation.THREE_QUARTER_BACK -> false
+    }
 }

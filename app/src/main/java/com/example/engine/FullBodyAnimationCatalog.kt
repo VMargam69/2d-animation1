@@ -369,7 +369,7 @@ object FullBodyAnimationCatalog {
         orientation: CharacterOrientation = CharacterOrientation.THREE_QUARTER_FRONT
     ): FullBodyMotionSample {
         val p = if (phase.isFinite()) ((phase % 1f) + 1f) % 1f else 0f
-        val raw = evaluateCanonicalPose(def, p)
+        val raw = evaluateCanonicalPose(def, p, orientation)
         return adaptForOrientation(raw, orientation)
     }
 
@@ -443,30 +443,47 @@ object FullBodyAnimationCatalog {
 
     // ────────────────────────── Reusable Biomechanical Helpers ──────────────────────────
 
-    private fun walkBase(
+    private fun walkBaseImpl(
         rad: Float,
         strideAmp: Float = 34f,
-        armAmp: Float = 30f,
+        armAmp: Float = 24f,
         bounceAmp: Float = 6.5f,
         leanDeg: Float = 3.5f,
         kneeLift: Float = 28f,
         foreBase: Float = 14f,
         crouchOffsetY: Float = 0f,
-        def: FullBodyAnimationDef
+        def: FullBodyAnimationDef,
+        orientation: CharacterOrientation,
+        backFlexDeg: Float = (foreBase * 0.45f).coerceIn(4f, 52f),
+        forwardFlexDeg: Float = (foreBase + 10f).coerceIn(backFlexDeg + 6f, 84f),
+        frontMinOutwardDeg: Float = 4.0f,
+        frontMaxOutwardDeg: Float = 10.0f,
+        frontBackFlexDeg: Float = 4.5f,
+        frontForwardFlexDeg: Float = 10.5f
     ): FullBodyMotionSample {
         val stride = sin(rad)
-        val foreLag = sin(rad - 0.52f)
         val doubleBounce = (1f - cos(rad * 2f)) * 0.5f
+        val arms = CharacterAngleSystem.computeLocomotionArmPose(
+            orientation = orientation,
+            rad = rad,
+            armAmpSagittal = armAmp,
+            backFlexDeg = backFlexDeg,
+            forwardFlexDeg = forwardFlexDeg,
+            frontMinOutwardDeg = frontMinOutwardDeg,
+            frontMaxOutwardDeg = frontMaxOutwardDeg,
+            frontBackFlexDeg = frontBackFlexDeg,
+            frontForwardFlexDeg = frontForwardFlexDeg
+        )
         return FullBodyMotionSample(
             bodyBobY = crouchOffsetY - doubleBounce * bounceAmp,
             bodyTiltDeg = leanDeg + stride * 1.5f,
             squashX = 1.015f - doubleBounce * 0.025f,
             squashY = 0.985f + doubleBounce * 0.025f,
             headNodDeg = -doubleBounce * 2.2f,
-            leftArmDeg = stride * armAmp,
-            rightArmDeg = -stride * armAmp,
-            leftForearmDeg = -foreBase - foreLag * 10f,
-            rightForearmDeg = foreBase - foreLag * 10f,
+            leftArmDeg = arms.leftArmDeg,
+            rightArmDeg = arms.rightArmDeg,
+            leftForearmDeg = arms.leftForearmDeg,
+            rightForearmDeg = arms.rightForearmDeg,
             leftLegDeg = -stride * strideAmp,
             rightLegDeg = stride * strideAmp,
             leftKneeDeg = max(0f, sin(rad - 0.35f)) * kneeLift + 4f,
@@ -486,7 +503,46 @@ object FullBodyAnimationCatalog {
     private fun speechWave(rad: Float): Float =
         ((0.5f + 0.5f * sin(rad * 3f)) * (0.65f + 0.35f * sin(rad * 5f + 0.7f))).coerceIn(0f, 1f)
 
-    private fun evaluateCanonicalPose(def: FullBodyAnimationDef, p: Float): FullBodyMotionSample {
+    private fun evaluateCanonicalPose(
+        def: FullBodyAnimationDef,
+        p: Float,
+        orientation: CharacterOrientation = CharacterOrientation.THREE_QUARTER_FRONT
+    ): FullBodyMotionSample {
+        fun walkBase(
+            rad: Float,
+            strideAmp: Float = 34f,
+            armAmp: Float = 24f,
+            bounceAmp: Float = 6.5f,
+            leanDeg: Float = 3.5f,
+            kneeLift: Float = 28f,
+            foreBase: Float = 14f,
+            crouchOffsetY: Float = 0f,
+            defArg: FullBodyAnimationDef = def,
+            backFlexDeg: Float = (foreBase * 0.45f).coerceIn(4f, 52f),
+            forwardFlexDeg: Float = (foreBase + 10f).coerceIn(backFlexDeg + 6f, 84f),
+            frontMinOutwardDeg: Float = 4.0f,
+            frontMaxOutwardDeg: Float = 10.0f,
+            frontBackFlexDeg: Float = 4.5f,
+            frontForwardFlexDeg: Float = 10.5f
+        ): FullBodyMotionSample = walkBaseImpl(
+            rad = rad,
+            strideAmp = strideAmp,
+            armAmp = armAmp,
+            bounceAmp = bounceAmp,
+            leanDeg = leanDeg,
+            kneeLift = kneeLift,
+            foreBase = foreBase,
+            crouchOffsetY = crouchOffsetY,
+            def = defArg,
+            orientation = orientation,
+            backFlexDeg = backFlexDeg,
+            forwardFlexDeg = forwardFlexDeg,
+            frontMinOutwardDeg = frontMinOutwardDeg,
+            frontMaxOutwardDeg = frontMaxOutwardDeg,
+            frontBackFlexDeg = frontBackFlexDeg,
+            frontForwardFlexDeg = frontForwardFlexDeg
+        )
+
         val rad = (p * 2.0 * PI).toFloat()
         val s1 = sin(rad)
         val c1 = cos(rad)
@@ -556,18 +612,58 @@ object FullBodyAnimationCatalog {
             "fb_idle_sad_no_movement" -> base(bodyBobY = 3f, bodyTiltDeg = 5f, headNodDeg = 14f, leftArmDeg = 6f, rightArmDeg = -6f, blinkClosed = blink)
             "fb_idle_angry_no_movement" -> base(bodyBobY = 0f, bodyTiltDeg = 4f, headNodDeg = 5f, leftArmDeg = 22f, rightArmDeg = -22f, leftForearmDeg = -26f, rightForearmDeg = 26f, blinkClosed = false)
 
-            "fb_walk" -> walkBase(rad, 34f, 30f, 6.5f, 3.5f, 28f, 14f, 0f, def)
-            "fb_walking_slowly" -> walkBase(rad, 22f, 18f, 3.8f, 2.5f, 18f, 10f, 1.5f, def)
-            "fb_angry_walk" -> walkBase(rad, 40f, 44f, 9f, 9f, 34f, 34f, 0f, def)
-            "fb_sad_walk" -> walkBase(rad, 20f, 10f, 3.2f, 10f, 16f, 8f, 4f, def).copy(headNodDeg = 16f + s1 * 3f)
-            "fb_proud_walk" -> walkBase(rad, 36f, 36f, 8f, -4.5f, 30f, 20f, -1f, def).copy(headNodDeg = -6f + s2 * 3f, happySmile = true)
+            "fb_walk" -> walkBase(
+                rad, 34f, 24f, 6.5f, 3.5f, 28f, 14f, 0f, def,
+                backFlexDeg = 6f, forwardFlexDeg = 24f,
+                frontMinOutwardDeg = 4.0f, frontMaxOutwardDeg = 10.0f,
+                frontBackFlexDeg = 4.5f, frontForwardFlexDeg = 10.5f
+            )
+            "fb_walking_slowly" -> walkBase(
+                rad, 22f, 16f, 3.8f, 2.5f, 18f, 10f, 1.5f, def,
+                backFlexDeg = 4.5f, forwardFlexDeg = 16f,
+                frontMinOutwardDeg = 3.0f, frontMaxOutwardDeg = 7.5f,
+                frontBackFlexDeg = 4.0f, frontForwardFlexDeg = 8.5f
+            )
+            "fb_angry_walk" -> walkBase(
+                rad, 40f, 32f, 9f, 9f, 34f, 24f, 0f, def,
+                backFlexDeg = 12f, forwardFlexDeg = 34f,
+                frontMinOutwardDeg = 6.0f, frontMaxOutwardDeg = 13.0f,
+                frontBackFlexDeg = 8.0f, frontForwardFlexDeg = 16.0f
+            )
+            "fb_sad_walk" -> walkBase(
+                rad, 20f, 10f, 3.2f, 10f, 16f, 8f, 4f, def,
+                backFlexDeg = 4f, forwardFlexDeg = 12f,
+                frontMinOutwardDeg = 2.5f, frontMaxOutwardDeg = 6.0f,
+                frontBackFlexDeg = 4.0f, frontForwardFlexDeg = 7.5f
+            ).copy(headNodDeg = 16f + s1 * 3f)
+            "fb_proud_walk" -> walkBase(
+                rad, 36f, 28f, 8f, -4.5f, 30f, 18f, -1f, def,
+                backFlexDeg = 8f, forwardFlexDeg = 26f,
+                frontMinOutwardDeg = 5.0f, frontMaxOutwardDeg = 11.5f,
+                frontBackFlexDeg = 5.0f, frontForwardFlexDeg = 11.5f
+            ).copy(headNodDeg = -6f + s2 * 3f, happySmile = true)
             "fb_old_man_walk" -> walkBase(rad, 18f, 10f, 4f, 17f, 18f, 22f, 8f, def).copy(
                 rightArmDeg = -34f + s1 * 12f, rightForearmDeg = 42f - s1 * 8f,
                 leftArmDeg = 12f, leftForearmDeg = -28f, headNodDeg = 12f + s1 * 2f
             )
-            "fb_run" -> walkBase(rad, 62f, 68f, 15.5f, 16f, 46f, 64f, 0f, def)
-            "fb_jogging" -> walkBase(rad, 48f, 50f, 11.5f, 9f, 38f, 48f, 0f, def)
-            "fb_sprint" -> walkBase(rad, 72f, 78f, 17.5f, 22f, 54f, 76f, 0f, def)
+            "fb_run" -> walkBase(
+                rad, 62f, 52f, 15.5f, 16f, 46f, 60f, 0f, def,
+                backFlexDeg = 46f, forwardFlexDeg = 76f,
+                frontMinOutwardDeg = 7.0f, frontMaxOutwardDeg = 17.0f,
+                frontBackFlexDeg = 12.0f, frontForwardFlexDeg = 26.0f
+            )
+            "fb_jogging" -> walkBase(
+                rad, 48f, 38f, 11.5f, 9f, 38f, 44f, 0f, def,
+                backFlexDeg = 34f, forwardFlexDeg = 58f,
+                frontMinOutwardDeg = 6.0f, frontMaxOutwardDeg = 14.0f,
+                frontBackFlexDeg = 10.0f, frontForwardFlexDeg = 22.0f
+            )
+            "fb_sprint" -> walkBase(
+                rad, 72f, 58f, 17.5f, 22f, 54f, 68f, 0f, def,
+                backFlexDeg = 52f, forwardFlexDeg = 84f,
+                frontMinOutwardDeg = 8.0f, frontMaxOutwardDeg = 18.5f,
+                frontBackFlexDeg = 14.0f, frontForwardFlexDeg = 28.0f
+            )
             "fb_sneak_walk" -> walkBase(rad, 28f, 22f, 5f, 18f, 44f, 48f, 14f, def).copy(
                 leftArmDeg = 32f + s1 * 14f, rightArmDeg = -32f - s1 * 14f,
                 leftForearmDeg = -58f, rightForearmDeg = 58f

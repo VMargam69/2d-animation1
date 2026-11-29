@@ -1226,7 +1226,7 @@ object ProceduralRigRenderer {
                 facialExpression = sample.facialExpression
             )
         }
-        val base = computePose(preset, phase)
+        val base = computePose(preset, phase, orientation)
         val adapted = FullBodyAnimationCatalog.adaptForOrientation(
             sample = FullBodyMotionSample(
                 bodyBobY = base.bodyBobY,
@@ -1271,7 +1271,11 @@ object ProceduralRigRenderer {
         )
     }
 
-    internal fun computePose(preset: AnimationPresetType, phase: Float): PoseAngles {
+    internal fun computePose(
+        preset: AnimationPresetType,
+        phase: Float,
+        orientation: CharacterOrientation = CharacterOrientation.THREE_QUARTER_FRONT
+    ): PoseAngles {
         val rad = (phase * 2.0 * PI).toFloat()
         val s1 = sin(rad)
         val c1 = cos(rad)
@@ -1301,18 +1305,28 @@ object ProceduralRigRenderer {
             )
             AnimationPresetType.WALK -> {
                 val stride = sin(rad)
-                val foreLag = sin(rad - 0.55f)
                 val doubleBounce = (1f - cos(rad * 2f)) * 0.5f // 0 at contact, 1 at passing peak
+                val arms = CharacterAngleSystem.computeLocomotionArmPose(
+                    orientation = orientation,
+                    rad = rad,
+                    armAmpSagittal = 24f,
+                    backFlexDeg = 6f,
+                    forwardFlexDeg = 24f,
+                    frontMinOutwardDeg = 4.0f,
+                    frontMaxOutwardDeg = 10.0f,
+                    frontBackFlexDeg = 4.5f,
+                    frontForwardFlexDeg = 10.5f
+                )
                 PoseAngles(
                     bodyBobY = -doubleBounce * 6.5f,
                     bodyTiltDeg = 3.5f + stride * 1.4f,
                     squashX = 1.015f - doubleBounce * 0.025f,
                     squashY = 0.985f + doubleBounce * 0.025f,
                     headNodDeg = -doubleBounce * 2.2f,
-                    leftArmDeg = stride * 30f,
-                    rightArmDeg = -stride * 30f,
-                    leftForearmDeg = -14f - foreLag * 10f,
-                    rightForearmDeg = 14f - foreLag * 10f,
+                    leftArmDeg = arms.leftArmDeg,
+                    rightArmDeg = arms.rightArmDeg,
+                    leftForearmDeg = arms.leftForearmDeg,
+                    rightForearmDeg = arms.rightForearmDeg,
                     leftLegDeg = -stride * 34f,
                     rightLegDeg = stride * 34f,
                     leftKneeDeg = max(0f, sin(rad - 0.35f)) * 28f + 4f,
@@ -1323,18 +1337,28 @@ object ProceduralRigRenderer {
             }
             AnimationPresetType.JOGGING -> {
                 val stride = sin(rad)
-                val foreLag = sin(rad - 0.45f)
                 val doubleBounce = (1f - cos(rad * 2f)) * 0.5f
+                val arms = CharacterAngleSystem.computeLocomotionArmPose(
+                    orientation = orientation,
+                    rad = rad,
+                    armAmpSagittal = 38f,
+                    backFlexDeg = 34f,
+                    forwardFlexDeg = 58f,
+                    frontMinOutwardDeg = 6.0f,
+                    frontMaxOutwardDeg = 14.0f,
+                    frontBackFlexDeg = 10.0f,
+                    frontForwardFlexDeg = 22.0f
+                )
                 PoseAngles(
                     bodyBobY = -doubleBounce * 11.5f,
                     bodyTiltDeg = 9f + stride * 2f,
                     squashX = 1.03f - doubleBounce * 0.05f,
                     squashY = 0.97f + doubleBounce * 0.05f,
                     headNodDeg = -4f - doubleBounce * 3f,
-                    leftArmDeg = stride * 50f,
-                    rightArmDeg = -stride * 50f,
-                    leftForearmDeg = -48f - foreLag * 14f,
-                    rightForearmDeg = 48f - foreLag * 14f,
+                    leftArmDeg = arms.leftArmDeg,
+                    rightArmDeg = arms.rightArmDeg,
+                    leftForearmDeg = arms.leftForearmDeg,
+                    rightForearmDeg = arms.rightForearmDeg,
                     leftLegDeg = -stride * 48f,
                     rightLegDeg = stride * 48f,
                     leftKneeDeg = 22f + max(0f, sin(rad - 0.3f)) * 38f,
@@ -1345,18 +1369,28 @@ object ProceduralRigRenderer {
             }
             AnimationPresetType.RUNNING -> {
                 val stride = sin(rad)
-                val foreLag = sin(rad - 0.40f)
                 val doubleBounce = (1f - cos(rad * 2f)) * 0.5f
+                val arms = CharacterAngleSystem.computeLocomotionArmPose(
+                    orientation = orientation,
+                    rad = rad,
+                    armAmpSagittal = 52f,
+                    backFlexDeg = 46f,
+                    forwardFlexDeg = 76f,
+                    frontMinOutwardDeg = 7.0f,
+                    frontMaxOutwardDeg = 17.0f,
+                    frontBackFlexDeg = 12.0f,
+                    frontForwardFlexDeg = 26.0f
+                )
                 PoseAngles(
                     bodyBobY = -doubleBounce * 16f,
                     bodyTiltDeg = 16f + stride * 2.5f,
                     squashX = 1.045f - doubleBounce * 0.08f,
                     squashY = 0.955f + doubleBounce * 0.08f,
                     headNodDeg = -7f - doubleBounce * 3.5f,
-                    leftArmDeg = stride * 70f,
-                    rightArmDeg = -stride * 70f,
-                    leftForearmDeg = -66f - foreLag * 18f,
-                    rightForearmDeg = 66f - foreLag * 18f,
+                    leftArmDeg = arms.leftArmDeg,
+                    rightArmDeg = arms.rightArmDeg,
+                    leftForearmDeg = arms.leftForearmDeg,
+                    rightForearmDeg = arms.rightForearmDeg,
                     leftLegDeg = -stride * 64f,
                     rightLegDeg = stride * 64f,
                     leftKneeDeg = 32f + max(0f, sin(rad - 0.25f)) * 46f,

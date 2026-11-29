@@ -6051,6 +6051,184 @@ class AnimationEngineTest {
         assertTrue("3/4 FRONT walk must dynamically bring forward-swinging far arm in front (count=$q3FarArmInFrontCount)", q3FarArmInFrontCount >= 4)
         assertTrue("3/4 FRONT walk must keep backward-trailing far arm behind torso (count=$q3FarArmBehindCount)", q3FarArmBehindCount >= 4)
     }
+
+    @Test
+    fun `real-device fix 4 - 2048x2048 4-band SVG viewport scales cleanly at 512px and 2048px without top-left cropping`() {
+        assertEquals("Thumbnail atlas dimension should be 512px", 512, com.example.data.LocalAssetStorage.THUMBNAIL_ATLAS_MAX_DIM)
+
+        val fourQuadrantSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2048 2048" width="2048" height="2048">
+              <rect x="0" y="0" width="1024" height="1024" fill="#E63946"/>
+              <rect x="1024" y="0" width="1024" height="1024" fill="#2A9D8F"/>
+              <rect x="0" y="1024" width="1024" height="1024" fill="#2563EB"/>
+              <rect x="1024" y="1024" width="1024" height="1024" fill="#F4A261"/>
+            </svg>
+        """.trimIndent()
+
+        // Verify AndroidSVG parses the 2048x2048 document cleanly and viewport scaling maps full viewBox 0..2048 -> 0..targetDim
+        val vb = com.example.engine.SvgAtlasRenderer.extractSvgViewBox(fourQuadrantSvg)
+        assertEquals("Source viewBox must remain exact 0 0 2048 2048", "0 0 2048 2048", vb)
+        val vbParts = vb.split(" ").map { it.toFloat() }
+        assertEquals(listOf(0f, 0f, 2048f, 2048f), vbParts)
+
+        // Verify exact 4-quadrant coordinate projection at BOTH 512x512 and 2048x2048 (zero top-left cropping, zero letterbox UV shift)
+        val expectedQuadrantColorBySlot = mapOf(
+            AtlasPartSlot.HEAD to "#E63946",       // Top-Left (u: 0.01..0.24, v: 0.01..0.29)
+            AtlasPartSlot.CHEST_BODY to "#2A9D8F", // Top-Right (u: 0.73..0.99, v: 0.01..0.29)
+            AtlasPartSlot.HAND_OPEN to "#2563EB",  // Bottom-Left (u: 0.01..0.195, v: 0.805..0.99)
+            AtlasPartSlot.PROP_HAND_R to "#F4A261" // Bottom-Right (u: 0.80..0.99, v: 0.805..0.99)
+        )
+
+        fun sampleFourQuadrantSvgColor(svgX: Float, svgY: Float): String {
+            val isRight = svgX >= 1024f
+            val isBottom = svgY >= 1024f
+            return when {
+                !isRight && !isBottom -> "#E63946"
+                isRight && !isBottom -> "#2A9D8F"
+                !isRight && isBottom -> "#2563EB"
+                else -> "#F4A261"
+            }
+        }
+
+        for (targetDim in listOf(512, 2048)) {
+            val spec = com.example.engine.SvgAtlasRenderer.computeViewportSpec(
+                viewBoxMinX = vbParts[0],
+                viewBoxMinY = vbParts[1],
+                viewBoxWidth = vbParts[2],
+                viewBoxHeight = vbParts[3],
+                targetWidth = targetDim,
+                targetHeight = targetDim
+            )
+            assertEquals(2048f, spec.viewBoxWidth, 0.01f)
+            assertEquals(2048f, spec.viewBoxHeight, 0.01f)
+            assertEquals(targetDim, spec.targetWidth)
+            assertEquals(targetDim, spec.targetHeight)
+            assertTrue("1:1 square atlas @ ${targetDim}px must use STRETCH (zero letterbox shift)", spec.isSquareAtlasStretch)
+
+            val scaleX = spec.viewBoxWidth / spec.targetWidth.toFloat()
+            val scaleY = spec.viewBoxHeight / spec.targetHeight.toFloat()
+            val sampledColors = mutableSetOf<String>()
+
+            for ((slot, expectedColor) in expectedQuadrantColorBySlot) {
+                val x = (slot.u0 * targetDim).toInt().coerceIn(0, targetDim - 1)
+                val y = (slot.v0 * targetDim).toInt().coerceIn(0, targetDim - 1)
+                val w = (slot.widthU * targetDim).toInt().coerceIn(1, targetDim - x)
+                val h = (slot.heightV * targetDim).toInt().coerceIn(1, targetDim - y)
+                assertTrue("${slot.name} @ ${targetDim}px must have positive width ($w)", w >= 16)
+                assertTrue("${slot.name} @ ${targetDim}px must have positive height ($h)", h >= 16)
+
+                // Map target bitmap slice center back into SVG viewBox coordinates via spec scale
+                val svgCenterX = spec.viewBoxMinX + (x + w * 0.5f) * scaleX
+                val svgCenterY = spec.viewBoxMinY + (y + h * 0.5f) * scaleY
+                val resolvedColor = sampleFourQuadrantSvgColor(svgCenterX, svgCenterY)
+                assertEquals(
+                    "Slot ${slot.name} @ ${targetDim}px mapped to SVG ($svgCenterX, $svgCenterY) must resolve to $expectedColor",
+                    expectedColor,
+                    resolvedColor
+                )
+                sampledColors.add(resolvedColor)
+            }
+            assertEquals("All 4 quadrants must resolve to 4 distinct colors @ ${targetDim}px", 4, sampledColors.size)
+        }
+    }
+
+    @Test
+    fun `real-device fix 5 - Walk SlowWalk Jogging Run arm and forearm curves stay anatomically natural across frames 0 to 60`() {
+        val frontProfile = com.example.engine.CharacterAngleSystem.profileFor(CharacterOrientation.FRONT, HumanBuildType.STANDARD)
+        val upperLen = 23.0f
+        val foreLen = 24.0f
+
+        fun wristX(shoulderX: Float, upperDeg: Float, foreDeg: Float): Float {
+            val r1 = Math.toRadians(upperDeg.toDouble())
+            val r2 = Math.toRadians((upperDeg + foreDeg).toDouble())
+            val elbowX = shoulderX - upperLen * kotlin.math.sin(r1).toFloat()
+            return elbowX - foreLen * kotlin.math.sin(r2).toFloat()
+        }
+
+        // 1. FRONT view Walk: gentle outward/vertical sway along outer torso sides, NEVER crossing over chest/stomach
+        val walkDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName("fb_walk")!!
+        val slowWalkDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName("fb_walking_slowly")!!
+        val jogDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName("fb_jogging")!!
+        val runDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName("fb_run")!!
+
+        for (frame in 0..60) {
+            val phase = (frame % 24) / 24f
+            val catalogWalk = com.example.engine.FullBodyAnimationCatalog.evaluate(walkDef, phase, CharacterOrientation.FRONT)
+            val legacyWalk = ProceduralRigRenderer.computePoseForClip(AnimationPresetType.WALK, null, phase, CharacterOrientation.FRONT)
+
+            val frontWalkSamples = listOf(
+                Pair("catalog_front_walk", floatArrayOf(catalogWalk.leftArmDeg, catalogWalk.rightArmDeg, catalogWalk.leftForearmDeg, catalogWalk.rightForearmDeg)),
+                Pair("legacy_front_walk", floatArrayOf(legacyWalk.leftArmDeg, legacyWalk.rightArmDeg, legacyWalk.leftForearmDeg, legacyWalk.rightForearmDeg))
+            )
+            for ((label, angles) in frontWalkSamples) {
+                val leftArm = angles[0]
+                val rightArm = angles[1]
+                val leftFore = angles[2]
+                val rightFore = angles[3]
+                assertTrue("$label f=$frame leftArmDeg=$leftArm must sway gently outward in 0..10.5", leftArm in 0f..10.5f)
+                assertTrue("$label f=$frame rightArmDeg=$rightArm must sway gently outward in -10.5..0", rightArm in -10.5f..0f)
+                assertTrue("$label f=$frame |leftForearmDeg|=${kotlin.math.abs(leftFore)} must stay soft in 4..12", kotlin.math.abs(leftFore) in 4f..12f)
+                assertTrue("$label f=$frame |rightForearmDeg|=${kotlin.math.abs(rightFore)} must stay soft in 4..12", kotlin.math.abs(rightFore) in 4f..12f)
+
+                val lWristX = wristX(frontProfile.leftShoulderX, leftArm, leftFore)
+                val rWristX = wristX(frontProfile.rightShoulderX, rightArm, rightFore)
+                assertTrue(
+                    "$label f=$frame left wrist ($lWristX) must stay strictly outside torso (-${frontProfile.waistHalfWidth})",
+                    lWristX < -frontProfile.waistHalfWidth - 3.0f
+                )
+                assertTrue(
+                    "$label f=$frame right wrist ($rWristX) must stay strictly outside torso (+${frontProfile.waistHalfWidth})",
+                    rWristX > frontProfile.waistHalfWidth + 3.0f
+                )
+            }
+
+            // Slow walk, jogging, and running in FRONT must also keep wrists outside torso
+            for (def in listOf(slowWalkDef, jogDef, runDef)) {
+                val sample = com.example.engine.FullBodyAnimationCatalog.evaluate(def, phase, CharacterOrientation.FRONT)
+                val lWristX = wristX(frontProfile.leftShoulderX, sample.leftArmDeg, sample.leftForearmDeg)
+                val rWristX = wristX(frontProfile.rightShoulderX, sample.rightArmDeg, sample.rightForearmDeg)
+                assertTrue("${def.id} FRONT f=$frame left wrist ($lWristX) crossed torso", lWristX < -frontProfile.waistHalfWidth - 2.0f)
+                assertTrue("${def.id} FRONT f=$frame right wrist ($rWristX) crossed torso", rWristX > frontProfile.waistHalfWidth + 2.0f)
+            }
+        }
+
+        // 2. 3/4 FRONT & SIDE views Walk: smooth opposite-phase pendulum (±24°) with BOTH elbows flexing forward (-26°..-4°)
+        for (orientation in listOf(CharacterOrientation.THREE_QUARTER_FRONT, CharacterOrientation.SIDE)) {
+            var minLeftFore = 0f
+            var maxLeftFore = -180f
+            var minRightFore = 0f
+            var maxRightFore = -180f
+            for (frame in 0..60) {
+                val phase = (frame % 24) / 24f
+                val sample = com.example.engine.FullBodyAnimationCatalog.evaluate(walkDef, phase, orientation)
+                assertTrue("$orientation walk f=$frame leftArmDeg=${sample.leftArmDeg} out of ±24.5", sample.leftArmDeg in -24.5f..24.5f)
+                assertTrue("$orientation walk f=$frame rightArmDeg=${sample.rightArmDeg} out of ±24.5", sample.rightArmDeg in -24.5f..24.5f)
+                // Opposite phase: left arm swings forward (<0) when left leg swings back (>0), and vice versa
+                assertTrue("$orientation walk f=$frame leftArm must oppose leftLeg", sample.leftArmDeg * sample.leftLegDeg <= 0.01f)
+                assertTrue("$orientation walk f=$frame rightArm must oppose rightLeg", sample.rightArmDeg * sample.rightLegDeg <= 0.01f)
+                // BOTH forearms must flex FORWARD toward +X (strictly negative degrees, NEVER positive/backward)
+                assertTrue("$orientation walk f=$frame leftForearmDeg=${sample.leftForearmDeg} must bend forward in -26..-4", sample.leftForearmDeg in -26f..-4f)
+                assertTrue("$orientation walk f=$frame rightForearmDeg=${sample.rightForearmDeg} must bend forward in -26..-4", sample.rightForearmDeg in -26f..-4f)
+
+                if (sample.leftForearmDeg < minLeftFore) minLeftFore = sample.leftForearmDeg
+                if (sample.leftForearmDeg > maxLeftFore) maxLeftFore = sample.leftForearmDeg
+                if (sample.rightForearmDeg < minRightFore) minRightFore = sample.rightForearmDeg
+                if (sample.rightForearmDeg > maxRightFore) maxRightFore = sample.rightForearmDeg
+
+                // Slow walk, jogging, and running in 3/4 FRONT / SIDE also keep BOTH forearms flexing forward (< 0°)
+                for (def in listOf(slowWalkDef, jogDef, runDef)) {
+                    val loc = com.example.engine.FullBodyAnimationCatalog.evaluate(def, phase, orientation)
+                    assertTrue("${def.id} $orientation f=$frame leftForearmDeg=${loc.leftForearmDeg} must flex forward (<0)", loc.leftForearmDeg < -3f)
+                    assertTrue("${def.id} $orientation f=$frame rightForearmDeg=${loc.rightForearmDeg} must flex forward (<0)", loc.rightForearmDeg < -3f)
+                }
+            }
+            // Verify forward swing flexes cleanly (18..26°) and back swing relaxes (4..10°)
+            assertTrue("$orientation walk left forward flexion peak ($minLeftFore) should reach -26..-18", minLeftFore in -26f..-18f)
+            assertTrue("$orientation walk left back swing relaxation ($maxLeftFore) should relax to -10..-4", maxLeftFore in -10f..-4f)
+            assertTrue("$orientation walk right forward flexion peak ($minRightFore) should reach -26..-18", minRightFore in -26f..-18f)
+            assertTrue("$orientation walk right back swing relaxation ($maxRightFore) should relax to -10..-4", maxRightFore in -10f..-4f)
+        }
+    }
 }
 
 

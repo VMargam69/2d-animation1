@@ -49,7 +49,7 @@ class LocalAssetStorage(private val context: Context) {
     }
 
     companion object {
-        const val THUMBNAIL_ATLAS_MAX_DIM: Int = 384
+        const val THUMBNAIL_ATLAS_MAX_DIM: Int = 512
         const val STAGE_ATLAS_MAX_DIM: Int = 2048
         const val BUNDLED_BG_MAX_DIM: Int = 1280
     }
@@ -136,8 +136,8 @@ class LocalAssetStorage(private val context: Context) {
     }
 
     private val maxThumbnailAtlasCacheBytes: Int = run {
-        val heapShare = (Runtime.getRuntime().maxMemory() / 16L).toInt().coerceAtLeast(12 * 1024 * 1024)
-        minOf(16 * 1024 * 1024, heapShare)
+        val heapShare = (Runtime.getRuntime().maxMemory() / 12L).toInt().coerceAtLeast(16 * 1024 * 1024)
+        minOf(24 * 1024 * 1024, heapShare)
     }
 
     private val bitmapCache = object : LruCache<String, Bitmap>(maxBitmapCacheBytes) {
@@ -153,7 +153,7 @@ class LocalAssetStorage(private val context: Context) {
         total.coerceAtLeast(1024)
     }
 
-    /** Dedicated lightweight 384px thumbnail slice cache (<0.6 MB per HD SVG character -> 20+ resident simultaneously). */
+    /** Dedicated lightweight 512px thumbnail slice cache (~1.0 MB per HD SVG character -> 16-24 resident simultaneously). */
     private val thumbnailAtlasSlicesCache = BoundedByteCache<Map<AtlasPartSlot, Bitmap>>(maxThumbnailAtlasCacheBytes) { map ->
         var total = 1024
         for (bmp in map.values) {
@@ -374,8 +374,8 @@ class LocalAssetStorage(private val context: Context) {
     }
 
     /**
-     * Lightweight O(1) thumbnail atlas slice lookup (`384px`, <0.6 MB per character) used exclusively by
-     * CharacterLibraryScreen and AnimationLibraryScreen cards so 20+ HD SVG characters stay resident
+     * Lightweight O(1) thumbnail atlas slice lookup (`512px`, ~1.0 MB per character) used exclusively by
+     * CharacterLibraryScreen and AnimationLibraryScreen cards so 16-24 HD SVG characters stay resident
      * simultaneously with zero cache eviction and zero blinking.
      */
     fun getCachedOrSliceAtlasThumbnail(path: String?): Map<AtlasPartSlot, Bitmap>? {
@@ -404,7 +404,7 @@ class LocalAssetStorage(private val context: Context) {
         return null
     }
 
-    /** Blocking lightweight thumbnail decode + normalized slicing (`384px` default, <0.6 MB per character). */
+    /** Blocking lightweight thumbnail decode + normalized slicing (`512px` default, ~1.0 MB per character). */
     fun loadOrSliceAtlasThumbnailBlocking(
         path: String?,
         maxDimension: Int = THUMBNAIL_ATLAS_MAX_DIM

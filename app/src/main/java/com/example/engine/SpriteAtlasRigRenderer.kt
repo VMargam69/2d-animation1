@@ -140,11 +140,14 @@ object SpriteAtlasRigRenderer {
             rightForearmDeg = pose.rightForearmDeg
         )
 
+        val leftFollow = CharacterAngleSystem.computeShoulderFollowThrough(effectiveOrientation, pose.leftArmDeg, s)
+        val rightFollow = CharacterAngleSystem.computeShoulderFollowThrough(effectiveOrientation, pose.rightArmDeg, s)
+
         fun drawLeftAtlasArm() {
             drawArmChain(
                 canvas = canvas,
-                originX = -shoulderSpread,
-                originY = -28f * s,
+                originX = -shoulderSpread + leftFollow.offsetX,
+                originY = -28f * s + leftFollow.offsetY,
                 upperDeg = pose.leftArmDeg,
                 lowerDeg = pose.leftForearmDeg,
                 upperBmp = slices[AtlasPartSlot.L_UPPER_ARM],
@@ -167,8 +170,8 @@ object SpriteAtlasRigRenderer {
         fun drawRightAtlasArm() {
             drawArmChain(
                 canvas = canvas,
-                originX = shoulderSpread,
-                originY = -28f * s,
+                originX = shoulderSpread + rightFollow.offsetX,
+                originY = -28f * s + rightFollow.offsetY,
                 upperDeg = pose.rightArmDeg,
                 lowerDeg = pose.rightForearmDeg,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],

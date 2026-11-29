@@ -91,4 +91,51 @@ class ExampleRobolectricTest {
         val header = firstPng.readBytes().take(4)
         assertEquals(listOf(0x89.toByte(), 0x50.toByte(), 0x4E.toByte(), 0x47.toByte()), header)
     }
+
+    @Test
+    fun `render 2048x2048 4-band SVG atlas at 512px and 2048px preserves all 4 quadrant colors without top-left cropping`() {
+        val fourBandSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2048 2048" width="2048" height="2048">
+              <rect x="0" y="0" width="1024" height="1024" fill="#E63946"/>
+              <rect x="1024" y="0" width="1024" height="1024" fill="#2A9D8F"/>
+              <rect x="0" y="1024" width="1024" height="1024" fill="#2563EB"/>
+              <rect x="1024" y="1024" width="1024" height="1024" fill="#F4A261"/>
+            </svg>
+        """.trimIndent()
+
+        val expectedBySlot = mapOf(
+            AtlasPartSlot.HEAD to Triple(0xE6, 0x39, 0x46),
+            AtlasPartSlot.CHEST_BODY to Triple(0x2A, 0x9D, 0x8F),
+            AtlasPartSlot.HAND_OPEN to Triple(0x25, 0x63, 0xEB),
+            AtlasPartSlot.PROP_HAND_R to Triple(0xF4, 0xA2, 0x61)
+        )
+
+        for (targetDim in listOf(512, 2048)) {
+            val bmp = SvgAtlasRenderer.renderSvgStringToBitmap(fourBandSvg, targetSize = targetDim)
+            assertNotNull("SVG bitmap @ ${targetDim}px must render", bmp)
+            assertEquals(targetDim, bmp!!.width)
+            assertEquals(targetDim, bmp.height)
+
+            val slices = SpriteAtlasEngine.sliceAtlasIntoParts(bmp)
+            bmp.recycle()
+
+            for ((slot, expectedRgb) in expectedBySlot) {
+                val slice = slices[slot]
+                assertNotNull("Slot ${slot.name} @ ${targetDim}px must exist", slice)
+                val px = slice!!.getPixel(slice.width / 2, slice.height / 2)
+                val a = (px ushr 24) and 0xFF
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                assertTrue("Slot ${slot.name} @ ${targetDim}px must be opaque (a=$a)", a > 240)
+                assertTrue(
+                    "Slot ${slot.name} @ ${targetDim}px expected RGB $expectedRgb but got ($r,$g,$b)",
+                    kotlin.math.abs(r - expectedRgb.first) <= 12 &&
+                        kotlin.math.abs(g - expectedRgb.second) <= 12 &&
+                        kotlin.math.abs(b - expectedRgb.third) <= 12
+                )
+            }
+            slices.values.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
 }

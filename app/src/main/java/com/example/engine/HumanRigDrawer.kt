@@ -133,12 +133,15 @@ internal object HumanRigDrawer {
             else -> secondary
         }
 
+        val leftFollow = CharacterAngleSystem.computeShoulderFollowThrough(orientation, pose.leftArmDeg, s)
+        val rightFollow = CharacterAngleSystem.computeShoulderFollowThrough(orientation, pose.rightArmDeg, s)
+
         fun drawLeftArm() {
             val shade = profile.leftArmDepthShade
             drawAnatomicalArm(
                 canvas = canvas,
-                ox = leftShoulderX,
-                oy = -30f * s,
+                ox = leftShoulderX + leftFollow.offsetX,
+                oy = -30f * s + leftFollow.offsetY,
                 upperDeg = pose.leftArmDeg,
                 forearmDeg = pose.leftForearmDeg,
                 s = s,
@@ -148,7 +151,7 @@ internal object HumanRigDrawer {
                 skin = darken(skin, shade),
                 outline = clothOutline,
                 alphaInt = alphaInt,
-                mirrorThumb = true,
+                mirrorThumb = CharacterAngleSystem.resolveHandMirrorThumb(orientation, isLeftArm = true),
                 handPose = handPose,
                 propType = if (propAttachment == PropAttachmentPoint.LEFT_HAND) propType else CharacterPropType.NONE,
                 customPropBitmap = customPropBitmap,
@@ -163,8 +166,8 @@ internal object HumanRigDrawer {
             val shade = profile.rightArmDepthShade
             drawAnatomicalArm(
                 canvas = canvas,
-                ox = rightShoulderX,
-                oy = -30f * s,
+                ox = rightShoulderX + rightFollow.offsetX,
+                oy = -30f * s + rightFollow.offsetY,
                 upperDeg = pose.rightArmDeg,
                 forearmDeg = pose.rightForearmDeg,
                 s = s,
@@ -174,7 +177,7 @@ internal object HumanRigDrawer {
                 skin = darken(skin, shade),
                 outline = clothOutline,
                 alphaInt = alphaInt,
-                mirrorThumb = false,
+                mirrorThumb = CharacterAngleSystem.resolveHandMirrorThumb(orientation, isLeftArm = false),
                 handPose = handPose,
                 propType = if (propAttachment == PropAttachmentPoint.RIGHT_HAND) propType else CharacterPropType.NONE,
                 customPropBitmap = customPropBitmap,

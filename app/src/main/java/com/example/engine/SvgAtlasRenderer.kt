@@ -6,11 +6,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
 import android.util.LruCache
+import com.caverock.androidsvg.PreserveAspectRatio
+import com.caverock.androidsvg.RenderOptions
 import com.caverock.androidsvg.SVG
 import com.example.model.AtlasPartSlot
 import com.example.model.SpriteAtlasRigConfig
 import java.io.File
-import kotlin.math.min
+import kotlin.math.abs
 
 /**
  * Native AndroidSVG renderer & clean SVG sprite-atlas composer.
@@ -23,6 +25,17 @@ object SvgAtlasRenderer {
 
     private const val MAX_SVG_CHARS = 4 * 1024 * 1024 // 4 MB safety cap
     private val parsedSvgCache = LruCache<String, SVG>(24)
+
+    /** Resolved SVG coordinate-space & viewport mapping used when rasterizing an SVG to a target bitmap size. */
+    data class SvgViewportSpec(
+        val viewBoxMinX: Float,
+        val viewBoxMinY: Float,
+        val viewBoxWidth: Float,
+        val viewBoxHeight: Float,
+        val targetWidth: Int,
+        val targetHeight: Int,
+        val isSquareAtlasStretch: Boolean
+    )
 
     fun isSvgPath(path: String?): Boolean {
         if (path.isNullOrBlank()) return false
@@ -87,30 +100,104 @@ object SvgAtlasRenderer {
     }
 
     /**
-     * Renders an [SVG] cleanly into a transparent ARGB_8888 [Bitmap] sized to fit [targetWidth] x [targetHeight]
-     * while preserving aspect ratio (or exact square for 2048/4096 atlases).
+     * Configures [svg]'s document `viewBox`, explicit `documentWidth`/`documentHeight`, and
+     * `PreserveAspectRatio` so AndroidSVG scales the entire vector coordinate space cleanly into
+     * `targetWidth x targetHeight` (never clipping to the top-left corner when the source SVG
+     * declares `width="2048" height="2048"`).
+     *
+     * For 1:1 square character atlases (`viewBoxWidth == viewBoxHeight` and `targetWidth == targetHeight`),
+     * uses [PreserveAspectRatio.STRETCH] so normalized `(u0, v0, u1, v1)` UV slicing in
+     * [SpriteAtlasEngine.sliceAtlasIntoParts] stays 100% aligned with zero letterbox shift.
+     */
+    /**
+     * Pure-Kotlin viewport mapping computation verifying exact `viewBox` -> `targetWidth x targetHeight`
+     * scaling with zero letterbox shift for 1:1 square character atlases.
+     */
+    internal fun computeViewportSpec(
+        viewBoxMinX: Float,
+        viewBoxMinY: Float,
+        viewBoxWidth: Float,
+        viewBoxHeight: Float,
+        targetWidth: Int,
+        targetHeight: Int = targetWidth
+    ): SvgViewportSpec {
+        val w = targetWidth.coerceIn(32, 4096)
+        val h = targetHeight.coerceIn(32, 4096)
+        val vbW = viewBoxWidth.takeIf { it.isFinite() && it > 0f } ?: 2048f
+        val vbH = viewBoxHeight.takeIf { it.isFinite() && it > 0f } ?: 2048f
+        val isSquareAtlasStretch = abs(vbW - vbH) <= 1f && w == h
+        return SvgViewportSpec(
+            viewBoxMinX = viewBoxMinX,
+            viewBoxMinY = viewBoxMinY,
+            viewBoxWidth = vbW,
+            viewBoxHeight = vbH,
+            targetWidth = w,
+            targetHeight = h,
+            isSquareAtlasStretch = isSquareAtlasStretch
+        )
+    }
+
+    internal fun configureSvgForTarget(
+        svg: SVG,
+        targetWidth: Int,
+        targetHeight: Int = targetWidth
+    ): SvgViewportSpec {
+        val w = targetWidth.coerceIn(32, 4096)
+        val h = targetHeight.coerceIn(32, 4096)
+        val existingVb: RectF? = svg.documentViewBox
+        val vbMinX: Float
+        val vbMinY: Float
+        val vbW: Float
+        val vbH: Float
+        if (existingVb != null && existingVb.width() > 0f && existingVb.height() > 0f) {
+            vbMinX = existingVb.left
+            vbMinY = existingVb.top
+            vbW = existingVb.width()
+            vbH = existingVb.height()
+        } else {
+            val docW = svg.documentWidth.takeIf { it.isFinite() && it > 0f } ?: 2048f
+            val docH = svg.documentHeight.takeIf { it.isFinite() && it > 0f } ?: 2048f
+            vbMinX = 0f
+            vbMinY = 0f
+            vbW = docW
+            vbH = docH
+            svg.setDocumentViewBox(vbMinX, vbMinY, vbW, vbH)
+        }
+
+        val spec = computeViewportSpec(vbMinX, vbMinY, vbW, vbH, w, h)
+        val par = if (spec.isSquareAtlasStretch) PreserveAspectRatio.STRETCH else PreserveAspectRatio.LETTERBOX
+        svg.setDocumentWidth(spec.targetWidth.toFloat())
+        svg.setDocumentHeight(spec.targetHeight.toFloat())
+        svg.setDocumentPreserveAspectRatio(par)
+        return spec
+    }
+
+    /**
+     * Renders an [SVG] cleanly into a fresh transparent ARGB_8888 [Bitmap] sized to
+     * [targetWidth] x [targetHeight], scaling the entire SVG `viewBox` into the target viewport.
      */
     fun renderSvgToBitmap(svg: SVG, targetWidth: Int, targetHeight: Int = targetWidth): Bitmap? {
         val w = targetWidth.coerceIn(32, 4096)
         val h = targetHeight.coerceIn(32, 4096)
         return runCatching {
-            val viewBox = svg.documentViewBox
-            val docW = if (viewBox != null && viewBox.width() > 0f) viewBox.width() else svg.documentWidth
-            val docH = if (viewBox != null && viewBox.height() > 0f) viewBox.height() else svg.documentHeight
-            if (viewBox == null && docW > 0f && docH > 0f) {
-                svg.setDocumentViewBox(0f, 0f, docW, docH)
-            }
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(Color.TRANSPARENT)
             val canvas = Canvas(bmp)
-            val renderW = if (docW > 0f) docW else w.toFloat()
-            val renderH = if (docH > 0f) docH else h.toFloat()
-            val scale = min(w.toFloat() / renderW, h.toFloat() / renderH)
-            val drawW = renderW * scale
-            val drawH = renderH * scale
-            val dx = (w - drawW) * 0.5f
-            val dy = (h - drawH) * 0.5f
-            svg.renderToCanvas(canvas, RectF(dx, dy, dx + drawW, dy + drawH))
+            // Synchronize on the shared SVG instance because parsedSvgCache may be read concurrently
+            // by 512px thumbnail workers and 2048px editor stage workers.
+            synchronized(svg) {
+                val spec = configureSvgForTarget(svg, w, h)
+                val par = if (spec.isSquareAtlasStretch) {
+                    PreserveAspectRatio.STRETCH
+                } else {
+                    PreserveAspectRatio.LETTERBOX
+                }
+                val renderOptions = RenderOptions.create()
+                    .viewBox(spec.viewBoxMinX, spec.viewBoxMinY, spec.viewBoxWidth, spec.viewBoxHeight)
+                    .viewPort(0f, 0f, w.toFloat(), h.toFloat())
+                    .preserveAspectRatio(par)
+                svg.renderToCanvas(canvas, renderOptions)
+            }
             bmp
         }.getOrNull()
     }
