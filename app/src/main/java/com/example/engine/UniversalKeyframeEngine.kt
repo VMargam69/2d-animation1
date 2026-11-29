@@ -112,6 +112,7 @@ data class EvaluatedUniversalCharacterState(
     val depthOrder: Int,
     val orientation: CharacterOrientation,
     val animationPreset: AnimationPresetType,
+    val fullBodyAnimationId: String? = null,
     val expression: FacialExpression,
     val facialPresetId: String?,
     val mouthOverride: MouthShapeOverride,
@@ -192,7 +193,8 @@ object UniversalKeyframeEngine {
         UniversalPropertyChannelSpec("transform.flipY", UniversalPropertyDomain.CHARACTER, UniversalValueType.BOOLEAN, "Vertical mirror flip"),
         UniversalPropertyChannelSpec("transform.zIndex", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "Clip depth sorting order"),
         UniversalPropertyChannelSpec("character.orientation", UniversalPropertyDomain.CHARACTER, UniversalValueType.STRING, "Character facing angle (FRONT/LEFT/RIGHT/BACK/THREE_QUARTER_*)"),
-        UniversalPropertyChannelSpec("character.preset", UniversalPropertyDomain.CHARACTER, UniversalValueType.STRING, "Animation preset name (WALK/RUN/TALKING/FLYING/...)"),
+        UniversalPropertyChannelSpec("character.preset", UniversalPropertyDomain.CHARACTER, UniversalValueType.STRING, "Animation preset name (WALK/RUN/TALKING/FLYING/... or any FullBodyAnimation ID/name)"),
+        UniversalPropertyChannelSpec("character.fullBodyAnimation", UniversalPropertyDomain.CHARACTER, UniversalValueType.STRING, "Full-Body 5-orientation animation ID or display name (160+ presets)"),
         UniversalPropertyChannelSpec("character.handPose", UniversalPropertyDomain.CHARACTER, UniversalValueType.STRING, "Hand gesture pose (OPEN/FIST/POINT/PEACE/THUMBS_UP/WAVE)"),
         UniversalPropertyChannelSpec("character.blink", UniversalPropertyDomain.CHARACTER, UniversalValueType.BOOLEAN, "Explicit eye blink toggle"),
         UniversalPropertyChannelSpec("character.gazeTarget", UniversalPropertyDomain.CHARACTER, UniversalValueType.VEC2, "Eye look direction (x, y)", "[-1..1, -1..1]"),
@@ -1002,6 +1004,7 @@ object UniversalKeyframeEngine {
                 depthOrder = clip.depthOrder,
                 orientation = clip.orientation,
                 animationPreset = clip.animationPresetType,
+                fullBodyAnimationId = clip.fullBodyAnimationId,
                 expression = baseMultiTrack.effectiveExpression,
                 facialPresetId = baseMultiTrack.effectiveFacialPresetId,
                 mouthOverride = baseMultiTrack.effectiveMouthOverride,
@@ -1031,9 +1034,14 @@ object UniversalKeyframeEngine {
             snapshot.getFirst(targets, listOf("character.orientation", "orientation"))?.stringValue
         ) ?: clip.orientation
 
-        val preset = parseEnumSafe<AnimationPresetType>(
-            snapshot.getFirst(targets, listOf("character.preset", "animationPreset", "preset"))?.stringValue
-        ) ?: clip.animationPresetType
+        val presetRaw = snapshot.getFirst(targets, listOf("character.preset", "animationPreset", "preset"))?.stringValue
+        val fullBodyRaw = snapshot.getFirst(targets, listOf("character.fullBodyAnimation", "fullBodyAnimationId", "fullBodyAnimation"))?.stringValue
+        val resolvedFullBodyDef = FullBodyAnimationCatalog.resolveByIdOrName(fullBodyRaw)
+            ?: FullBodyAnimationCatalog.resolveByIdOrName(presetRaw)
+        val fullBodyAnimationId = resolvedFullBodyDef?.id ?: clip.fullBodyAnimationId
+        val preset = parseEnumSafe<AnimationPresetType>(presetRaw)
+            ?: resolvedFullBodyDef?.fallbackPreset
+            ?: clip.animationPresetType
 
         val exprStr = snapshot.getFirst(targets, listOf("expression.preset", "character.expression", "expression"))?.stringValue
         val parsedExprEnum = parseEnumSafe<FacialExpression>(exprStr)
@@ -1110,6 +1118,7 @@ object UniversalKeyframeEngine {
             depthOrder = depthOrder,
             orientation = orientation,
             animationPreset = preset,
+            fullBodyAnimationId = fullBodyAnimationId,
             expression = effectiveExpr,
             facialPresetId = effectiveFacialPresetId,
             mouthOverride = mouth,

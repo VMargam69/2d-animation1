@@ -247,12 +247,13 @@ fun ModularControlLibraryPanel(
         }
     }
 
-    // Smooth 24fps shared animation clock driving all visible isolated white silhouettes
-    var animTick by remember { mutableIntStateOf(0) }
+    // Smooth 24fps shared animation clock read strictly inside Canvas draw phase (zero Compose recompositions!)
+    val animTickState = remember { mutableIntStateOf(0) }
+    val tickProvider = remember { { animTickState.intValue } }
     LaunchedEffect(Unit) {
         while (true) {
             delay(42L) // ~24fps silky procedural animation
-            animTick = (animTick + 1) % 100_000
+            animTickState.intValue = (animTickState.intValue + 1) % 100_000
         }
     }
 
@@ -491,7 +492,7 @@ fun ModularControlLibraryPanel(
                         LiveSilhouetteActionCard(
                             action = action,
                             isSelected = isSelected,
-                            animTick = animTick,
+                            tickProvider = tickProvider,
                             onClick = {
                                 val nextId = if (isSelected) null else action.id
                                 selection = selection.copy(expressionId = nextId)
@@ -514,7 +515,7 @@ fun ModularControlLibraryPanel(
                         LiveSilhouetteActionCard(
                             action = action,
                             isSelected = isSelected,
-                            animTick = animTick,
+                            tickProvider = tickProvider,
                             onClick = {
                                 val nextId = if (isSelected) null else action.id
                                 selection = selection.copy(handId = nextId)
@@ -537,7 +538,7 @@ fun ModularControlLibraryPanel(
                         LiveSilhouetteActionCard(
                             action = action,
                             isSelected = isSelected,
-                            animTick = animTick,
+                            tickProvider = tickProvider,
                             onClick = {
                                 val nextId = if (isSelected) null else action.id
                                 selection = selection.copy(legId = nextId)
@@ -773,11 +774,10 @@ private fun ModularSectionHeader(
 private fun LiveSilhouetteActionCard(
     action: ModularActionDef,
     isSelected: Boolean,
-    animTick: Int,
+    tickProvider: () -> Int,
     onClick: () -> Unit
 ) {
     val cycleTicks = action.durationFrames.coerceIn(16, 48)
-    val progress = ((animTick % cycleTicks).toFloat() / cycleTicks.toFloat()).coerceIn(0f, 1f)
 
     Surface(
         color = if (isSelected) ControlCardSelectedBg else ControlCardBg,
@@ -802,7 +802,9 @@ private fun LiveSilhouetteActionCard(
             ) {
                 LiveSilhouettePreviewCanvas(
                     action = action,
-                    progress = progress,
+                    progressProvider = {
+                        ((tickProvider() % cycleTicks).toFloat() / cycleTicks.toFloat()).coerceIn(0f, 1f)
+                    },
                     accent = ControlBlue,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -853,7 +855,7 @@ private fun LiveSilhouetteActionCard(
 @Composable
 fun LiveSilhouettePreviewCanvas(
     action: ModularActionDef,
-    progress: Float,
+    progressProvider: () -> Float,
     accent: Color,
     modifier: Modifier = Modifier
 ) {
@@ -862,6 +864,7 @@ fun LiveSilhouettePreviewCanvas(
         val h = size.height
         if (w <= 2f || h <= 2f) return@Canvas
 
+        val progress = progressProvider().coerceIn(0f, 1f)
         val sample = ModularActionEngine.evaluateAtProgress(action, progress)
         val geom = SilhouettePreviewGeometryBuilder.build(action, sample, w, h)
 

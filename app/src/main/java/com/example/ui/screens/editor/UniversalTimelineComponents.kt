@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -130,7 +131,7 @@ internal fun UniversalClipActionStrip(
                 item {
                     NleActionChip(
                         label = easingLabel,
-                        icon = if (selectedCameraBox.easing == EasingType.HOLD) Icons.Rounded.FlashOn else Icons.Rounded.ShowChart,
+                        icon = if (selectedCameraBox.easing == EasingType.HOLD) Icons.Rounded.FlashOn else Icons.AutoMirrored.Rounded.ShowChart,
                         accent = if (selectedCameraBox.easing == EasingType.HOLD) AmberKeyframe else ElectricCyan,
                         enabled = !isCameraLocked,
                         testTag = "cam_strip_easing_btn",
@@ -244,7 +245,7 @@ internal fun UniversalClipActionStrip(
                     item {
                         NleActionChip(
                             label = if (isHoldActive) "Hold (Cut)" else "Smooth",
-                            icon = if (isHoldActive) Icons.Rounded.FlashOn else Icons.Rounded.ShowChart,
+                            icon = if (isHoldActive) Icons.Rounded.FlashOn else Icons.AutoMirrored.Rounded.ShowChart,
                             accent = if (isHoldActive) AmberKeyframe else ElectricCyan,
                             enabled = !isLocked,
                             testTag = "clip_strip_hold_cut_btn",

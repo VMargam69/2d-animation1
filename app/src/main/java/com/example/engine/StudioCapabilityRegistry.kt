@@ -45,6 +45,7 @@ object StudioCapabilityRegistry {
 
     data class StudioCapabilitiesSnapshot(
         val animationPresets: List<CapabilityItem>,
+        val fullBodyAnimations: List<CapabilityItem>,
         val facialExpressions: List<CapabilityItem>,
         val facialExpressionPresets: List<CapabilityItem>,
         val mouthShapeOverrides: List<CapabilityItem>,
@@ -103,6 +104,18 @@ object StudioCapabilityRegistry {
                 meta = mapOf(
                     "tag" to preset.tag,
                     "defaultDurationFrames" to preset.defaultDurationFrames
+                )
+            )
+        }
+
+        val fullBodyAnimations = FullBodyAnimationCatalog.allAnimations.map { anim ->
+            CapabilityItem(
+                id = anim.id,
+                label = anim.name,
+                meta = mapOf(
+                    "category" to anim.category.displayName,
+                    "defaultDurationFrames" to anim.defaultDurationFrames,
+                    "orientations" to anim.supportedOrientations.map { it.name }
                 )
             )
         }
@@ -375,6 +388,7 @@ object StudioCapabilityRegistry {
 
         return StudioCapabilitiesSnapshot(
             animationPresets = animationPresets,
+            fullBodyAnimations = fullBodyAnimations,
             facialExpressions = facialExpressions,
             facialExpressionPresets = facialExpressionPresets,
             mouthShapeOverrides = mouthShapeOverrides,
@@ -437,6 +451,7 @@ object StudioCapabilityRegistry {
     /** Total count of dynamically discovered capability entries across all categories. */
     fun totalCapabilityCount(snapshot: StudioCapabilitiesSnapshot = introspect()): Int =
         snapshot.animationPresets.size +
+            snapshot.fullBodyAnimations.size +
             snapshot.facialExpressions.size +
             snapshot.facialExpressionPresets.size +
             snapshot.mouthShapeOverrides.size +

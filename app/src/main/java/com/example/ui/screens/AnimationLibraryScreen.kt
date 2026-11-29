@@ -19,21 +19,46 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.BuiltInCatalog
 import com.example.data.LocalAssetStorage
+import com.example.engine.FullBodyAnimCategory
+import com.example.engine.FullBodyAnimationCatalog
+import com.example.engine.FullBodyAnimationDef
 import com.example.model.*
 import com.example.ui.components.CharacterPreviewCanvas
+import com.example.ui.components.FullBodySilhouetteCanvas
 import com.example.ui.theme.*
 import java.util.Locale
+
+private val SilhouetteCardSurface = Color(0xFF141820)
+private val SilhouetteCardBorder = Color(0xFF232A38)
+private val OrientationTabActiveBg = Color(0xFFF8FAFC)
+private val OrientationTabActiveFg = Color(0xFF0E1117)
+
+private val OrientationTabOrder: List<CharacterOrientation> = listOf(
+    CharacterOrientation.FRONT,
+    CharacterOrientation.THREE_QUARTER_FRONT,
+    CharacterOrientation.THREE_QUARTER_BACK,
+    CharacterOrientation.BACK,
+    CharacterOrientation.SIDE
+)
+
+private fun CharacterOrientation.tabLabel(): String = when (this) {
+    CharacterOrientation.FRONT -> "FRONT"
+    CharacterOrientation.THREE_QUARTER_FRONT -> "3/4 FRONT"
+    CharacterOrientation.THREE_QUARTER_BACK -> "3/4 BACK"
+    CharacterOrientation.BACK -> "BACK"
+    CharacterOrientation.SIDE -> "SIDE"
+}
 
 @Composable
 fun AnimationLibraryScreen(
@@ -41,23 +66,44 @@ fun AnimationLibraryScreen(
     presets: List<AnimationPreset>,
     assetStorage: LocalAssetStorage,
     onBack: () -> Unit,
+    onChangeCharacter: () -> Unit = onBack,
     onApplyAnimation: (
         orientation: CharacterOrientation,
         preset: AnimationPresetType,
         durationFrames: Int,
         speedMultiplier: Float,
-        loopAnimation: Boolean
+        loopAnimation: Boolean,
+        fullBodyAnimationId: String?
     ) -> Unit
 ) {
     BackHandler { onBack() }
 
-    val availablePresets = remember(presets) { presets.ifEmpty { BuiltInCatalog.animationPresets } }
     var searchQuery by remember { mutableStateOf("") }
     var selectedOrientation by remember { mutableStateOf(CharacterOrientation.FRONT) }
-    var selectedPreset by remember(availablePresets) { mutableStateOf(availablePresets.first()) }
+    var selectedCategory by remember { mutableStateOf(FullBodyAnimCategory.ALL) }
     var durationFrames by remember { mutableIntStateOf(96) }
     var speedMultiplier by remember { mutableFloatStateOf(1.0f) }
     var loopAnimation by remember { mutableStateOf(true) }
+    var showTimingControls by remember { mutableStateOf(false) }
+
+    // ONE shared 24fps frame clock read ONLY inside Canvas draw scope -> zero grid recompositions!
+    var sharedClockSeconds by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var lastTickNs = 0L
+        var startNs = 0L
+        val frameIntervalNs = 41_666_667L // ~24fps smooth battery-friendly silhouette playback
+        while (true) {
+            withFrameNanos { nowNs ->
+                if (startNs == 0L) {
+                    startNs = nowNs
+                    lastTickNs = nowNs
+                } else if (nowNs - lastTickNs >= frameIntervalNs) {
+                    lastTickNs = nowNs
+                    sharedClockSeconds = (nowNs - startNs) / 1_000_000_000f
+                }
+            }
+        }
+    }
 
     val bitmapVersion by assetStorage.bitmapVersion.collectAsStateWithLifecycle()
     val isAtlasPro = selectedCharacter.spriteAtlasRig != null || selectedCharacter.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO
@@ -68,22 +114,18 @@ fun AnimationLibraryScreen(
         if (!isAtlasPro) assetStorage.getCachedOrRequestBitmap(selectedCharacter.customImagePath, null, maxDimension = 512) else null
     }
 
-    val filteredPresets = remember(availablePresets, searchQuery, selectedOrientation) {
-        availablePresets.filter { preset ->
-            val matchesQuery = searchQuery.isBlank() ||
-                preset.name.contains(searchQuery, ignoreCase = true) ||
-                preset.tag.contains(searchQuery, ignoreCase = true) ||
-                preset.description.contains(searchQuery, ignoreCase = true)
-            val matchesOrientation = selectedOrientation in preset.supportedOrientations
-            matchesQuery && matchesOrientation
-        }
+    val filteredAnimations = remember(searchQuery, selectedOrientation, selectedCategory) {
+        FullBodyAnimationCatalog.filter(
+            query = searchQuery,
+            orientation = selectedOrientation,
+            category = selectedCategory
+        )
     }
 
     Scaffold(
         containerColor = StudioObsidian,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            // Selected Character Header Section (matching prompt spec)
             Surface(color = StudioCharcoal, border = BorderStroke(1.dp, StudioBorderSubtle)) {
                 Row(
                     modifier = Modifier
@@ -95,7 +137,9 @@ fun AnimationLibraryScreen(
                 ) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("anim_lib_back_btn")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("anim_lib_back_btn")
                     ) {
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowBack,
@@ -104,17 +148,17 @@ fun AnimationLibraryScreen(
                         )
                     }
 
-                    // Selected Character Live Thumbnail
+                    // Selected Character Live Avatar
                     Box(
                         modifier = Modifier
-                            .size(50.dp)
+                            .size(46.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(StudioPanel)
+                            .background(SilhouetteCardSurface)
                     ) {
                         CharacterPreviewCanvas(
                             rig = selectedCharacter,
                             orientation = selectedOrientation,
-                            preset = selectedPreset.type,
+                            preset = AnimationPresetType.IDLE,
                             animate = true,
                             customBitmap = customBitmap,
                             atlasSlices = atlasSlices
@@ -125,134 +169,139 @@ fun AnimationLibraryScreen(
                         Text(
                             text = selectedCharacter.name,
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = StudioTextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = stringResource(R.string.animations_title),
+                            text = "${filteredAnimations.size} Animations • ${selectedOrientation.tabLabel()}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = StudioTextSecondary
+                            color = StudioTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    Surface(
-                        color = EmeraldLayer.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.65f))
+                    // Change Character Button (matching studio workflow)
+                    OutlinedButton(
+                        onClick = onChangeCharacter,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SilhouetteCardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = SilhouetteCardSurface,
+                            contentColor = StudioTextPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .testTag("anim_lib_change_character_btn")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldLayer, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "Selected",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = EmeraldLayer
-                            )
-                        }
+                        Text(
+                            text = "Change",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
         },
         bottomBar = {
-            // Animation Duration, Speed, Loop & Apply Bar
+            // Sleek Compact Timing Strip (expandable for Duration/Speed/Loop fine-tuning)
             Surface(
                 color = StudioCharcoal,
-                border = BorderStroke(1.dp, StudioBorder),
+                border = BorderStroke(1.dp, StudioBorderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 40.dp)
+                            .clickable { showTimingControls = !showTimingControls }
+                            .testTag("anim_timing_toggle_row"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${selectedPreset.name} • ${selectedOrientation.displayName}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ElectricCyan
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = "Clip timing settings",
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Tap any card to apply • ${durationFrames}F • ${String.format(Locale.US, "%.1fx", speedMultiplier)} • ${if (loopAnimation) "Loop" else "Once"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StudioTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showTimingControls) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                            contentDescription = "Toggle clip timing sliders",
+                            tint = StudioTextSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Loop", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
-                            Switch(
-                                checked = loopAnimation,
-                                onCheckedChange = { loopAnimation = it },
-                                modifier = Modifier.testTag("anim_loop_switch")
-                            )
-                        }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Duration: ${durationFrames}F",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StudioTextSecondary
-                            )
-                            Slider(
-                                value = durationFrames.toFloat(),
-                                onValueChange = { durationFrames = it.toInt() },
-                                valueRange = 24f..240f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = ElectricCyan,
-                                    activeTrackColor = ElectricCyan
+                    if (showTimingControls) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Duration: ${durationFrames}F",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioTextSecondary
                                 )
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Speed: ${String.format(Locale.US, "%.1fx", speedMultiplier)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StudioTextSecondary
-                            )
-                            Slider(
-                                value = speedMultiplier,
-                                onValueChange = { speedMultiplier = (it * 10f).toInt() / 10f },
-                                valueRange = 0.4f..2.5f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = AmberKeyframe,
-                                    activeTrackColor = AmberKeyframe
+                                Slider(
+                                    value = durationFrames.toFloat(),
+                                    onValueChange = { durationFrames = it.toInt() },
+                                    valueRange = 24f..240f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = ElectricCyan,
+                                        activeTrackColor = ElectricCyan
+                                    )
                                 )
-                            )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Speed: ${String.format(Locale.US, "%.1fx", speedMultiplier)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioTextSecondary
+                                )
+                                Slider(
+                                    value = speedMultiplier,
+                                    onValueChange = { speedMultiplier = (it * 10f).toInt() / 10f },
+                                    valueRange = 0.4f..2.5f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = AmberKeyframe,
+                                        activeTrackColor = AmberKeyframe
+                                    )
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Loop", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
+                                Switch(
+                                    checked = loopAnimation,
+                                    onCheckedChange = { loopAnimation = it },
+                                    modifier = Modifier.testTag("anim_loop_switch")
+                                )
+                            }
                         }
-                    }
-
-                    Button(
-                        onClick = {
-                            onApplyAnimation(
-                                selectedOrientation,
-                                selectedPreset.type,
-                                durationFrames,
-                                speedMultiplier,
-                                loopAnimation
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricCyan,
-                            contentColor = StudioObsidian
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("apply_animation_btn")
-                    ) {
-                        Icon(Icons.Rounded.AddToQueue, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Apply to Canvas & Timeline", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -262,24 +311,41 @@ fun AnimationLibraryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Spacer(Modifier.height(2.dp))
 
-            // Search Animations Input
+            // 1. Search Animations Bar
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text(stringResource(R.string.animations_search_hint), color = StudioTextMuted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = StudioTextSecondary) },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.animations_search_hint),
+                        color = StudioTextMuted
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = StudioTextSecondary)
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.testTag("clear_anim_search_btn")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = StudioTextSecondary)
+                        }
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = StudioPanel,
-                    unfocusedContainerColor = StudioPanel,
+                    focusedContainerColor = SilhouetteCardSurface,
+                    unfocusedContainerColor = SilhouetteCardSurface,
                     focusedBorderColor = ElectricCyan,
-                    unfocusedBorderColor = StudioBorder,
+                    unfocusedBorderColor = SilhouetteCardBorder,
                     focusedTextColor = StudioTextPrimary,
                     unfocusedTextColor = StudioTextPrimary
                 ),
@@ -288,59 +354,146 @@ fun AnimationLibraryScreen(
                     .testTag("search_animations_input")
             )
 
-            // Orientation Filter Chips (Front, 3/4 Front, 3/4 Back, Back, Side)
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // 2. 5 Orientation Filter Tabs (FRONT | 3/4 FRONT | 3/4 BACK | BACK | SIDE)
+            Surface(
+                color = SilhouetteCardSurface,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, SilhouetteCardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(CharacterOrientation.entries, key = { it.name }) { orient ->
-                    val selected = orient == selectedOrientation
+                LazyRow(
+                    contentPadding = PaddingValues(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(OrientationTabOrder, key = { it.name }) { orient ->
+                        val isSelected = orient == selectedOrientation
+                        Surface(
+                            color = if (isSelected) OrientationTabActiveBg else Color.Transparent,
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { selectedOrientation = orient }
+                                .testTag("orient_chip_${orient.name.lowercase()}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = orient.tabLabel(),
+                                    color = if (isSelected) OrientationTabActiveFg else StudioTextSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Quick Category Filter Chips
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(FullBodyAnimCategory.entries, key = { it.name }) { category ->
+                    val isSelected = category == selectedCategory
                     FilterChip(
-                        selected = selected,
-                        onClick = { selectedOrientation = orient },
-                        label = { Text(orient.displayName) },
+                        selected = isSelected,
+                        onClick = { selectedCategory = category },
+                        label = {
+                            Text(
+                                text = category.displayName,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = StudioPanel,
+                            containerColor = SilhouetteCardSurface,
                             labelColor = StudioTextSecondary,
-                            selectedContainerColor = AmberKeyframeDim,
-                            selectedLabelColor = StudioTextPrimary
+                            selectedContainerColor = ElectricCyan.copy(alpha = 0.16f),
+                            selectedLabelColor = ElectricCyan
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
-                            selected = selected,
-                            borderColor = StudioBorderSubtle,
-                            selectedBorderColor = AmberKeyframe
+                            selected = isSelected,
+                            borderColor = SilhouetteCardBorder,
+                            selectedBorderColor = ElectricCyan.copy(alpha = 0.7f)
                         ),
-                        modifier = Modifier.testTag("orient_chip_${orient.name.lowercase()}")
+                        modifier = Modifier.testTag("anim_category_${category.name.lowercase()}")
                     )
                 }
             }
 
-            // 2-Column Responsive Grid of Live Animated Preset Cards
+            // 4. 2-Column Live-Animated White Silhouette Grid
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val columns = when {
-                    maxWidth >= 840.dp -> 4
-                    maxWidth >= 580.dp -> 3
+                    maxWidth >= 860.dp -> 4
+                    maxWidth >= 560.dp -> 3
                     else -> 2
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 12.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(filteredPresets, key = { it.id }) { preset ->
-                        val isSelected = preset.id == selectedPreset.id
-                        AnimationPresetCard(
-                            preset = preset,
-                            character = selectedCharacter,
-                            orientation = selectedOrientation,
-                            customBitmap = customBitmap,
-                            atlasSlices = atlasSlices,
-                            isSelected = isSelected,
-                            onClick = { selectedPreset = preset }
-                        )
+                if (filteredAnimations.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.SearchOff,
+                                contentDescription = null,
+                                tint = StudioTextMuted,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = "No matching animations",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = StudioTextSecondary
+                            )
+                            TextButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    selectedCategory = FullBodyAnimCategory.ALL
+                                },
+                                modifier = Modifier.testTag("reset_anim_filters_btn")
+                            ) {
+                                Text("Reset Filters", color = ElectricCyan)
+                            }
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("full_body_animation_grid")
+                    ) {
+                        items(filteredAnimations, key = { it.id }) { animDef ->
+                            FullBodyAnimationSilhouetteCard(
+                                definition = animDef,
+                                orientation = selectedOrientation,
+                                clockSecondsProvider = { sharedClockSeconds },
+                                speedMultiplier = speedMultiplier,
+                                onClick = {
+                                    onApplyAnimation(
+                                        selectedOrientation,
+                                        animDef.fallbackPreset,
+                                        durationFrames,
+                                        speedMultiplier,
+                                        loopAnimation,
+                                        animDef.id
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -349,91 +502,59 @@ fun AnimationLibraryScreen(
 }
 
 @Composable
-private fun AnimationPresetCard(
-    preset: AnimationPreset,
-    character: CharacterRigDefinition,
+private fun FullBodyAnimationSilhouetteCard(
+    definition: FullBodyAnimationDef,
     orientation: CharacterOrientation,
-    customBitmap: android.graphics.Bitmap?,
-    atlasSlices: Map<AtlasPartSlot, android.graphics.Bitmap>?,
-    isSelected: Boolean,
+    clockSecondsProvider: () -> Float,
+    speedMultiplier: Float,
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (isSelected) ElectricCyanDim.copy(alpha = 0.55f) else StudioCard,
-        border = BorderStroke(
-            width = if (isSelected) 2.dp else 1.dp,
-            color = if (isSelected) ElectricCyan else StudioBorderSubtle
-        ),
+        onClick = onClick,
+        color = SilhouetteCardSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, SilhouetteCardBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .testTag("anim_preset_${preset.type.name.lowercase()}")
+            .height(176.dp)
+            .testTag("anim_card_${definition.id}")
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Centered Live-Animated White Full-Body Silhouette Canvas
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(126.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.verticalGradient(listOf(Color(0xFF1A2233), Color(0xFF10141F)))
-                    )
+                    .weight(1f),
+                contentAlignment = Alignment.Center
             ) {
-                CharacterPreviewCanvas(
-                    rig = character,
+                FullBodySilhouetteCanvas(
+                    definition = definition,
                     orientation = orientation,
-                    preset = preset.type,
-                    animate = true,
-                    customBitmap = customBitmap,
-                    atlasSlices = atlasSlices,
-                    modifier = Modifier.fillMaxSize()
+                    clockSecondsProvider = clockSecondsProvider,
+                    speedMultiplier = speedMultiplier
                 )
-                Surface(
-                    color = StudioObsidian.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = preset.tag,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AmberKeyframe,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                if (isSelected) {
-                    Icon(
-                        Icons.Rounded.CheckCircle,
-                        contentDescription = "Selected preset",
-                        tint = ElectricCyan,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(20.dp)
-                    )
-                }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = preset.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = StudioTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${preset.defaultDurationFrames}F",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StudioTextMuted
-                )
-            }
+            Spacer(Modifier.height(4.dp))
+
+            // Clean Animation Title Below Silhouette
+            Text(
+                text = definition.name,
+                color = StudioTextPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                lineHeight = 15.sp,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

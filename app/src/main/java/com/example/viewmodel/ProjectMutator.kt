@@ -39,9 +39,13 @@ object ProjectMutator {
         startFrame: Int,
         durationFrames: Int,
         speedMultiplier: Float,
-        loopAnimation: Boolean
+        loopAnimation: Boolean,
+        fullBodyAnimationId: String? = null
     ): Pair<ProjectDocument, String> {
         val clipId = UUID.randomUUID().toString()
+        val fullBodyDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName(fullBodyAnimationId)
+        val resolvedPreset = fullBodyDef?.fallbackPreset ?: preset
+        val animLabel = fullBodyDef?.name ?: resolvedPreset.displayName
         val updated = updateActiveScene(project) { scene ->
             val existingLayer = scene.layers.firstOrNull {
                 it.type == LayerType.CHARACTER && !it.isLocked &&
@@ -63,12 +67,13 @@ object ProjectMutator {
             val clip = TimelineClip(
                 id = clipId,
                 layerId = targetLayer.id,
-                name = "${character.name} • ${preset.displayName}",
+                name = "${character.name} • $animLabel",
                 startFrame = startFrame,
                 durationFrames = safeDuration,
                 characterId = character.id,
                 orientation = orientation,
-                animationPresetType = preset,
+                animationPresetType = resolvedPreset,
+                fullBodyAnimationId = fullBodyDef?.id,
                 speedMultiplier = speedMultiplier,
                 loopAnimation = loopAnimation,
                 keyframes = listOf(

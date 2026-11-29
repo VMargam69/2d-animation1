@@ -304,7 +304,7 @@ fun CharacterMakerScreen(
                         "custom_${UUID.randomUUID().toString().take(12)}"
                     }
                     val finalCharName = if (editingBundled &&
-                        cleanConfig.textureName.equals(existingCharacter?.name, ignoreCase = true)
+                        cleanConfig.textureName.equals(existingCharacter.name, ignoreCase = true)
                     ) {
                         "${cleanConfig.textureName} Custom"
                     } else {
@@ -314,26 +314,18 @@ fun CharacterMakerScreen(
                         textureName = finalCharName,
                         importedFullSheetPath = result.internalPath
                     )
-                    val draftChar = (if (editingBundled) null else existingCharacter ?: CharacterRigDefinition(
-                        id = baseId,
-                        name = finalCharName,
-                        category = CharacterCategory.LATEST,
-                        isCustom = true,
-                        isLatest = true
-                    ) ?: CharacterRigDefinition(
-                        id = baseId,
-                        name = finalCharName,
-                        category = CharacterCategory.LATEST,
-                        isCustom = true,
-                        isLatest = true
-                    )).let { base ->
-                        (base ?: CharacterRigDefinition(
+                    val baseChar = if (editingBundled || existingCharacter == null) {
+                        CharacterRigDefinition(
                             id = baseId,
                             name = finalCharName,
                             category = CharacterCategory.LATEST,
                             isCustom = true,
                             isLatest = true
-                        )).copy(
+                        )
+                    } else {
+                        existingCharacter
+                    }
+                    val draftChar = baseChar.copy(
                             id = baseId,
                             name = finalCharName,
                             isCustom = true,
@@ -351,7 +343,6 @@ fun CharacterMakerScreen(
                             ),
                             spriteAtlasRig = updatedAtlasCfg
                         )
-                    }
                     val jsonPath = assetStorage.saveAtlasRigMetadataJson(draftChar)
                     val finalChar = draftChar.copy(
                         spriteAtlasRig = updatedAtlasCfg.copy(metadataJsonPath = jsonPath)

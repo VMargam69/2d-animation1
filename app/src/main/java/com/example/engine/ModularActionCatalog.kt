@@ -1441,7 +1441,7 @@ object ModularActionCatalog {
                 )
             }
             "leg_jump_down" -> {
-                val air = if (p < 0.45f) (0.5f + 0.5f * cos((p / 0.45f) * PI)).toFloat() else 0f
+                val air = if (p < 0.45f) smoothPulse(p / 0.45f) else 0f
                 val land = if (p >= 0.40f) smoothPulse((p - 0.40f) / 0.60f) else 0f
                 ModularActionSample(
                     track = ModularActionTrack.LEGS,

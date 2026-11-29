@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -103,7 +104,7 @@ internal fun CameraBoxQuickActionsStrip(
             item {
                 CameraStripChip(
                     label = easingLabel,
-                    icon = if (selectedBox.easing == EasingType.HOLD) Icons.Rounded.FlashOn else Icons.Rounded.ShowChart,
+                    icon = if (selectedBox.easing == EasingType.HOLD) Icons.Rounded.FlashOn else Icons.AutoMirrored.Rounded.ShowChart,
                     accent = if (selectedBox.easing == EasingType.HOLD) AmberKeyframe else ElectricCyan,
                     enabled = !isLocked,
                     testTag = "cam_strip_easing_btn",

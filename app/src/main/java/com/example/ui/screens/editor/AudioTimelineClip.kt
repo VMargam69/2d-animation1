@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -276,7 +276,7 @@ internal fun TrimmableAudioTimelineClip(
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
-                    imageVector = if (isLayerVisible) Icons.Rounded.GraphicEq else Icons.Rounded.VolumeOff,
+                    imageVector = if (isLayerVisible) Icons.Rounded.GraphicEq else Icons.AutoMirrored.Rounded.VolumeOff,
                     contentDescription = null,
                     tint = if (isTrimming) AmberKeyframe else if (isLayerVisible) layerColor else StudioTextMuted,
                     modifier = Modifier.size(10.dp)

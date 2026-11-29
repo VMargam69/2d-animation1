@@ -293,34 +293,43 @@ object AudioDuckingEngine {
             val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return@runCatching null
             val srcRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             val srcCh = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
-            codec = MediaCodec.createDecoderByType(mime).apply {
+            val dec = MediaCodec.createDecoderByType(mime).apply {
                 configure(audioFormat, null, null, 0)
                 start()
             }
-            val dec = codec!!
+            codec = dec
             val maxSrcSamples = ((maxDurationMs.coerceIn(200L, 120_000L) * srcRate) / 1000L).toInt()
             val mono = ArrayList<Short>(maxSrcSamples.coerceAtMost(256_000))
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var idleRetries = 0
 
             while (!outputDone && mono.size < maxSrcSamples) {
+                var madeProgress = false
                 if (!inputDone) {
                     val inIdx = dec.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
-                        val buf = dec.getInputBuffer(inIdx)!!
-                        val read = extractor.readSampleData(buf, 0)
-                        if (read < 0) {
+                        madeProgress = true
+                        val buf = dec.getInputBuffer(inIdx)
+                        if (buf == null) {
                             dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            dec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
-                            extractor.advance()
+                            val read = extractor.readSampleData(buf, 0)
+                            if (read < 0) {
+                                dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                dec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
                         }
                     }
                 }
                 val outIdx = dec.dequeueOutputBuffer(info, 5_000L)
                 if (outIdx >= 0) {
+                    madeProgress = true
                     val outBuf = dec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
                         outBuf.position(info.offset)
@@ -341,6 +350,12 @@ object AudioDuckingEngine {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         outputDone = true
                     }
+                }
+                if (madeProgress) {
+                    idleRetries = 0
+                } else {
+                    idleRetries++
+                    if (idleRetries > 400) break
                 }
             }
 
@@ -438,11 +453,11 @@ object AudioDuckingEngine {
                 setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
             }
-            aacEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
                 configure(aacFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 start()
             }
-            val enc = aacEncoder!!
+            aacEncoder = enc
 
             // First encode all mixed PCM into AAC packets in memory so we know the exact outputFormat before starting muxer
             val encodedPackets = ArrayList<Pair<ByteArray, MediaCodec.BufferInfo>>()
@@ -452,32 +467,42 @@ object AudioDuckingEngine {
 
             var offset = 0
             var eosQueued = false
+            var idleRetries = 0
             val info = MediaCodec.BufferInfo()
             while (true) {
+                var madeProgress = false
                 if (!eosQueued) {
                     val inIdx = enc.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
-                        val inBuf = enc.getInputBuffer(inIdx)!!
-                        inBuf.clear()
-                        val remaining = pcmBytes.size - offset
-                        if (remaining <= 0) {
+                        madeProgress = true
+                        val inBuf = enc.getInputBuffer(inIdx)
+                        if (inBuf == null) {
                             enc.queueInputBuffer(inIdx, 0, 0, (offset / 2L) * 1_000_000L / sampleRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             eosQueued = true
                         } else {
-                            val chunk = minOf(remaining, inBuf.capacity())
-                            inBuf.put(pcmBytes, offset, chunk)
-                            val ptsUs = (offset / 2L) * 1_000_000L / sampleRate
-                            enc.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0)
-                            offset += chunk
+                            inBuf.clear()
+                            val remaining = pcmBytes.size - offset
+                            if (remaining <= 0) {
+                                enc.queueInputBuffer(inIdx, 0, 0, (offset / 2L) * 1_000_000L / sampleRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                eosQueued = true
+                            } else {
+                                val chunk = minOf(remaining, inBuf.capacity())
+                                inBuf.put(pcmBytes, offset, chunk)
+                                val ptsUs = (offset / 2L) * 1_000_000L / sampleRate
+                                enc.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0)
+                                offset += chunk
+                            }
                         }
                     }
                 }
                 val outIdx = enc.dequeueOutputBuffer(info, 5_000L)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        madeProgress = true
                         encodedAudioFormat = enc.outputFormat
                     }
                     outIdx >= 0 -> {
+                        madeProgress = true
                         val outBuf = enc.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                             val copy = ByteArray(info.size)
@@ -492,12 +517,18 @@ object AudioDuckingEngine {
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                     }
                 }
+                if (madeProgress) {
+                    idleRetries = 0
+                } else {
+                    idleRetries++
+                    if (idleRetries > 400) break
+                }
             }
 
             if (encodedAudioFormat == null || encodedPackets.isEmpty()) return@runCatching false
 
-            muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val m = muxer!!
+            val m = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = m
             val outVideoTrack = m.addTrack(videoFormat)
             val outAudioTrack = m.addTrack(encodedAudioFormat)
             m.start()

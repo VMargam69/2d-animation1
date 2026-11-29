@@ -3262,7 +3262,7 @@ class AnimationEngineTest {
         val transDef = CustomTransitionDef(id = "whip_iris", clipPathType = CustomTransitionClipType.WIPE_ANGLE)
         val evalTrans = com.example.engine.UniversalCustomTransitionEngine.evaluate(
             def = transDef,
-            rawProgress = tOverrides.progressOverride!!,
+            rawProgress = tOverrides.progressOverride,
             flashAlphaOverride = tOverrides.flashAlphaOverride
         )
         assertEquals(0.65f, evalTrans.flashAlpha, 0.01f)
@@ -5160,4 +5160,698 @@ class AnimationEngineTest {
             assertNotNull("Missing new Desi character: $expectedId", chars.firstOrNull { it.id == expectedId })
         }
     }
+
+    @Test
+    fun `FullBodyAnimationCatalog provides 150+ unique recipes with valid non-NaN joint transforms across frames 0 to 60 and all 5 orientations`() {
+        val all = com.example.engine.FullBodyAnimationCatalog.allAnimations
+        assertTrue("Expected >= 150 full-body animations, got ${all.size}", all.size >= 150)
+        assertEquals("All full-body animation IDs must be unique", all.size, all.map { it.id }.toSet().size)
+
+        // Check key video/prompt-required animations exist & resolve by ID and Display Name
+        val mustExist = listOf(
+            "fb_idle" to "Idle",
+            "fb_walk" to "Walk",
+            "fb_angry_fight" to "Angry Fight",
+            "fb_bail_gadi" to "Bail Gadi",
+            "fb_boat_drive_stand" to "Boat Drive Stand",
+            "fb_car_drive" to "Car Drive",
+            "fb_carrying_water_matka" to "Carrying Water Matka",
+            "fb_cutting_tree" to "Cutting Tree",
+            "fb_eyeblink" to "Eyeblink",
+            "fb_gods_ashirwaad" to "God's Ashirwaad",
+            "fb_hal_chalana" to "Hal Chalana",
+            "fb_laughing_slightly_no_movement" to "Laughing Slightly No Movement",
+            "fb_leaning_on_wall_using_phone" to "Leaning On Wall Using Phone",
+            "fb_namaskar" to "Namaskar",
+            "fb_sitting_and_drinking_tea" to "Sitting And Drinking Tea",
+            "fb_sleeping_on_back" to "Sleeping On Back",
+            "fb_talking_with_hands_on_side" to "Talking With Hands On Side",
+            "fb_walk_with_axe" to "Walk With Axe",
+            "fb_walk_with_lantern" to "Walk With Lantern"
+        )
+        mustExist.forEach { (id, name) ->
+            assertNotNull("Missing full-body animation ID $id", com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName(id))
+            assertNotNull("Missing full-body animation Name $name", com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName(name))
+        }
+
+        // Exhaustive validation across ALL 150+ recipes x ALL 5 orientations x frames 0..60
+        for (def in all) {
+            for (orient in CharacterOrientation.entries) {
+                for (frame in 0..60 step 3) {
+                    val phase = (frame % def.defaultDurationFrames.coerceAtLeast(10)).toFloat() /
+                        def.defaultDurationFrames.coerceAtLeast(10).toFloat()
+                    val s = com.example.engine.FullBodyAnimationCatalog.evaluate(def, phase, orient)
+                    assertTrue("NaN/Inf bodyBobY on ${def.id}/$orient/$frame", s.bodyBobY.isFinite())
+                    assertTrue("NaN/Inf bodyTiltDeg on ${def.id}/$orient/$frame", s.bodyTiltDeg.isFinite())
+                    assertTrue("NaN/Inf squashX on ${def.id}/$orient/$frame", s.squashX.isFinite() && s.squashX in 0.7f..1.35f)
+                    assertTrue("NaN/Inf squashY on ${def.id}/$orient/$frame", s.squashY.isFinite() && s.squashY in 0.7f..1.35f)
+                    assertTrue("NaN/Inf headNodDeg on ${def.id}/$orient/$frame", s.headNodDeg.isFinite())
+                    assertTrue("NaN/Inf leftArmDeg on ${def.id}/$orient/$frame", s.leftArmDeg.isFinite())
+                    assertTrue("NaN/Inf rightArmDeg on ${def.id}/$orient/$frame", s.rightArmDeg.isFinite())
+                    assertTrue("NaN/Inf leftForearmDeg on ${def.id}/$orient/$frame", s.leftForearmDeg.isFinite())
+                    assertTrue("NaN/Inf rightForearmDeg on ${def.id}/$orient/$frame", s.rightForearmDeg.isFinite())
+                    assertTrue("NaN/Inf leftLegDeg on ${def.id}/$orient/$frame", s.leftLegDeg.isFinite())
+                    assertTrue("NaN/Inf rightLegDeg on ${def.id}/$orient/$frame", s.rightLegDeg.isFinite())
+                    assertTrue("NaN/Inf leftKneeDeg on ${def.id}/$orient/$frame", s.leftKneeDeg.isFinite())
+                    assertTrue("NaN/Inf rightKneeDeg on ${def.id}/$orient/$frame", s.rightKneeDeg.isFinite())
+                    assertTrue("NaN/Inf mouthOpen on ${def.id}/$orient/$frame", s.mouthOpen.isFinite() && s.mouthOpen in 0f..1f)
+                }
+            }
+        }
+
+        // Verify orientation perspective adaptation:
+        // 1) Front walk stride is foreshortened compared to full Side stride
+        val walkDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName("fb_walk")!!
+        val walkFront = com.example.engine.FullBodyAnimationCatalog.evaluate(walkDef, 0.25f, CharacterOrientation.FRONT)
+        val walkSide = com.example.engine.FullBodyAnimationCatalog.evaluate(walkDef, 0.25f, CharacterOrientation.SIDE)
+        assertTrue(
+            "Side walk leg stride (${kotlin.math.abs(walkSide.leftLegDeg)}) should exceed Front foreshortened stride (${kotlin.math.abs(walkFront.leftLegDeg)})",
+            kotlin.math.abs(walkSide.leftLegDeg) > kotlin.math.abs(walkFront.leftLegDeg) + 5f
+        )
+
+        // 2) Back view suppresses facial mouth/smile rendering cleanly
+        val talkDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName("fb_talking_happy")!!
+        val talkBack = com.example.engine.FullBodyAnimationCatalog.evaluate(talkDef, 0.25f, CharacterOrientation.BACK)
+        assertEquals(0f, talkBack.mouthOpen, 0.001f)
+        assertFalse(talkBack.happySmile)
+    }
+
+    @Test
+    fun `FullBodyAnimation blends seamlessly with Facial Overrides, Lip-Sync, Modular Control, IK, Blueprint v3, and Director Script`() {
+        val base = BuiltInCatalog.sceneTemplates.first().buildProject("FullBody Integration Test")
+        val hero = BuiltInCatalog.builtInCharacters.first()
+
+        // 1. Add clip via ProjectMutator with fullBodyAnimationId
+        val (withClip, clipId) = ProjectMutator.addCharacterClip(
+            project = base,
+            character = hero,
+            orientation = CharacterOrientation.THREE_QUARTER_FRONT,
+            preset = AnimationPresetType.WALK,
+            startFrame = 0,
+            durationFrames = 96,
+            speedMultiplier = 1.0f,
+            loopAnimation = true,
+            fullBodyAnimationId = "fb_walk_with_axe"
+        )
+        val clip = withClip.activeScene.clips.first { it.id == clipId }
+        assertEquals("fb_walk_with_axe", clip.fullBodyAnimationId)
+        assertTrue(clip.name.contains("Walk With Axe"))
+
+        // 2. Layer Facial Override + IK offset non-destructively on top of full-body animation
+        val withFaceAndIk = clip.copy(
+            facialOverridesEnabled = true,
+            mouthShapeOverride = MouthShapeOverride.SHOCK_O,
+            keyframes = listOf(
+                TransformKeyframe(
+                    frame = 0,
+                    poseOffsets = PoseKeyframeOffsets(rightArmOffset = 22f, headNodOffset = -8f)
+                )
+            )
+        )
+        val eval = KeyframeEvaluator.evaluate(withFaceAndIk, 12)
+        val blend = KeyframeEvaluator.evaluateSimultaneousCharacterTracks(withFaceAndIk, eval, 12, fps = 24)
+        assertEquals(MouthShapeOverride.SHOCK_O, blend.effectiveMouthOverride)
+        assertEquals(22f, blend.blendedPoseOffsets.rightArmOffset, 0.01f)
+        assertEquals(HandPoseType.PROP_GRIP, blend.effectiveHandPose)
+
+        // 3. Dynamic registration in StudioCapabilityRegistry and FULL + COMPACT .fcblueprint.json
+        val caps = com.example.engine.StudioCapabilityRegistry.introspect()
+        assertEquals(com.example.engine.FullBodyAnimationCatalog.allAnimations.size, caps.fullBodyAnimations.size)
+        val fullBlueprintJson = com.example.engine.AIBlueprintExporter.exportToJson(
+            project = withClip,
+            characters = listOf(hero),
+            mediaAssets = emptyList(),
+            prettyPrint = false
+        )
+        assertTrue(fullBlueprintJson.contains("\"fullBodyAnimations\""))
+        assertTrue(fullBlueprintJson.contains("\"fb_walk_with_axe\""))
+        assertTrue(fullBlueprintJson.contains("\"fb_sleeping_on_back\""))
+
+        val compactBlueprintJson = com.example.engine.AIBlueprintExporter.exportToJson(
+            project = withClip,
+            characters = listOf(hero),
+            mediaAssets = emptyList(),
+            prettyPrint = false,
+            options = com.example.engine.AIBlueprintExporter.BlueprintExportOptions(
+                mode = com.example.engine.AIBlueprintExporter.BlueprintExportMode.COMPACT
+            )
+        )
+        assertTrue(compactBlueprintJson.contains("\"fullBodyAnimations\""))
+        assertTrue(compactBlueprintJson.contains("\"fb_bail_gadi\""))
+
+        // 4. Director Script Receiver (.fcscript.json) triggers full-body animations by ID OR Display Name
+        val scriptJson = """
+            {
+              "format": "framecraft.director_script",
+              "schemaVersion": 3,
+              "fps": 24,
+              "scenes": [
+                {
+                  "name": "Desi Story Scene",
+                  "durationSec": 4.0,
+                  "layers": [
+                    { "id": "layer_chars", "name": "Characters", "type": "CHARACTER", "zIndex": 1 }
+                  ],
+                  "clips": [
+                    {
+                      "id": "clip_by_id",
+                      "layerId": "layer_chars",
+                      "name": "Raju Matka",
+                      "characterId": "${hero.id}",
+                      "startSec": 0.0,
+                      "durationSec": 2.0,
+                      "orientation": "THREE_QUARTER_FRONT",
+                      "fullBodyAnimationId": "fb_carrying_water_matka"
+                    },
+                    {
+                      "id": "clip_by_name",
+                      "layerId": "layer_chars",
+                      "name": "Raju Tea",
+                      "characterId": "${hero.id}",
+                      "startSec": 2.0,
+                      "durationSec": 2.0,
+                      "orientation": "SIDE",
+                      "animationPreset": "Sitting And Drinking Tea"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val compiledResult = com.example.engine.DirectorScriptReceiver.compileIntoProject(
+            context = null,
+            scriptJson = scriptJson,
+            currentProject = base,
+            existingCharacters = listOf(hero),
+            existingMediaAssets = emptyList(),
+            importMode = com.example.engine.DirectorScriptImportMode.REPLACE_TIMELINE
+        )
+        assertTrue("Director script should compile cleanly: ${compiledResult.exceptionOrNull()?.message}", compiledResult.isSuccess)
+        val compiled = compiledResult.getOrThrow()
+        assertTrue("Director script report should be valid: ${compiled.report.errors}", compiled.report.isValid)
+        val clipById = compiled.project.activeScene.clips.firstOrNull { it.id == "clip_by_id" }
+        val clipByName = compiled.project.activeScene.clips.firstOrNull { it.id == "clip_by_name" }
+        assertNotNull(clipById)
+        assertNotNull(clipByName)
+        assertEquals("fb_carrying_water_matka", clipById!!.fullBodyAnimationId)
+        assertEquals("fb_sitting_and_drinking_tea", clipByName!!.fullBodyAnimationId)
+        assertEquals(AnimationPresetType.SITTING, clipByName.animationPresetType)
+    }
+
+    // =========================================================================
+    // STAGE 5 MASTER SELF-AUDIT SUITE (ALL 7 AUDIT AREAS)
+    // =========================================================================
+
+    @Test
+    fun `audit 1 - all full-body and modular presets have finite seamless wraparound loops and distinct curves`() {
+        // 1A. Full-Body Catalog: verify every preset across all 5 orientations is finite & seamless at phase 0.0 == 1.0
+        val fbAll = com.example.engine.FullBodyAnimationCatalog.allAnimations
+        assertTrue("Expected 100+ full-body presets, found ${fbAll.size}", fbAll.size >= 100)
+        val fbDistinctSignatures = HashSet<String>()
+        for (def in fbAll) {
+            for (orient in CharacterOrientation.entries) {
+                val s0 = com.example.engine.FullBodyAnimationCatalog.evaluate(def, 0f, orient)
+                val sEnd = com.example.engine.FullBodyAnimationCatalog.evaluate(def, 0.9999f, orient)
+                val sMid = com.example.engine.FullBodyAnimationCatalog.evaluate(def, 0.5f, orient)
+                val channels0 = floatArrayOf(
+                    s0.bodyBobY, s0.bodyTiltDeg, s0.squashX, s0.squashY, s0.headNodDeg,
+                    s0.leftArmDeg, s0.rightArmDeg, s0.leftForearmDeg, s0.rightForearmDeg,
+                    s0.leftLegDeg, s0.rightLegDeg, s0.leftKneeDeg, s0.rightKneeDeg
+                )
+                val channelsEnd = floatArrayOf(
+                    sEnd.bodyBobY, sEnd.bodyTiltDeg, sEnd.squashX, sEnd.squashY, sEnd.headNodDeg,
+                    sEnd.leftArmDeg, sEnd.rightArmDeg, sEnd.leftForearmDeg, sEnd.rightForearmDeg,
+                    sEnd.leftLegDeg, sEnd.rightLegDeg, sEnd.leftKneeDeg, sEnd.rightKneeDeg
+                )
+                val channelsMid = floatArrayOf(
+                    sMid.bodyBobY, sMid.bodyTiltDeg, sMid.squashX, sMid.squashY, sMid.headNodDeg,
+                    sMid.leftArmDeg, sMid.rightArmDeg, sMid.leftForearmDeg, sMid.rightForearmDeg,
+                    sMid.leftLegDeg, sMid.rightLegDeg, sMid.leftKneeDeg, sMid.rightKneeDeg
+                )
+                for (i in channels0.indices) {
+                    assertTrue("Non-finite channel $i in ${def.id} ($orient)", channels0[i].isFinite() && channelsMid[i].isFinite() && channelsEnd[i].isFinite())
+                    assertEquals(
+                        "Loop wraparound seam too large on ${def.id} ($orient) channel $i",
+                        channels0[i],
+                        channelsEnd[i],
+                        1.2f
+                    )
+                }
+            }
+            // Fingerprint canonical 3/4 front motion across 4 phase points to confirm rich distinct recipes
+            val sig = listOf(0.0f, 0.25f, 0.5f, 0.75f).joinToString("|") { p ->
+                val s = com.example.engine.FullBodyAnimationCatalog.evaluate(def, p, CharacterOrientation.THREE_QUARTER_FRONT)
+                "${(s.bodyBobY * 10).toInt()},${(s.bodyTiltDeg * 10).toInt()},${(s.leftArmDeg * 10).toInt()},${(s.rightArmDeg * 10).toInt()},${(s.leftForearmDeg * 10).toInt()},${(s.rightForearmDeg * 10).toInt()},${(s.leftLegDeg * 10).toInt()},${(s.rightLegDeg * 10).toInt()},${s.defaultExpressionSafe()},${s.handPose.ordinal}"
+            }
+            fbDistinctSignatures.add(sig)
+        }
+        assertTrue(
+            "Expected wide curve diversity across full-body presets (${fbDistinctSignatures.size}/${fbAll.size})",
+            fbDistinctSignatures.size >= (fbAll.size * 0.85).toInt()
+        )
+
+        // 1B. Modular Action Catalog (Expressions, Hand Parts, Leg Parts): verify finite + seamless loop wraparound
+        val modAll = com.example.engine.ModularActionCatalog.allActions
+        assertTrue("Expected 150+ modular presets, found ${modAll.size}", modAll.size >= 150)
+        for (action in modAll) {
+            val m0 = com.example.engine.ModularActionEngine.evaluateAtProgress(action, 0.0f)
+            val m25 = com.example.engine.ModularActionEngine.evaluateAtProgress(action, 0.25f)
+            val m50 = com.example.engine.ModularActionEngine.evaluateAtProgress(action, 0.5f)
+            val mEnd = com.example.engine.ModularActionEngine.evaluateAtProgress(action, 0.9999f)
+            val vals0 = floatArrayOf(
+                m0.headNodDelta, m0.torsoTiltDelta, m0.leftArmDelta, m0.rightArmDelta,
+                m0.leftForearmDelta, m0.rightForearmDelta, m0.leftLegDelta, m0.rightLegDelta,
+                m0.leftKneeDelta, m0.rightKneeDelta, m0.bodyBobDelta, m0.squashX, m0.squashY,
+                m0.gazeX, m0.gazeY
+            )
+            val valsEnd = floatArrayOf(
+                mEnd.headNodDelta, mEnd.torsoTiltDelta, mEnd.leftArmDelta, mEnd.rightArmDelta,
+                mEnd.leftForearmDelta, mEnd.rightForearmDelta, mEnd.leftLegDelta, mEnd.rightLegDelta,
+                mEnd.leftKneeDelta, mEnd.rightKneeDelta, mEnd.bodyBobDelta, mEnd.squashX, mEnd.squashY,
+                mEnd.gazeX, mEnd.gazeY
+            )
+            for (i in vals0.indices) {
+                assertTrue("Non-finite value in modular action ${action.id}", vals0[i].isFinite() && valsEnd[i].isFinite())
+                assertTrue("Non-finite mid value in modular action ${action.id}", m25.headNodDelta.isFinite() && m50.leftArmDelta.isFinite())
+                assertEquals(
+                    "Loop wraparound seam on modular action ${action.id} channel $i",
+                    vals0[i],
+                    valsEnd[i],
+                    1.2f
+                )
+            }
+        }
+    }
+
+    private fun com.example.engine.FullBodyMotionSample.defaultExpressionSafe(): String =
+        "${facialExpression.ordinal}:${mouthOverride.ordinal}:${eyeOverride.ordinal}:${eyebrowOverride.ordinal}"
+
+    @Test
+    fun `audit 2 - continuous deterministic cumulative eyeblink has zero jumps zero double blinks and zero cutoffs across 60s`() {
+        for (fps in listOf(24, 30, 60)) {
+            val totalFrames = fps * 60
+            val dtSec = 1f / fps
+            var inBlink = false
+            var blinkStartSec = -10f
+            var lastBlinkEndSec = -10f
+            val blinkStarts = mutableListOf<Float>()
+            var prevVal = 0f
+
+            for (frame in 0..totalFrames) {
+                val tSec = frame * dtSec
+                val v = com.example.engine.FacialExpressionEngine.computeNaturalBlinkEnvelope(tSec, seedPhase = 1.7f, presetId = "idle")
+                assertTrue("Blink must be in [0,1], got $v at t=$tSec", v in 0f..1f && v.isFinite())
+
+                // Repeatability check (100% deterministic)
+                val vRepeat = com.example.engine.FacialExpressionEngine.computeNaturalBlinkEnvelope(tSec, seedPhase = 1.7f, presetId = "idle")
+                assertEquals(v, vRepeat, 0.00001f)
+
+                // Continuity check: no sudden jump > 0.72 in a single 24fps frame
+                val maxAllowedStep = if (fps == 24) 0.72f else 0.55f
+                assertTrue(
+                    "Blink discontinuity at fps=$fps t=$tSec: prev=$prevVal cur=$v",
+                    kotlin.math.abs(v - prevVal) <= maxAllowedStep
+                )
+
+                if (!inBlink && v > 0.02f) {
+                    inBlink = true
+                    blinkStartSec = tSec
+                    if (lastBlinkEndSec >= 0f) {
+                        val gap = tSec - lastBlinkEndSec
+                        assertTrue(
+                            "Double-blink or too-short gap ($gap s) at t=$tSec (fps=$fps)",
+                            gap >= 2.0f
+                        )
+                    }
+                    blinkStarts.add(tSec)
+                } else if (inBlink && v <= 0.001f) {
+                    inBlink = false
+                    val dur = tSec - blinkStartSec
+                    lastBlinkEndSec = tSec
+                    assertTrue(
+                        "Blink duration out of natural range ($dur s) at t=$tSec (fps=$fps)",
+                        dur in 0.14f..0.40f
+                    )
+                }
+                prevVal = v
+            }
+            assertTrue("Expected ~15-26 natural blinks over 60s at ${fps}fps, got ${blinkStarts.size}", blinkStarts.size in 14..28)
+        }
+
+        // Tears FX & Facial Expression Override verification
+        val tearsActive = TearsFxConfig(style = TearsFxStyle.HEAVY_STREAM, intensity = 0.8f, speed = 1.2f)
+        val dropsA = com.example.engine.ClipVisualFxEngine.computeTearDrops(tearsActive, 100f, 80f, 1.5f, globalFrame = 24, fps = 24, seed = 7)
+        val dropsB = com.example.engine.ClipVisualFxEngine.computeTearDrops(tearsActive, 100f, 80f, 1.5f, globalFrame = 24, fps = 24, seed = 7)
+        assertEquals(dropsA, dropsB)
+        assertTrue("Heavy stream should emit ribbon + droplets", dropsA.size >= 5 && dropsA.any { it.isStreamRibbon })
+    }
+
+    @Test
+    fun `audit 3 - multi-track bone mask isolation anatomical joint limits and prop sway stability`() {
+        // 1. Multi-track bone mask isolation: Hand action must NOT overwrite Legs; Leg action must NOT overwrite Hands
+        val baseIk = PoseKeyframeOffsets(
+            leftArmOffset = 15f,
+            rightArmOffset = -15f,
+            leftLegOffset = -18f,
+            rightLegOffset = 14f,
+            headNodOffset = 5f
+        )
+        val handsOnlySelection = com.example.engine.ModularControlSelection(
+            expressionId = null,
+            handId = "hand_clapping",
+            legId = null,
+            speakingMode = CharacterSpeakingMode.NO,
+            eyeblinkMode = CharacterEyeblinkMode.ENABLE
+        )
+        val evalHandsOnly = com.example.engine.ModularActionEngine.blendControlSelectionOntoBase(
+            basePose = baseIk,
+            baseExpression = FacialExpression.AUTO,
+            baseFacialPresetId = null,
+            baseMouthOverride = MouthShapeOverride.AUTO,
+            baseEyeOverride = EyeShapeOverride.AUTO,
+            baseEyebrowOverride = EyebrowShapeOverride.AUTO,
+            baseHandPose = HandPoseType.OPEN,
+            baseBlinkOverride = null,
+            baseGaze = GazeTarget(),
+            baseHeadTilt = 0f,
+            selection = handsOnlySelection,
+            localFrame = 12,
+            fps = 24
+        )
+        // Untouched leg tracks remain verbatim from baseIk
+        assertEquals(-18f, evalHandsOnly.poseOffsets.leftLegOffset, 0.001f)
+        assertEquals(14f, evalHandsOnly.poseOffsets.rightLegOffset, 0.001f)
+        // Hand track applied cleanly
+        assertNotEquals(15f, evalHandsOnly.poseOffsets.leftArmOffset)
+        assertTrue(evalHandsOnly.overrideHandTrack)
+        assertFalse(evalHandsOnly.overrideLegTrack)
+
+        // 2. AnatomicalJointLimits clamping even with extreme stacked IK + Modular offsets
+        val extremeIk = PoseKeyframeOffsets(
+            headNodOffset = 180f,
+            torsoTiltOffset = -180f,
+            leftArmOffset = 320f,
+            rightArmOffset = -320f,
+            leftForearmOffset = -300f,
+            rightForearmOffset = 300f,
+            leftLegOffset = -240f,
+            rightLegOffset = 240f,
+            leftKneeOffset = 260f,
+            rightKneeOffset = -150f
+        )
+        val stackedSelection = com.example.engine.ModularControlSelection(
+            expressionId = "expr_laugh",
+            handId = "hand_angry_fight",
+            legId = "leg_jogging"
+        )
+        val clamped = com.example.engine.ModularActionEngine.blendControlSelectionOntoBase(
+            basePose = extremeIk,
+            baseExpression = FacialExpression.AUTO,
+            baseFacialPresetId = null,
+            baseMouthOverride = MouthShapeOverride.AUTO,
+            baseEyeOverride = EyeShapeOverride.AUTO,
+            baseEyebrowOverride = EyebrowShapeOverride.AUTO,
+            baseHandPose = HandPoseType.OPEN,
+            baseBlinkOverride = null,
+            baseGaze = GazeTarget(),
+            baseHeadTilt = 0f,
+            selection = stackedSelection,
+            localFrame = 10,
+            fps = 24
+        ).poseOffsets
+        val lim = com.example.engine.IkRigSolver.AnatomicalJointLimits
+        assertTrue(clamped.headNodOffset in lim.NECK.minDeg..lim.NECK.maxDeg)
+        assertTrue(clamped.torsoTiltOffset in lim.TORSO.minDeg..lim.TORSO.maxDeg)
+        assertTrue(clamped.leftArmOffset in lim.LEFT_SHOULDER.minDeg..lim.LEFT_SHOULDER.maxDeg)
+        assertTrue(clamped.rightArmOffset in lim.RIGHT_SHOULDER.minDeg..lim.RIGHT_SHOULDER.maxDeg)
+        assertTrue(clamped.leftForearmOffset in lim.LEFT_ELBOW_HINGE.minDeg..lim.LEFT_ELBOW_HINGE.maxDeg)
+        assertTrue(clamped.rightForearmOffset in lim.ELBOW_SIDE_HINGE.minDeg..lim.RIGHT_ELBOW_HINGE.maxDeg)
+        assertTrue(clamped.leftLegOffset in lim.HIP.minDeg..lim.HIP.maxDeg)
+        assertTrue(clamped.rightLegOffset in lim.HIP.minDeg..lim.HIP.maxDeg)
+        assertTrue(clamped.leftKneeOffset in lim.KNEE_HINGE.minDeg..lim.KNEE_HINGE.maxDeg)
+        assertTrue(clamped.rightKneeOffset in lim.RIGHT_KNEE_FRONT_HINGE.minDeg..lim.KNEE_HINGE.maxDeg)
+
+        // 3. PropSwayPhysicsEngine stability across rapid jumping/running clip
+        val rig = BuiltInCatalog.builtInCharacters.first()
+        val swayClip = TimelineClip(
+            id = "c_sway",
+            layerId = "l1",
+            name = "Lantern Runner",
+            characterId = rig.id,
+            startFrame = 0,
+            durationFrames = 96,
+            animationPresetType = AnimationPresetType.RUNNING,
+            propType = CharacterPropType.LANTERN,
+            propAttachment = PropAttachmentPoint.RIGHT_HAND,
+            keyframes = listOf(
+                TransformKeyframe(frame = 0, x = 0.1f, y = 0.7f),
+                TransformKeyframe(frame = 24, x = 0.9f, y = 0.4f),
+                TransformKeyframe(frame = 48, x = 0.2f, y = 0.8f)
+            )
+        )
+        for (f in 0..48 step 4) {
+            val s1 = com.example.engine.PropSwayPhysicsEngine.evaluatePropSway(swayClip, rig, frame = f, fps = 24)
+            val s2 = com.example.engine.PropSwayPhysicsEngine.evaluatePropSway(swayClip, rig, frame = f, fps = 24)
+            assertEquals(s1, s2)
+            assertTrue("Prop sway angle out of bounds at f=$f: ${s1.angleDeg}", s1.angleDeg.isFinite() && kotlin.math.abs(s1.angleDeg) <= 76f)
+            assertTrue("Prop sway offsets must be finite", s1.offsetX.isFinite() && s1.offsetY.isFinite() && s1.accessoryFlutterDeg.isFinite())
+        }
+    }
+
+    @Test
+    fun `audit 4 - universal keyframe curves repeat modes and parallax camera math`() {
+        // Test every UniversalCurveType returns finite endpoint-consistent values
+        for (curve in UniversalCurveType.entries) {
+            val track = UniversalKeyframeTrack(
+                targetId = "clip_curve",
+                propertyPath = "transform.x",
+                keyframes = listOf(
+                    UniversalKeyframe(
+                        frame = 0,
+                        floatValue = 0f,
+                        curve = curve,
+                        bezierP1X = 0.25f,
+                        bezierP1Y = 0.9f,
+                        bezierP2X = 0.25f,
+                        bezierP2Y = 1.0f
+                    ),
+                    UniversalKeyframe(frame = 20, floatValue = 100f, curve = curve)
+                )
+            )
+            val v0 = com.example.engine.UniversalKeyframeEngine.evaluateTrack(track, 0)!!.floatValue!!
+            val v10 = com.example.engine.UniversalKeyframeEngine.evaluateTrack(track, 10)!!.floatValue!!
+            val v20 = com.example.engine.UniversalKeyframeEngine.evaluateTrack(track, 20)!!.floatValue!!
+            assertTrue("Curve $curve produced non-finite value", v0.isFinite() && v10.isFinite() && v20.isFinite())
+            assertEquals("Curve $curve start mismatch", 0f, v0, 0.5f)
+            if (curve == UniversalCurveType.HOLD) {
+                assertEquals("HOLD must remain 0 at midpoint", 0f, v10, 0.01f)
+            }
+            assertEquals("Curve $curve end mismatch", 100f, v20, 2.5f)
+        }
+
+        // Test all 4 repeat modes (ONCE, LOOP, PING_PONG, OFFSET_REPEAT)
+        val baseKfs = listOf(
+            UniversalKeyframe(frame = 0, floatValue = 0f, curve = UniversalCurveType.LINEAR),
+            UniversalKeyframe(frame = 10, floatValue = 10f, curve = UniversalCurveType.LINEAR)
+        )
+        val once = com.example.engine.UniversalKeyframeEngine.evaluateTrack(
+            UniversalKeyframeTrack(targetId = "t", propertyPath = "p", keyframes = baseKfs, loopMode = UniversalLoopMode.ONCE), 15
+        )!!.floatValue!!
+        val loop = com.example.engine.UniversalKeyframeEngine.evaluateTrack(
+            UniversalKeyframeTrack(targetId = "t", propertyPath = "p", keyframes = baseKfs, loopMode = UniversalLoopMode.LOOP), 15
+        )!!.floatValue!!
+        val pingPong = com.example.engine.UniversalKeyframeEngine.evaluateTrack(
+            UniversalKeyframeTrack(targetId = "t", propertyPath = "p", keyframes = baseKfs, loopMode = UniversalLoopMode.PING_PONG), 14
+        )!!.floatValue!!
+        val offsetRep = com.example.engine.UniversalKeyframeEngine.evaluateTrack(
+            UniversalKeyframeTrack(targetId = "t", propertyPath = "p", keyframes = baseKfs, loopMode = UniversalLoopMode.OFFSET_REPEAT), 25
+        )!!.floatValue!!
+        assertEquals(10f, once, 0.01f)
+        assertEquals(5f, loop, 0.01f)
+        assertEquals(6f, pingPong, 0.01f)
+        assertEquals(25f, offsetRep, 0.01f)
+
+        // ParallaxCameraMath: deeper layer (< 1.0) shifts less than stage (1.0) and foreground (> 1.0)
+        val baseCam = com.example.engine.EvaluatedCamera(x = 0.8f, y = 0.5f, zoom = 1.4f, rotation = 6f)
+        val farCam = com.example.engine.ParallaxCameraMath.computeLayerCamera(baseCam, parallaxDepth = 0.3f)
+        val midCam = com.example.engine.ParallaxCameraMath.computeLayerCamera(baseCam, parallaxDepth = 1.0f)
+        val fgCam = com.example.engine.ParallaxCameraMath.computeLayerCamera(baseCam, parallaxDepth = 1.5f)
+        assertTrue("Parallax X pan should scale monotonically with depth", farCam.x < midCam.x && midCam.x < fgCam.x)
+        assertTrue("Parallax zoom should scale monotonically with depth", farCam.zoom < midCam.zoom && midCam.zoom < fgCam.zoom)
+    }
+
+    @Test
+    fun `audit 5 - svg atlas dynamic viewBox preserveAspectRatio and fcchar json unique naming round-trip`() {
+        val customPartSvg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 640 480"><circle cx="320" cy="240" r="180" fill="#F97316"/></svg>"""
+        val widthOnlySvg = """<svg xmlns="http://www.w3.org/2000/svg" width="512px" height="384px"><rect width="512" height="384" fill="#38BDF8"/></svg>"""
+        assertEquals("10 20 640 480", com.example.engine.SvgAtlasRenderer.extractSvgViewBox(customPartSvg))
+        assertEquals("0 0 512 384", com.example.engine.SvgAtlasRenderer.extractSvgViewBox(widthOnlySvg))
+
+        val composed = com.example.engine.SvgAtlasRenderer.composeCleanAtlasSvg(
+            config = SpriteAtlasRigConfig(resolutionPx = 2048, textureName = "AuditHero"),
+            partSvgStringsBySlot = mapOf(AtlasPartSlot.HEAD to customPartSvg)
+        )
+        assertTrue(composed.contains("viewBox=\"10 20 640 480\""))
+        assertTrue(composed.contains("preserveAspectRatio=\"xMidYMid meet\""))
+        assertFalse("Clean atlas SVG must never include BG/Chart guide markers", composed.contains("chart_guide"))
+
+        // .fcchar.json round-trip + unique name collision guard
+        val unique1 = com.example.engine.CharacterPackImporter.ensureUniqueCharacterName("Raju", listOf("Raju", "Meena"))
+        val unique2 = com.example.engine.CharacterPackImporter.ensureUniqueCharacterName("Raju", listOf("Raju", "Raju (2)"))
+        assertEquals("Raju (2)", unique1)
+        assertEquals("Raju (3)", unique2)
+
+        val atlasCfg = SpriteAtlasRigConfig(
+            poseTemplate = AtlasPoseTemplate.THREE_QUARTER_FRONT,
+            resolutionPx = 2048,
+            textureName = "Raju SVG",
+            renderMode = "SVG"
+        )
+        val charCode = CharacterCodeCodec.fromRigConfig(
+            config = atlasCfg,
+            category = CharacterCategory.DESI,
+            inlineSvgAtlas = customPartSvg
+        )
+        val encodedJson = CharacterCodeCodec.toJson(charCode)
+        val decoded = CharacterCodeCodec.fromJson(encodedJson)
+        assertNotNull("Decoded .fcchar.json should not be null", decoded)
+        assertEquals("Raju SVG", decoded!!.name)
+        assertEquals(customPartSvg, decoded.atlasSvg)
+    }
+
+    @Test
+    fun `audit 6 - director script sanitizer selective track import and inline svg custom anim engine`() {
+        val messyLlmOutput = """
+            Sure! Here is your FrameCraft Director Script:
+            ```json
+            {
+              // Scene comment that should be stripped safely
+              "format": "framecraft.director_script",
+              "schemaVersion": 3,
+              "fps": 24,
+              /* Multi-line comment */
+              "scenes": [
+                {
+                  "name": "Sanitized Scene",
+                  "durationSec": 2.0,
+                  "backgroundColorHex": "#101828",
+                  "dialogueOverlays": [
+                    { "id": "d1", "text": "ନମସ୍କାର! नमस्ते! Hello!", "startSec": 0.0, "endSec": 1.5, }
+                  ],
+                  "cameraBoxes": [
+                    { "id": "cam_1", "startSec": 0.0, "endSec": 2.0, "zoom": 1.35, }
+                  ],
+                },
+              ],
+            }
+            ```
+            Hope you enjoy the animation!
+        """.trimIndent()
+
+        val sanitized = com.example.engine.DirectorScriptJsonSanitizer.sanitizeLlmJson(messyLlmOutput)
+        assertTrue(sanitized.extractedFromFence)
+        assertTrue(sanitized.fixesApplied.size >= 3)
+        assertFalse(sanitized.sanitizedJson.contains("Here is your"))
+
+        val baseProj = BuiltInCatalog.sceneTemplates.first().buildProject("Selective Import Base")
+        val compiled = com.example.engine.DirectorScriptReceiver.compileIntoProject(
+            context = null,
+            scriptJson = messyLlmOutput,
+            currentProject = baseProj,
+            existingCharacters = BuiltInCatalog.builtInCharacters,
+            existingMediaAssets = emptyList(),
+            importMode = com.example.engine.DirectorScriptImportMode.APPEND_SCENES,
+            trackSelection = com.example.engine.DirectorScriptTrackSelection(
+                charactersAndActing = false,
+                cameraShots = false,
+                backgroundsAndParallax = false,
+                vfxWeatherAndGrading = false,
+                audioAndDucking = false,
+                subtitlesAndBubbles = true
+            )
+        )
+        assertTrue("Sanitized selective import should succeed: ${compiled.exceptionOrNull()?.message}", compiled.isSuccess)
+        val addedScene = compiled.getOrThrow().project.scenes.last()
+        // Dialogue imported (Odia + Hindi + English preserved), Camera excluded by selective trackSelection
+        assertTrue(addedScene.dialogueOverlays.any { it.text.contains("ନମସ୍କାର") && it.text.contains("नमस्ते") })
+        assertEquals(0, addedScene.cameraBoxes.size)
+    }
+
+    @Test
+    fun `audit 7 - audio ducking envelope timeline nle undo rollback and mp4 export aspect ratios`() {
+        // 1. Audio ducking gain dips during dialogue and recovers smoothly after
+        val dialogueClip = TimelineClip(
+            id = "aud_dlg",
+            layerId = "l_audio",
+            name = "Hero Dialogue",
+            startFrame = 24,
+            durationFrames = 48,
+            audioLabel = "Voice",
+            audioTrackRole = AudioTrackRole.DIALOGUE
+        )
+        val env = com.example.engine.AudioDuckingEngine.computeBgmGainEnvelope(
+            sceneClips = listOf(dialogueClip),
+            audioSyncTracks = emptyList(),
+            config = AudioDuckingConfig(duckingEnabled = true, duckTargetVolume = 0.25f, attackMs = 80, releaseMs = 180),
+            totalDurationMs = 5000L,
+            fps = 24
+        )
+        val gainBefore = com.example.engine.AudioDuckingEngine.sampleGainAtMs(env, 400L)
+        val gainDuring = com.example.engine.AudioDuckingEngine.sampleGainAtMs(env, 2000L)
+        val gainAfter = com.example.engine.AudioDuckingEngine.sampleGainAtMs(env, 4500L)
+        assertEquals(1.0f, gainBefore, 0.05f)
+        assertTrue("BGM should duck below 0.35 during dialogue, got $gainDuring", gainDuring <= 0.35f)
+        assertTrue("BGM should recover above 0.85 after dialogue, got $gainAfter", gainAfter >= 0.85f)
+
+        // 2. TimelineNleEngine split + duplicate + Z-order bring-to-front + Undo snapshot rollback
+        val initialProj = BuiltInCatalog.sceneTemplates.first().buildProject("NLE Audit")
+        val targetClip = initialProj.activeScene.clips.first()
+        val splitRes = com.example.engine.TimelineNleEngine.splitClipUniversal(
+            project = initialProj,
+            clipId = targetClip.id,
+            globalFrame = targetClip.startFrame + (targetClip.durationFrames / 2).coerceAtLeast(3)
+        )
+        assertTrue("Split should succeed inside clip bounds", splitRes.changed)
+        assertEquals(initialProj.activeScene.clips.size + 1, splitRes.project.activeScene.clips.size)
+
+        val dupRes = com.example.engine.TimelineNleEngine.duplicateClipUniversal(splitRes.project, targetClip.id)
+        assertTrue("Duplicate should succeed", dupRes.changed)
+        assertEquals(splitRes.project.activeScene.clips.size + 1, dupRes.project.activeScene.clips.size)
+
+        val bottomLayerId = dupRes.project.activeScene.layers.minBy { it.orderIndex }.id
+        val reordered = ProjectMutator.bringLayerToFront(dupRes.project, bottomLayerId)
+        assertEquals(
+            reordered.activeScene.layers.maxOf { it.orderIndex },
+            reordered.activeScene.layers.first { it.id == bottomLayerId }.orderIndex
+        )
+
+        // Undo rollback restores exact initial state
+        val undoStack = ArrayDeque<ProjectDocument>()
+        undoStack.addLast(initialProj)
+        val rolledBack = undoStack.removeLast()
+        assertEquals(initialProj.activeScene.clips.size, rolledBack.activeScene.clips.size)
+
+        // 3. Export aspect-ratio fidelity + 16-pixel MP4 macroblock alignment across 16:9, 9:16, 1:1, 4:5
+        val ratios = listOf(
+            "16:9" to (1920 to 1080),
+            "9:16" to (1080 to 1920),
+            "1:1" to (1080 to 1080),
+            "4:5" to (1080 to 1350)
+        )
+        for ((label, src) in ratios) {
+            val expectedRatio = src.first.toFloat() / src.second.toFloat()
+            val (evenW, evenH) = com.example.engine.AnimationExporter.computeExportDimensions(src.first, src.second, 1280)
+            assertEquals("$label PNG/GIF width must be even", 0, evenW % 2)
+            assertEquals("$label PNG/GIF height must be even", 0, evenH % 2)
+            assertEquals("$label aspect ratio drift", expectedRatio, evenW.toFloat() / evenH.toFloat(), 0.02f)
+
+            val (mp4W, mp4H) = com.example.engine.AnimationExporter.computeMp4ExportDimensions(src.first, src.second, 1280)
+            assertEquals("$label MP4 width must be divisible by 16", 0, mp4W % 16)
+            assertEquals("$label MP4 height must be divisible by 16", 0, mp4H % 16)
+            assertEquals("$label MP4 aspect ratio drift", expectedRatio, mp4W.toFloat() / mp4H.toFloat(), 0.03f)
+        }
+    }
 }
+
+

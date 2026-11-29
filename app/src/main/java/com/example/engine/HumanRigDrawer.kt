@@ -72,16 +72,29 @@ internal object HumanRigDrawer {
         val waistHalf = profile.waistHalfWidth * s
         val faceShiftX = profile.faceShiftX * s
 
-        // 1. Floor-Pinned Dynamic Ground Contact Shadow (stays anchored on ground even during jumps/sits!)
+        // 1. Floor-Pinned Dynamic Ground Contact Shadow (adapts cleanly for jumps, sits, & reclining supine poses!)
         val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
+        val isReclining = abs(pose.bodyTiltDeg) > 45f
         val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.12f)
         val shadowAlpha = ((0x50 * shadowScale) * (alphaInt / 255f)).toInt().coerceIn(0, 255)
-        val floorY = (88f - pose.bodyBobY) * s
         fill.color = Color.argb(shadowAlpha, 0, 0, 0)
-        canvas.drawOval(
-            RectF(-34f * s * shadowScale, floorY - 6f * s * shadowScale, 34f * s * shadowScale, floorY + 6f * s * shadowScale),
-            fill
-        )
+        if (isReclining) {
+            // Undo torso tilt briefly so reclining shadow stays pinned horizontally beneath the character
+            canvas.save()
+            canvas.rotate(-pose.bodyTiltDeg)
+            val reclineY = (44f - pose.bodyBobY * 0.25f) * s
+            canvas.drawOval(
+                RectF(-68f * s * shadowScale, reclineY - 8f * s * shadowScale, 68f * s * shadowScale, reclineY + 8f * s * shadowScale),
+                fill
+            )
+            canvas.restore()
+        } else {
+            val floorY = (88f - pose.bodyBobY) * s
+            canvas.drawOval(
+                RectF(-34f * s * shadowScale, floorY - 6f * s * shadowScale, 34f * s * shadowScale, floorY + 6f * s * shadowScale),
+                fill
+            )
+        }
 
         // 2. Cape behind body if equipped (with physical sway flutter)
         if (rig.accessory == CharacterAccessory.CAPE && !isBack) {
@@ -176,7 +189,12 @@ internal object HumanRigDrawer {
         if (profile.leftArmBehindTorso) drawLeftArm()
         if (profile.rightArmBehindTorso) drawRightArm()
 
-        // 4. Far Leg -> Near Leg with 5-Angle depth shading & directional shoes / chappals
+        // 4. Pelvis bridge (prevents hip/torso gap during deep sitting, crouching, & high kicks)
+        fill.color = withAlpha(darken(pantColor, 0.90f), alphaInt)
+        scratch.rect.set(-waistHalf * 0.96f, 10f * s, waistHalf * 0.96f, 26f * s)
+        canvas.drawRoundRect(scratch.rect, 9f * s, 9f * s, fill)
+
+        // 4b. Far Leg -> Near Leg with 5-Angle depth shading & directional shoes / chappals
         val drawLeftLegFirst = profile.leftLegDepthShade <= profile.rightLegDepthShade
         if (drawLeftLegFirst) {
             drawAnatomicalLeg(
@@ -1250,7 +1268,9 @@ internal object HumanRigDrawer {
             cubicTo(-elbowW * 1.08f, upperLen * 0.78f, -topW * 1.05f, upperLen * 0.42f, -topW, 2f * s)
             close()
         }
+        // Seamless deltoid cap at shoulder socket so raised arms never show a torso gap
         fill.color = withAlpha(upperColor, alphaInt)
+        canvas.drawCircle(0f, 0.5f * s, topW * 0.98f, fill)
         canvas.drawPath(upperPath, fill)
         canvas.save()
         canvas.clipPath(upperPath)

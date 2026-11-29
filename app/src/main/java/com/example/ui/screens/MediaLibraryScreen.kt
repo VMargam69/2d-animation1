@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -329,7 +330,7 @@ private fun MediaAssetCard(
                         Icon(Icons.Rounded.Movie, contentDescription = asset.name, tint = AmberKeyframe, modifier = Modifier.size(38.dp))
                     }
                     else -> {
-                        Icon(Icons.Rounded.InsertDriveFile, contentDescription = asset.name, tint = ElectricCyan, modifier = Modifier.size(36.dp))
+                        Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, contentDescription = asset.name, tint = ElectricCyan, modifier = Modifier.size(36.dp))
                     }
                 }
 

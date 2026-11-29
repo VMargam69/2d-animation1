@@ -90,7 +90,9 @@ class SceneRenderer(
     }
 
     private data class ScaledBgEntry(
+        val sourceIdentity: Int,
         val sourceGenId: Int,
+        val hasAlpha: Boolean,
         val width: Int,
         val height: Int,
         val scaledBitmap: Bitmap
@@ -262,9 +264,8 @@ class SceneRenderer(
         val sceneBgBitmap = if (isChromaActive) null else bitmapProvider(scene.backgroundImagePath, scene.backgroundBundledKey)
         if (sceneBgBitmap != null && !sceneBgBitmap.isRecycled) {
             val bgParallax = bgGrading.parallaxDepth
-            val applyBgParallax = bgParallax != null && !effectiveCamera.isIdentity && !ParallaxCameraMath.isStagePlane(bgParallax)
-            val bgSave = if (applyBgParallax) {
-                val pCam = ParallaxCameraMath.computeLayerCamera(effectiveCamera, bgParallax!!)
+            val bgSave = if (bgParallax != null && !effectiveCamera.isIdentity && !ParallaxCameraMath.isStagePlane(bgParallax)) {
+                val pCam = ParallaxCameraMath.computeLayerCamera(effectiveCamera, bgParallax)
                 val sc = canvas.save()
                 canvas.translate(effectiveCamera.x * w, effectiveCamera.y * h)
                 canvas.rotate(effectiveCamera.rotation)
@@ -296,7 +297,21 @@ class SceneRenderer(
 
         // 3. Cached Onion Skinning (1 previous + 1 next ghost composited once per frame change into offscreen cache)
         if (onionSkinEnabled && drawEditorOverlays && !isPlaying) {
-            drawCachedOnionSkin(canvas, width, height, w, h, visibleLayers, scene, frame, charactersById, scratch)
+            drawCachedOnionSkin(
+                canvas = canvas,
+                intW = width,
+                intH = height,
+                w = w,
+                h = h,
+                visibleLayers = visibleLayers,
+                scene = scene,
+                frame = frame,
+                fps = fps,
+                charactersById = charactersById,
+                inlineSvgAssets = inlineSvgAssets,
+                customAnimations = customAnimations,
+                scratch = scratch
+            )
         }
 
         // 4. Current Frame Layers (with zero-recomposition live gesture preview overrides)
@@ -508,7 +523,10 @@ class SceneRenderer(
         visibleLayers: List<AnimationLayer>,
         scene: AnimationScene,
         frame: Int,
+        fps: Int,
         charactersById: Map<String, CharacterRigDefinition>,
+        inlineSvgAssets: Map<String, InlineSvgAssetDef>,
+        customAnimations: Map<String, CustomAnimationDef>,
         scratch: RenderScratch
     ) {
         val targetW = intW.coerceIn(16, 1280)
@@ -534,7 +552,8 @@ class SceneRenderer(
                     cur.bitmap.eraseColor(Color.TRANSPARENT)
                     cur.bitmap
                 } else {
-                    cur?.bitmap?.recycle()
+                    // Release reference safely without synchronous recycle() so RenderThread never reads a recycled bitmap on rotation
+                    cachedOnion = null
                     runCatching { Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888) }.getOrNull()
                 }
                 if (bmp != null) {
@@ -546,28 +565,32 @@ class SceneRenderer(
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame - 2,
                             charactersById, alphaMultiplier = 0.13f, tintOverlay = 0xFFFB7185.toInt(),
-                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch
+                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
                         )
                     }
                     if (frame - 1 in 0 until scene.durationFrames) {
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame - 1,
                             charactersById, alphaMultiplier = 0.27f, tintOverlay = 0xFFF43F5E.toInt(),
-                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch
+                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
                         )
                     }
                     if (frame + 1 in 0 until scene.durationFrames) {
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame + 1,
                             charactersById, alphaMultiplier = 0.23f, tintOverlay = 0xFF10B981.toInt(),
-                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch
+                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
                         )
                     }
                     if (frame + 2 in 0 until scene.durationFrames) {
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame + 2,
                             charactersById, alphaMultiplier = 0.11f, tintOverlay = 0xFF38BDF8.toInt(),
-                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch
+                            skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
                         )
                     }
                     cachedOnion = OnionCacheEntry(
@@ -659,11 +682,12 @@ class SceneRenderer(
 
             // Optional 2.5D Multi-Plane Parallax transform (supports dynamic universal keyframed parallaxDepth 0.1..1.5)
             val effectiveParallaxDepth = UniversalKeyframeEngine.resolveLayerParallaxDepth(universalSnapshot, layer)
-            val applyParallax = activeCamera != null &&
+            val parallaxSaveCount = if (
+                activeCamera != null &&
                 !activeCamera.isIdentity &&
                 !ParallaxCameraMath.isStagePlane(effectiveParallaxDepth)
-            val parallaxSaveCount = if (applyParallax) {
-                val cam = activeCamera!!
+            ) {
+                val cam = activeCamera
                 val pCam = ParallaxCameraMath.computeLayerCamera(cam, effectiveParallaxDepth)
                 val sc = canvas.save()
                 // Invert base stage camera transform
@@ -869,10 +893,10 @@ class SceneRenderer(
                         val baseBob = if (preMultiTrack?.overrideLegTrack == true) {
                             0f
                         } else {
-                            val cycleF = clip.animationPresetType.defaultDurationFrames.coerceAtLeast(8).toFloat()
+                            val cycleF = ProceduralRigRenderer.cycleDurationFrames(clip.animationPresetType, clip.fullBodyAnimationId)
                             val rawP = (localFrame * clip.speedMultiplier) / cycleF
                             val ph = if (clip.loopAnimation) rawP % 1f else rawP.coerceIn(0f, 0.999f)
-                            ProceduralRigRenderer.computePose(clip.animationPresetType, ph).bodyBobY
+                            ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, ph, clip.orientation).bodyBobY
                         }
                         baseBob + (preMultiTrack?.bodyBobDelta ?: 0f)
                     } else 0f
@@ -927,7 +951,8 @@ class SceneRenderer(
                                 baseMultiTrack = multiTrack
                             )
                             val effPreset = charState.animationPreset
-                            val cycleFrames = effPreset.defaultDurationFrames.coerceAtLeast(8).toFloat()
+                            val effFullBodyId = charState.fullBodyAnimationId
+                            val cycleFrames = ProceduralRigRenderer.cycleDurationFrames(effPreset, effFullBodyId)
                             val rawPhase = (localFrame * clip.speedMultiplier) / cycleFrames
                             val phase = if (clip.loopAnimation) rawPhase % 1f else rawPhase.coerceIn(0f, 0.999f)
                             val isAtlasPro = rig.spriteAtlasRig != null || rig.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO
@@ -1032,7 +1057,8 @@ class SceneRenderer(
                                 squashOverrideX = multiTrack.squashX,
                                 squashOverrideY = multiTrack.squashY,
                                 overrideHandTrack = multiTrack.overrideHandTrack,
-                                overrideLegTrack = multiTrack.overrideLegTrack
+                                overrideLegTrack = multiTrack.overrideLegTrack,
+                                fullBodyAnimationId = effFullBodyId
                             )
                         }
                     }
@@ -1072,7 +1098,7 @@ class SceneRenderer(
                     LayerType.TEXT -> {
                         drawTextClip(canvas, clip, baseScale, effectiveAlpha, tintOverlay, scratch)
                     }
-                    else -> Unit
+                    LayerType.AUDIO, LayerType.DRAWING -> Unit
                 }
                 if (clipColorSaveCount >= 0) {
                     canvas.restoreToCount(clipColorSaveCount)
@@ -1489,10 +1515,10 @@ class SceneRenderer(
         scratch: RenderScratch
     ) {
         val localFrame = (frame - clip.startFrame).coerceAtLeast(0)
-        val cycleFrames = clip.animationPresetType.defaultDurationFrames.coerceAtLeast(8).toFloat()
+        val cycleFrames = ProceduralRigRenderer.cycleDurationFrames(clip.animationPresetType, clip.fullBodyAnimationId)
         val rawPhase = (localFrame * clip.speedMultiplier) / cycleFrames
         val phase = if (clip.loopAnimation) rawPhase % 1f else rawPhase.coerceIn(0f, 0.999f)
-        val basePose = ProceduralRigRenderer.computePose(clip.animationPresetType, phase)
+        val basePose = ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, phase, clip.orientation)
         val posed = basePose.withOffsets(eval.poseOffsets, eval.expressionOverride ?: clip.facialExpression)
 
         val (handles, anchors) = IkRigSolver.computeStageIkHandlesWithAnchors(
@@ -1917,18 +1943,26 @@ class SceneRenderer(
 
         val targetW = dstWInt.coerceIn(16, 1920)
         val targetH = dstHInt.coerceIn(16, 1920)
+        val srcId = System.identityHashCode(bitmap)
         val genId = bitmap.generationId
+        val needsAlpha = bitmap.hasAlpha()
 
         val preScaled = synchronized(bgCacheLock) {
             val cur = cachedBg
             if (cur != null && !cur.scaledBitmap.isRecycled &&
-                cur.sourceGenId == genId && cur.width == targetW && cur.height == targetH
+                cur.sourceIdentity == srcId &&
+                cur.sourceGenId == genId &&
+                cur.hasAlpha == needsAlpha &&
+                cur.width == targetW && cur.height == targetH
             ) {
                 cur.scaledBitmap
             } else {
-                cur?.scaledBitmap?.recycle()
+                // Drop reference safely without synchronous recycle() to avoid RenderThread recycled-bitmap crashes on rotation
+                cachedBg = null
                 runCatching {
-                    val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+                    val cfg = if (needsAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+                    val out = Bitmap.createBitmap(targetW, targetH, cfg)
+                    if (needsAlpha) out.eraseColor(Color.TRANSPARENT)
                     val c = Canvas(out)
                     val srcW = bitmap.width.toFloat().coerceAtLeast(1f)
                     val srcH = bitmap.height.toFloat().coerceAtLeast(1f)
@@ -1943,7 +1977,7 @@ class SceneRenderer(
                         RectF(left, top, left + drawW, top + drawH),
                         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                     )
-                    cachedBg = ScaledBgEntry(genId, targetW, targetH, out)
+                    cachedBg = ScaledBgEntry(srcId, genId, needsAlpha, targetW, targetH, out)
                     out
                 }.getOrNull()
             }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -236,7 +237,7 @@ fun TransformInspectorDialog(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.testTag("inspector_open_curve_editor_btn")
                         ) {
-                            Icon(Icons.Rounded.ShowChart, null, tint = ElectricCyan, modifier = Modifier.size(14.dp))
+                            Icon(Icons.AutoMirrored.Rounded.ShowChart, null, tint = ElectricCyan, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Curve Editor", color = ElectricCyan, style = MaterialTheme.typography.labelMedium)
                         }

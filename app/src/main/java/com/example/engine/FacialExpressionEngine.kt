@@ -515,8 +515,8 @@ object FacialExpressionEngine {
         val seedPhase = (abs(characterSeed) % 97) * 0.13f
 
         // 1. Natural breathing micro-oscillation (golden-ratio dual sine so it never looks mechanical)
-        val breathWave = (sin((timeSec * 1.65 + seedPhase).toDouble()) * 0.65 +
-            sin((timeSec * 0.73 + seedPhase * 1.9).toDouble()) * 0.35).toFloat()
+        val breathWave = (sin(timeSec * 1.65 + seedPhase) * 0.65 +
+            sin(timeSec * 0.73 + seedPhase * 1.9) * 0.35).toFloat()
 
         // 2. Stepped organic micro-saccades (hold ~0.95s -> swift 3-frame gaze dart -> settle)
         val saccade = computeMicroSaccade(timeSec, seedPhase, targetPreset.saccadeIntensity)
@@ -557,7 +557,7 @@ object FacialExpressionEngine {
             computeTalkSyllableEnergy(timeSec, seedPhase)
         } else 0f
         val laughBounce = if (targetPreset.dynamicLaughBounce) {
-            (0.5f + 0.5f * sin((timeSec * 16.5 + seedPhase).toDouble()).toFloat())
+            (0.5f + 0.5f * sin(timeSec * 16.5 + seedPhase).toFloat())
         } else 0f
 
         val browAccent = talkSyllablePulse * 0.22f + laughBounce * 0.16f + breathWave * 0.045f
@@ -949,36 +949,38 @@ object FacialExpressionEngine {
     }
 
     /**
-     * Irregular organic human blink cadence (~2.6s to 3.9s intervals with an occasional
-     * natural double-blink). Fast lid close (~0.08s), smooth slower lid open (~0.18s).
+     * Continuous deterministic cumulative eyeblink schedule (~2.4s to 3.9s intervals).
+     * Guarantees zero phase jumps, zero double-blinks, and zero cut-offs across 0s..60s+.
+     * Fast lid close (~0.072s), smooth relaxed lid open (~0.168s).
      */
-    private fun computeNaturalBlinkEnvelope(timeSec: Float, seedPhase: Float, presetId: String): Float {
+    internal fun computeNaturalBlinkEnvelope(timeSec: Float, seedPhase: Float, presetId: String): Float {
         if (presetId == PRESET_SLEEPY || presetId == PRESET_LAUGH) return 0f
-        // Period varies pseudo-randomly per blink cycle between 2.6s and 4.1s
-        val cycleLen = 3.25f
-        val shifted = timeSec + seedPhase * 2.1f
-        val cycleIndex = (shifted / cycleLen).toInt()
-        val cycleFrac = ((shifted % cycleLen) + cycleLen) % cycleLen
-        // Jitter blink onset deterministically per cycle
-        val onset = 1.65f + (sin((cycleIndex * 2.37 + seedPhase).toDouble()).toFloat() * 0.65f)
+        val t = timeSec.coerceAtLeast(0f)
         val blinkDur = 0.26f
-        val primary = singleAsymmetricBlink(cycleFrac - onset, blinkDur)
-        // Occasional natural double-blink every 4th cycle
-        val secondary = if (cycleIndex % 4 == 2) {
-            singleAsymmetricBlink(cycleFrac - (onset + 0.34f), 0.22f) * 0.92f
-        } else 0f
-        return maxOf(primary, secondary)
+        val safeSeed = ((seedPhase % 100f) + 100f) % 100f
+        // First blink always starts cleanly after >= 1.05s so frame 0 opens with crisp eyes
+        var blinkStart = 1.05f + (safeSeed % 1.35f)
+        var k = 0
+        // Deterministic cumulative interval walk: every gap is strictly in [2.35s, 3.95s] >> blinkDur (0.26s)
+        while (blinkStart + blinkDur < t && k < 512) {
+            val interval = 3.15f +
+                0.55f * sin(k * 2.37 + safeSeed).toFloat() +
+                0.25f * cos(k * 1.13 + safeSeed * 0.7).toFloat()
+            blinkStart += interval.coerceIn(2.35f, 3.95f)
+            k++
+        }
+        return singleAsymmetricBlink(t - blinkStart, blinkDur)
     }
 
     private fun singleAsymmetricBlink(localT: Float, duration: Float): Float {
-        if (localT < 0f || localT > duration) return 0f
+        if (localT <= 0f || localT >= duration) return 0f
         val u = (localT / duration).coerceIn(0f, 1f)
-        // Fast close (0..0.30), gentle relaxed open (0.30..1.0)
-        return if (u < 0.30f) {
-            val c = u / 0.30f
-            c * c
+        // Crisp smoothstep close (0..0.38 ≈ 99ms), gentle relaxed ease-out open (0.38..1.0 ≈ 161ms)
+        return if (u < 0.38f) {
+            val c = u / 0.38f
+            (c * c * (3f - 2f * c)).coerceIn(0f, 1f)
         } else {
-            val o = (u - 0.30f) / 0.70f
+            val o = (u - 0.38f) / 0.62f
             val easeOut = 1f - (1f - o) * (1f - o)
             (1f - easeOut).coerceIn(0f, 1f)
         }
@@ -991,7 +993,7 @@ object FacialExpressionEngine {
     private fun computeMicroSaccade(timeSec: Float, seedPhase: Float, intensity: Float): Pair<Float, Float> {
         if (intensity <= 0.01f) return 0f to 0f
         val stepSec = 1.05f
-        val t = (timeSec + seedPhase) / stepSec
+        val t = (timeSec.coerceAtLeast(0f) + seedPhase) / stepSec
         val idx = t.toInt()
         val frac = t - idx
         // Saccade dart happens quickly in first 16% of fixation window, then holds steady
@@ -1009,19 +1011,19 @@ object FacialExpressionEngine {
     }
 
     private fun pseudoGazeX(step: Int, seed: Float): Float =
-        sin((step * 3.17 + seed * 4.3).toDouble()).toFloat()
+        sin(step * 3.17 + seed * 4.3).toFloat()
 
     private fun pseudoGazeY(step: Int, seed: Float): Float =
-        cos((step * 2.53 + seed * 2.9).toDouble()).toFloat() * 0.75f
+        cos(step * 2.53 + seed * 2.9).toFloat() * 0.75f
 
     /**
      * Expressive procedural speech syllable energy with natural micro-pauses between words.
      */
     private fun computeTalkSyllableEnergy(timeSec: Float, seedPhase: Float): Float {
-        val phraseGate = sin((timeSec * 2.1 + seedPhase).toDouble()).toFloat()
+        val phraseGate = sin(timeSec * 2.1 + seedPhase).toFloat()
         if (phraseGate < -0.58f) return 0.05f // Brief natural breath pause between words
-        val syl1 = abs(sin((timeSec * 12.8 + seedPhase).toDouble())).toFloat()
-        val syl2 = abs(sin((timeSec * 7.4 + seedPhase * 1.7).toDouble())).toFloat()
+        val syl1 = abs(sin(timeSec * 12.8 + seedPhase)).toFloat()
+        val syl2 = abs(sin(timeSec * 7.4 + seedPhase * 1.7)).toFloat()
         return (syl1 * 0.65f + syl2 * 0.35f).coerceIn(0f, 1f)
     }
 

@@ -74,6 +74,7 @@ class GifEncoder(
     }
 
     fun addFrame(bitmap: Bitmap) {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
         if (!started) start()
         val scaled = if (bitmap.width == width && bitmap.height == height) {
             bitmap

@@ -114,7 +114,8 @@ object ProceduralRigRenderer {
         squashOverrideX: Float = 1f,
         squashOverrideY: Float = 1f,
         overrideHandTrack: Boolean = false,
-        overrideLegTrack: Boolean = false
+        overrideLegTrack: Boolean = false,
+        fullBodyAnimationId: String? = null
     ) {
         val p = ((phase % 1f) + 1f) % 1f
         val swayDeg = when {
@@ -125,7 +126,12 @@ object ProceduralRigRenderer {
         val swayOffX = if (propSwayEnabled && propSwayState != null) propSwayState.offsetX else 0f
         val swayOffY = if (propSwayEnabled && propSwayState != null) propSwayState.offsetY else 0f
         val accFlutter = if (propSwayEnabled && propSwayState != null) propSwayState.accessoryFlutterDeg else 0f
-        val rawBasePose = computePose(preset, p)
+        val rawBasePose = computePoseForClip(
+            preset = preset,
+            fullBodyAnimationId = fullBodyAnimationId,
+            phase = p,
+            orientation = orientation
+        )
         // Track isolation: when modular Hand/Leg tracks are active, clear base preset's conflicting
         // limb channels so modular actions never double-add or fight against the base AnimationPresetType!
         val isolatedBasePose = rawBasePose.copy(
@@ -1179,6 +1185,90 @@ object ProceduralRigRenderer {
         canvas.translate(0f, -38f * s)
         drawHeadAccessory(canvas, rig.accessory, s, accent, primary, stroke, alphaInt)
         canvas.restore()
+    }
+
+    internal fun cycleDurationFrames(
+        preset: AnimationPresetType,
+        fullBodyAnimationId: String? = null
+    ): Float {
+        val def = FullBodyAnimationCatalog.resolveByIdOrName(fullBodyAnimationId)
+        return (def?.defaultDurationFrames ?: preset.defaultDurationFrames).coerceAtLeast(10).toFloat()
+    }
+
+    internal fun computePoseForClip(
+        preset: AnimationPresetType,
+        fullBodyAnimationId: String?,
+        phase: Float,
+        orientation: CharacterOrientation = CharacterOrientation.FRONT
+    ): PoseAngles {
+        val def = FullBodyAnimationCatalog.resolveByIdOrName(fullBodyAnimationId)
+        if (def != null) {
+            val sample = FullBodyAnimationCatalog.evaluate(def, phase, orientation)
+            return PoseAngles(
+                bodyBobY = sample.bodyBobY,
+                bodyTiltDeg = sample.bodyTiltDeg,
+                squashX = sample.squashX,
+                squashY = sample.squashY,
+                headNodDeg = sample.headNodDeg,
+                leftArmDeg = sample.leftArmDeg,
+                rightArmDeg = sample.rightArmDeg,
+                leftForearmDeg = sample.leftForearmDeg,
+                rightForearmDeg = sample.rightForearmDeg,
+                leftLegDeg = sample.leftLegDeg,
+                rightLegDeg = sample.rightLegDeg,
+                leftKneeDeg = sample.leftKneeDeg,
+                rightKneeDeg = sample.rightKneeDeg,
+                mouthOpen = sample.mouthOpen,
+                happySmile = sample.happySmile,
+                blinkClosed = sample.blinkClosed,
+                wingFlapDeg = sample.wingFlapDeg,
+                wheelSpinDeg = sample.wheelSpinDeg,
+                facialExpression = sample.facialExpression
+            )
+        }
+        val base = computePose(preset, phase)
+        val adapted = FullBodyAnimationCatalog.adaptForOrientation(
+            sample = FullBodyMotionSample(
+                bodyBobY = base.bodyBobY,
+                bodyTiltDeg = base.bodyTiltDeg,
+                squashX = base.squashX,
+                squashY = base.squashY,
+                headNodDeg = base.headNodDeg,
+                leftArmDeg = base.leftArmDeg,
+                rightArmDeg = base.rightArmDeg,
+                leftForearmDeg = base.leftForearmDeg,
+                rightForearmDeg = base.rightForearmDeg,
+                leftLegDeg = base.leftLegDeg,
+                rightLegDeg = base.rightLegDeg,
+                leftKneeDeg = base.leftKneeDeg,
+                rightKneeDeg = base.rightKneeDeg,
+                mouthOpen = base.mouthOpen,
+                happySmile = base.happySmile,
+                blinkClosed = base.blinkClosed,
+                wingFlapDeg = base.wingFlapDeg,
+                wheelSpinDeg = base.wheelSpinDeg,
+                facialExpression = base.facialExpression
+            ),
+            orientation = orientation
+        )
+        return base.copy(
+            bodyBobY = adapted.bodyBobY,
+            bodyTiltDeg = adapted.bodyTiltDeg,
+            squashX = adapted.squashX,
+            squashY = adapted.squashY,
+            headNodDeg = adapted.headNodDeg,
+            leftArmDeg = adapted.leftArmDeg,
+            rightArmDeg = adapted.rightArmDeg,
+            leftForearmDeg = adapted.leftForearmDeg,
+            rightForearmDeg = adapted.rightForearmDeg,
+            leftLegDeg = adapted.leftLegDeg,
+            rightLegDeg = adapted.rightLegDeg,
+            leftKneeDeg = adapted.leftKneeDeg,
+            rightKneeDeg = adapted.rightKneeDeg,
+            mouthOpen = adapted.mouthOpen,
+            happySmile = adapted.happySmile,
+            blinkClosed = adapted.blinkClosed
+        )
     }
 
     internal fun computePose(preset: AnimationPresetType, phase: Float): PoseAngles {

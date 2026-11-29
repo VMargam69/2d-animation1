@@ -15,6 +15,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.RotateLeft
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -734,7 +737,7 @@ fun EditorCanvasPane(
                             .clickable { onUpdateCamera { it.copy(rotation = (it.rotation - 5f).coerceIn(-180f, 180f)) } }
                             .testTag("cam_hud_roll_ccw_btn")
                     ) {
-                        Icon(Icons.Rounded.RotateLeft, "Rotate camera left", tint = StudioTextPrimary, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Rounded.RotateLeft, "Rotate camera left", tint = StudioTextPrimary, modifier = Modifier.size(14.dp))
                     }
                     Text(
                         text = "${evalCam.rotation.toInt()}°",
@@ -751,7 +754,7 @@ fun EditorCanvasPane(
                             .clickable { onUpdateCamera { it.copy(rotation = (it.rotation + 5f).coerceIn(-180f, 180f)) } }
                             .testTag("cam_hud_roll_cw_btn")
                     ) {
-                        Icon(Icons.Rounded.RotateRight, "Rotate camera right", tint = StudioTextPrimary, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Rounded.RotateRight, "Rotate camera right", tint = StudioTextPrimary, modifier = Modifier.size(14.dp))
                     }
 
                     // Presets shortcut
@@ -860,7 +863,7 @@ fun EditorCanvasPane(
                                 .testTag("draw_undo_stroke_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Undo,
+                                imageVector = Icons.AutoMirrored.Rounded.Undo,
                                 contentDescription = "Undo last stroke",
                                 tint = StudioTextPrimary,
                                 modifier = Modifier.size(16.dp)

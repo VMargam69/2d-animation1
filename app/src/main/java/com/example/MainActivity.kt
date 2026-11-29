@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,8 +11,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.AtlasPoseTemplate
@@ -50,6 +54,33 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
+    val appContext = LocalContext.current.applicationContext
+    DisposableEffect(appContext, viewModel) {
+        val memCallbacks = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                    viewModel.assetStorage.trimMemoryCaches()
+                    viewModel.sceneRenderer.clearScaledCache()
+                }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                // Drop scaled viewport caches safely on rotation/resize without recycling active bitmaps
+                viewModel.sceneRenderer.clearScaledCache()
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                viewModel.assetStorage.trimMemoryCaches()
+                viewModel.sceneRenderer.clearScaledCache()
+            }
+        }
+        appContext.registerComponentCallbacks(memCallbacks)
+        onDispose {
+            appContext.unregisterComponentCallbacks(memCallbacks)
+        }
+    }
+
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val backStack by viewModel.router.backStack.collectAsStateWithLifecycle()
     val currentHash = backStack.lastOrNull() ?: HashRoute.HASH_PROJECTS
@@ -126,14 +157,16 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 presets = state.animationPresets,
                 assetStorage = viewModel.assetStorage,
                 onBack = { viewModel.navigateBack() },
-                onApplyAnimation = { orient, preset, dur, speed, loop ->
+                onChangeCharacter = { viewModel.openCharacterLibrary(StudioDestination.EDITOR) },
+                onApplyAnimation = { orient, preset, dur, speed, loop, fullBodyId ->
                     viewModel.applyAnimationPresetToCanvas(
                         characterId = selectedChar.id,
                         orientation = orient,
                         presetType = preset,
                         durationFrames = dur,
                         speedMultiplier = speed,
-                        loopAnimation = loop
+                        loopAnimation = loop,
+                        fullBodyAnimationId = fullBodyId
                     )
                 }
             )

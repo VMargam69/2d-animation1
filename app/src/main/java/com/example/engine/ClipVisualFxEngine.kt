@@ -110,7 +110,7 @@ object ClipVisualFxEngine {
                     val cycle = ((tSec * 0.95f * speed + i.toFloat() / dropCount + phaseShift * 0.21f) % 1f + 1f) % 1f
                     // Accelerate slightly under gravity
                     val easedY = cycle * cycle * 0.65f + cycle * 0.35f
-                    val driftX = sideSign * sin((cycle * PI).toDouble()).toFloat() * (2.6f * scale)
+                    val driftX = sideSign * sin(cycle * PI).toFloat() * (2.6f * scale)
                     val fade = when {
                         cycle < 0.12f -> cycle / 0.12f
                         cycle > 0.78f -> ((1f - cycle) / 0.22f).coerceIn(0f, 1f)

@@ -645,10 +645,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         presetType: AnimationPresetType,
         durationFrames: Int,
         speedMultiplier: Float,
-        loopAnimation: Boolean
+        loopAnimation: Boolean,
+        fullBodyAnimationId: String? = null
     ) {
         val state = _uiState.value
         val character = state.charactersById[characterId] ?: return
+        val fullBodyDef = com.example.engine.FullBodyAnimationCatalog.resolveByIdOrName(fullBodyAnimationId)
+        val resolvedPreset = fullBodyDef?.fallbackPreset ?: presetType
+        val animLabel = fullBodyDef?.name ?: resolvedPreset.displayName
         val swapClipId = state.editingClipForAnimationSwapId
 
         if (swapClipId != null) {
@@ -658,9 +662,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         if (c.id == swapClipId) {
                             c.copy(
                                 characterId = characterId,
-                                name = "${character.name} • ${presetType.displayName}",
+                                name = "${character.name} • $animLabel",
                                 orientation = orientation,
-                                animationPresetType = presetType,
+                                animationPresetType = resolvedPreset,
+                                fullBodyAnimationId = fullBodyDef?.id,
                                 durationFrames = durationFrames.coerceAtLeast(12),
                                 speedMultiplier = speedMultiplier,
                                 loopAnimation = loopAnimation
@@ -681,7 +686,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     selectedClipId = swapClipId
                 )
             }
-            showStatus("Updated animation: ${presetType.displayName}")
+            showStatus("Updated animation: $animLabel")
             return
         }
 
@@ -689,11 +694,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             project = state.project,
             character = character,
             orientation = orientation,
-            preset = presetType,
+            preset = resolvedPreset,
             startFrame = _playbackFrame.value,
             durationFrames = durationFrames,
             speedMultiplier = speedMultiplier,
-            loopAnimation = loopAnimation
+            loopAnimation = loopAnimation,
+            fullBodyAnimationId = fullBodyDef?.id
         )
         commitProjectChange(updated)
         router.popUpTo(HashRoute.HASH_EDITOR)
@@ -707,7 +713,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 selectedLayerId = updated.activeScene.clips.firstOrNull { c -> c.id == clipId }?.layerId
             )
         }
-        showStatus("Added ${character.name} (${presetType.displayName})")
+        showStatus("Added ${character.name} ($animLabel)")
     }
 
     // --- Media Library ---
@@ -1616,10 +1622,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val frame = _playbackFrame.value
         val eval = com.example.engine.KeyframeEvaluator.evaluate(clip, frame)
         val localFrame = (frame - clip.startFrame).coerceAtLeast(0)
-        val cycleFrames = clip.animationPresetType.defaultDurationFrames.coerceAtLeast(8).toFloat()
+        val cycleFrames = com.example.engine.ProceduralRigRenderer.cycleDurationFrames(clip.animationPresetType, clip.fullBodyAnimationId)
         val rawPhase = (localFrame * clip.speedMultiplier) / cycleFrames
         val phase = if (clip.loopAnimation) rawPhase % 1f else rawPhase.coerceIn(0f, 0.999f)
-        val basePose = com.example.engine.ProceduralRigRenderer.computePose(clip.animationPresetType, phase)
+        val basePose = com.example.engine.ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, phase, clip.orientation)
 
         val newOffsets = com.example.engine.PropAndModularChartRenderer.solveIkDragToOffsets(
             handleId = handleId,

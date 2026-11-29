@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
@@ -216,7 +217,7 @@ fun EditorTopToolbar(
                     )
                     DropdownMenuItem(
                         text = { Text("Studio Guide", color = StudioTextPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.HelpOutline, null, tint = AmberKeyframe) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, null, tint = AmberKeyframe) },
                         onClick = { overflowOpen = false; onOpenGuide() }
                     )
                     DropdownMenuItem(

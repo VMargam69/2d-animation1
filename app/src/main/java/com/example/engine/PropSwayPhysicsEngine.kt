@@ -209,7 +209,7 @@ object PropSwayPhysicsEngine {
 
         val windowFrames = 14
         val startF = (frame - windowFrames).coerceAtLeast(clip.startFrame)
-        val cycleFrames = clip.animationPresetType.defaultDurationFrames.coerceAtLeast(8).toFloat()
+        val cycleFrames = ProceduralRigRenderer.cycleDurationFrames(clip.animationPresetType, clip.fullBodyAnimationId)
 
         // Evaluate kinematic samples in local primitive variables (zero list/object allocations)
         var theta = 0f
@@ -253,7 +253,7 @@ object PropSwayPhysicsEngine {
             val localF = (f - clip.startFrame).coerceAtLeast(0)
             val rawPhase = (localF * clip.speedMultiplier) / cycleFrames
             val phase = if (clip.loopAnimation) ((rawPhase % 1f) + 1f) % 1f else rawPhase.coerceIn(0f, 0.999f)
-            val basePose = ProceduralRigRenderer.computePose(clip.animationPresetType, phase)
+            val basePose = ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, phase, clip.orientation)
             val posed = basePose.withOffsets(offsets, evalBase.expressionOverride ?: clip.facialExpression)
 
             val socketLocalDeg = when (clip.propAttachment) {

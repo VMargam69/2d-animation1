@@ -98,15 +98,27 @@ object SpriteAtlasRigRenderer {
 
         val isBackView = orientation == CharacterOrientation.BACK || orientation == CharacterOrientation.THREE_QUARTER_BACK
 
-        // 1. Floor-pinned dynamic ground contact shadow
+        // 1. Floor-pinned dynamic ground contact shadow (adapts horizontally when reclining)
         val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
+        val isReclining = kotlin.math.abs(pose.bodyTiltDeg) > 45f
         val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.12f)
-        val floorY = (84f - pose.bodyBobY) * s
         scratch.shadowPaint.color = Color.argb(((alphaInt * 0.28f) * shadowScale).toInt().coerceIn(0, 255), 0, 0, 0)
-        canvas.drawOval(
-            RectF(-34f * s * shadowScale, floorY - 6.5f * s * shadowScale, 34f * s * shadowScale, floorY + 6.5f * s * shadowScale),
-            scratch.shadowPaint
-        )
+        if (isReclining) {
+            canvas.save()
+            canvas.rotate(-pose.bodyTiltDeg)
+            val reclineY = (44f - pose.bodyBobY * 0.25f) * s
+            canvas.drawOval(
+                RectF(-68f * s * shadowScale, reclineY - 8f * s * shadowScale, 68f * s * shadowScale, reclineY + 8f * s * shadowScale),
+                scratch.shadowPaint
+            )
+            canvas.restore()
+        } else {
+            val floorY = (84f - pose.bodyBobY) * s
+            canvas.drawOval(
+                RectF(-34f * s * shadowScale, floorY - 6.5f * s * shadowScale, 34f * s * shadowScale, floorY + 6.5f * s * shadowScale),
+                scratch.shadowPaint
+            )
+        }
 
         // 2. HAIR_BACK (attached to head neck pivot so hair rotates cleanly with head)
         val hairBackBmp = slices[AtlasPartSlot.HAIR_BACK]
@@ -194,20 +206,21 @@ object SpriteAtlasRigRenderer {
             drawGhostHead(canvas, s, alphaInt, scratch)
         }
 
+        val eyeY = -27f * s
+        val eyeOffsets = if (isBackSide) {
+            listOf(faceShiftX)
+        } else if (isThreeQuarter) {
+            listOf(-8f * s + faceShiftX, 11f * s + faceShiftX)
+        } else {
+            listOf(-11f * s, 11f * s)
+        }
+
         if (!skipFaceOverlays && !isBackView) {
             // Eyes (Eye White -> Eyeball -> Eyelid / Organic Asymmetric Blink & Squint)
             val eyeWhite = slices[AtlasPartSlot.EYE_WHITE]?.takeIf { !it.isRecycled }
             val eyeball = slices[AtlasPartSlot.EYEBALL]?.takeIf { !it.isRecycled }
             val eyelid = slices[AtlasPartSlot.EYELID]?.takeIf { !it.isRecycled }
             val hasAnyEyeSlice = eyeWhite != null || eyeball != null || eyelid != null
-            val eyeY = -27f * s
-            val eyeOffsets = if (isBackSide) {
-                listOf(faceShiftX)
-            } else if (isThreeQuarter) {
-                listOf(-8f * s + faceShiftX, 11f * s + faceShiftX)
-            } else {
-                listOf(-11f * s, 11f * s)
-            }
 
             if (hasAnyEyeSlice) {
                 eyeOffsets.forEachIndexed { idx, ex ->
@@ -277,28 +290,31 @@ object SpriteAtlasRigRenderer {
                     canvas.restore()
                 }
             }
+        }
 
-            // Animated Tears FX anchored beneath Sprite Atlas eye coordinates (works even when face is baked in head!)
-            if (tearsConfig.isActive) {
-                val tearAnchors = eyeOffsets.mapIndexed { idx, ex ->
-                    val sideSign = if (isBackSide) 1f else if (idx == 0) -1f else 1f
-                    ClipVisualFxEngine.TearEyeAnchor(
-                        x = ex,
-                        y = eyeY + 5.2f * s,
-                        sideSign = sideSign
-                    )
-                }
-                ClipVisualFxEngine.drawTearsAtEyes(
-                    canvas = canvas,
-                    config = tearsConfig,
-                    eyeAnchors = tearAnchors,
-                    scale = s * 1.15f,
-                    globalFrame = globalFrame,
-                    fps = fps,
-                    alphaInt = alphaInt,
-                    seed = clipSeed
+        // Animated Tears FX anchored beneath Sprite Atlas eye coordinates (works even when faceBakedInHead is true!)
+        if (!isBackView && tearsConfig.isActive) {
+            val tearAnchors = eyeOffsets.mapIndexed { idx, ex ->
+                val sideSign = if (isBackSide) 1f else if (idx == 0) -1f else 1f
+                ClipVisualFxEngine.TearEyeAnchor(
+                    x = ex,
+                    y = eyeY + 5.2f * s,
+                    sideSign = sideSign
                 )
             }
+            ClipVisualFxEngine.drawTearsAtEyes(
+                canvas = canvas,
+                config = tearsConfig,
+                eyeAnchors = tearAnchors,
+                scale = s * 1.15f,
+                globalFrame = globalFrame,
+                fps = fps,
+                alphaInt = alphaInt,
+                seed = clipSeed
+            )
+        }
+
+        if (!skipFaceOverlays && !isBackView) {
 
             // Eyebrow Expression Swap (automatic slot selection + organic asymmetric lift & tilt)
             val browBmp = resolveEyebrowBitmap(

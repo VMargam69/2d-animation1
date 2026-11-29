@@ -459,7 +459,7 @@ fun FloatingExpressionDragBadge(
                 )
                 Text(
                     text = if (hasValidTarget) {
-                        "Drop on $targetLayerName • F${targetFrame!! + 1}"
+                        "Drop on $targetLayerName • F${targetFrame + 1}"
                     } else {
                         "Drag onto a Character track"
                     },

@@ -392,6 +392,7 @@ object DirectorScriptReceiver {
         val customAnimationId: String? = null,
         val orientation: String? = null,
         val animationPreset: String? = null,
+        val fullBodyAnimationId: String? = null,
         val armGesturePreset: String? = null,
         val armGesture: String? = null,
         val facialExpression: String? = null,
@@ -1008,6 +1009,12 @@ object DirectorScriptReceiver {
                 val resolvedAudioRole = parseEnumIgnoreCase<AudioTrackRole>(cDto.audioTrackRole)
                     ?: AudioTrackRole.BGM
 
+                val resolvedFullBodyDef = FullBodyAnimationCatalog.resolveByIdOrName(cDto.fullBodyAnimationId)
+                    ?: FullBodyAnimationCatalog.resolveByIdOrName(cDto.animationPreset)
+                val resolvedLegacyPreset = parseEnumIgnoreCase<AnimationPresetType>(cDto.animationPreset)
+                    ?: resolvedFullBodyDef?.fallbackPreset
+                    ?: if (!cDto.lipSyncAudioId.isNullOrBlank()) AnimationPresetType.TALKING else AnimationPresetType.IDLE
+
                 val clip = TimelineClip(
                     id = clipId,
                     layerId = layerId,
@@ -1016,8 +1023,8 @@ object DirectorScriptReceiver {
                     durationFrames = durationFrames,
                     characterId = resolvedCharId,
                     orientation = resolvedOrientation,
-                    animationPresetType = parseEnumIgnoreCase<AnimationPresetType>(cDto.animationPreset)
-                        ?: if (!cDto.lipSyncAudioId.isNullOrBlank()) AnimationPresetType.TALKING else AnimationPresetType.IDLE,
+                    animationPresetType = resolvedLegacyPreset,
+                    fullBodyAnimationId = resolvedFullBodyDef?.id,
                     facialExpression = parseEnumIgnoreCase<FacialExpression>(cDto.facialExpression) ?: FacialExpression.AUTO,
                     facialOverridesEnabled = cDto.facialOverridesEnabled ?: true,
                     mouthShapeOverride = parseEnumIgnoreCase<MouthShapeOverride>(cDto.mouthShapeOverride) ?: MouthShapeOverride.AUTO,

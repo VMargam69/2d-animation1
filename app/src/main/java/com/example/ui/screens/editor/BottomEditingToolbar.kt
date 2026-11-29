@@ -14,7 +14,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -149,8 +153,7 @@ fun BottomEditingToolbar(
     val showBackButton = selectedClip != null || activeSubMenu != DockSubMenu.NONE
 
     val hasCharStyleActive = selectedClip != null && (
-        selectedClip.tearsConfig.isActive ||
-            selectedClip.shadowConfig.isActive ||
+        selectedClip.shadowConfig.isActive ||
             selectedClip.colorAdjust.isActive ||
             selectedClip.effectiveMaskType != ClipMaskType.NONE
         )
@@ -186,14 +189,6 @@ fun BottomEditingToolbar(
             )
             DockSubMenu.CHAR_STYLE -> listOf(
                 DockToolAction(
-                    "tears",
-                    "Tears",
-                    Icons.Rounded.WaterDrop,
-                    isActive = selectedClip.tearsConfig.isActive,
-                    accentTint = if (selectedClip.tearsConfig.isActive) Color(0xFF38BDF8) else null,
-                    onClick = onOpenTearsFx
-                ),
-                DockToolAction(
                     "shadow",
                     "Shadow",
                     Icons.Rounded.LensBlur,
@@ -216,11 +211,10 @@ fun BottomEditingToolbar(
                     isActive = selectedClip.effectiveMaskType != ClipMaskType.NONE,
                     onClick = onOpenMaskInspector
                 ),
-                DockToolAction("opacity", "Opacity", Icons.Rounded.Opacity, onClick = onOpenTransform),
-                DockToolAction("transitions", "Transitions", Icons.Rounded.AutoAwesomeMotion, onClick = onOpenTransitions)
+                DockToolAction("opacity", "Opacity", Icons.Rounded.Opacity, onClick = onOpenTransform)
             )
             DockSubMenu.CHAR_MOTION -> listOf(
-                DockToolAction("curve", "Curve", Icons.Rounded.ShowChart, accentTint = ElectricCyan, onClick = onOpenEasingCurve),
+                DockToolAction("curve", "Curve", Icons.AutoMirrored.Rounded.ShowChart, accentTint = ElectricCyan, onClick = onOpenEasingCurve),
                 DockToolAction("transform", "Transform", Icons.Rounded.OpenWith, onClick = onOpenTransform),
                 DockToolAction("path", "Path", Icons.Rounded.Timeline, isActive = showMotionPaths, onClick = onToggleMotionPath),
                 DockToolAction("speed", "Speed", Icons.Rounded.Speed, onClick = onOpenSpeed),
@@ -236,7 +230,7 @@ fun BottomEditingToolbar(
             )
             else -> listOf(
                 DockToolAction("pose", "Pose", Icons.Rounded.Hub, isActive = isIkPosingMode, onClick = { activeSubMenu = DockSubMenu.CHAR_POSE }),
-                DockToolAction("presets", "Presets", Icons.Rounded.DirectionsRun, onClick = onOpenPresetsForSelectedChar),
+                DockToolAction("presets", "Presets", Icons.AutoMirrored.Rounded.DirectionsRun, onClick = onOpenPresetsForSelectedChar),
                 DockToolAction(
                     "face_group",
                     "Face",
@@ -261,7 +255,7 @@ fun BottomEditingToolbar(
             DockToolAction(
                 "volume",
                 if (isAudioMuted) "Muted" else "Volume",
-                if (isAudioMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                if (isAudioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                 isActive = isAudioMuted,
                 onClick = onToggleAudioMute
             ),
@@ -282,7 +276,7 @@ fun BottomEditingToolbar(
                 add(DockToolAction("delete", "Delete", Icons.Rounded.DeleteOutline, accentTint = CoralPlayhead, onClick = onDeleteClip))
             }
             DockSubMenu.CLIP_MOTION -> listOf(
-                DockToolAction("curve", "Curve", Icons.Rounded.ShowChart, accentTint = ElectricCyan, onClick = onOpenEasingCurve),
+                DockToolAction("curve", "Curve", Icons.AutoMirrored.Rounded.ShowChart, accentTint = ElectricCyan, onClick = onOpenEasingCurve),
                 DockToolAction("path", "Path", Icons.Rounded.Timeline, isActive = showMotionPaths, onClick = onToggleMotionPath),
                 DockToolAction("speed", "Speed", Icons.Rounded.Speed, onClick = onOpenSpeed)
             )
@@ -343,7 +337,7 @@ fun BottomEditingToolbar(
                 DockToolAction(
                     "volume",
                     if (isAudioMuted) "Muted" else "Volume",
-                    if (isAudioMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                    if (isAudioMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                     isActive = isAudioMuted,
                     onClick = onToggleAudioMute
                 ),

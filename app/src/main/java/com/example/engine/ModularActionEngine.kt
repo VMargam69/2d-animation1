@@ -288,17 +288,30 @@ object ModularActionEngine {
         val handSample = findById(selection.handId)?.let { evaluateAtProgress(it, progressFor(it)) }
         val legSample = findById(selection.legId)?.let { evaluateAtProgress(it, progressFor(it)) }
 
-        val combinedPose = basePose.copy(
-            headNodOffset = (basePose.headNodOffset + (exprSample?.headNodDelta ?: 0f)).coerceIn(-65f, 65f),
-            leftArmOffset = (basePose.leftArmOffset + (handSample?.leftArmDelta ?: 0f)).coerceIn(-165f, 165f),
-            leftForearmOffset = (basePose.leftForearmOffset + (handSample?.leftForearmDelta ?: 0f)).coerceIn(-155f, 155f),
-            rightArmOffset = (basePose.rightArmOffset + (handSample?.rightArmDelta ?: 0f)).coerceIn(-165f, 165f),
-            rightForearmOffset = (basePose.rightForearmOffset + (handSample?.rightForearmDelta ?: 0f)).coerceIn(-155f, 155f),
-            torsoTiltOffset = (basePose.torsoTiltOffset + (legSample?.torsoTiltDelta ?: 0f)).coerceIn(-55f, 55f),
-            leftLegOffset = (basePose.leftLegOffset + (legSample?.leftLegDelta ?: 0f)).coerceIn(-125f, 125f),
-            leftKneeOffset = (basePose.leftKneeOffset + (legSample?.leftKneeDelta ?: 0f)).coerceIn(-140f, 140f),
-            rightLegOffset = (basePose.rightLegOffset + (legSample?.rightLegDelta ?: 0f)).coerceIn(-125f, 125f),
-            rightKneeOffset = (basePose.rightKneeOffset + (legSample?.rightKneeDelta ?: 0f)).coerceIn(-140f, 140f)
+        val rawCombinedPose = basePose.copy(
+            headNodOffset = basePose.headNodOffset + (exprSample?.headNodDelta ?: 0f),
+            leftArmOffset = basePose.leftArmOffset + (handSample?.leftArmDelta ?: 0f),
+            leftForearmOffset = basePose.leftForearmOffset + (handSample?.leftForearmDelta ?: 0f),
+            rightArmOffset = basePose.rightArmOffset + (handSample?.rightArmDelta ?: 0f),
+            rightForearmOffset = basePose.rightForearmOffset + (handSample?.rightForearmDelta ?: 0f),
+            torsoTiltOffset = basePose.torsoTiltOffset + (legSample?.torsoTiltDelta ?: 0f),
+            leftLegOffset = basePose.leftLegOffset + (legSample?.leftLegDelta ?: 0f),
+            leftKneeOffset = basePose.leftKneeOffset + (legSample?.leftKneeDelta ?: 0f),
+            rightLegOffset = basePose.rightLegOffset + (legSample?.rightLegDelta ?: 0f),
+            rightKneeOffset = basePose.rightKneeOffset + (legSample?.rightKneeDelta ?: 0f)
+        )
+        // Enforce anatomical limits on newly blended modular tracks while preserving any untouched base IK track verbatim
+        val combinedPose = rawCombinedPose.copy(
+            headNodOffset = if (exprSample != null) IkRigSolver.AnatomicalJointLimits.NECK.clamp(rawCombinedPose.headNodOffset) else basePose.headNodOffset,
+            torsoTiltOffset = if (legSample != null) IkRigSolver.AnatomicalJointLimits.TORSO.clamp(rawCombinedPose.torsoTiltOffset) else basePose.torsoTiltOffset,
+            leftArmOffset = if (handSample != null) IkRigSolver.AnatomicalJointLimits.LEFT_SHOULDER.clamp(rawCombinedPose.leftArmOffset) else basePose.leftArmOffset,
+            leftForearmOffset = if (handSample != null) IkRigSolver.AnatomicalJointLimits.LEFT_ELBOW_HINGE.clamp(rawCombinedPose.leftForearmOffset) else basePose.leftForearmOffset,
+            rightArmOffset = if (handSample != null) IkRigSolver.AnatomicalJointLimits.RIGHT_SHOULDER.clamp(rawCombinedPose.rightArmOffset) else basePose.rightArmOffset,
+            rightForearmOffset = if (handSample != null) IkRigSolver.AnatomicalJointLimits.RIGHT_ELBOW_HINGE.clamp(rawCombinedPose.rightForearmOffset) else basePose.rightForearmOffset,
+            leftLegOffset = if (legSample != null) IkRigSolver.AnatomicalJointLimits.HIP.clamp(rawCombinedPose.leftLegOffset) else basePose.leftLegOffset,
+            leftKneeOffset = if (legSample != null) IkRigSolver.AnatomicalJointLimits.KNEE_HINGE.clamp(rawCombinedPose.leftKneeOffset) else basePose.leftKneeOffset,
+            rightLegOffset = if (legSample != null) IkRigSolver.AnatomicalJointLimits.HIP.clamp(rawCombinedPose.rightLegOffset) else basePose.rightLegOffset,
+            rightKneeOffset = if (legSample != null) IkRigSolver.AnatomicalJointLimits.KNEE_HINGE.clamp(rawCombinedPose.rightKneeOffset) else basePose.rightKneeOffset
         )
 
         val effExpression = exprSample?.expressionOverride ?: baseExpression

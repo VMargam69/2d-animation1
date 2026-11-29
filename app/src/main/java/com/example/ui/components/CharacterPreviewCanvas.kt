@@ -28,11 +28,13 @@ fun CharacterPreviewCanvas(
     handPose: HandPoseType = HandPoseType.OPEN,
     blinkOverride: Boolean? = null,
     mouthSlotOverride: AtlasPartSlot? = null,
+    fullBodyAnimationId: String? = null,
     modifier: Modifier = Modifier
 ) {
     val animatedPhaseState = if (animate) {
-        val transition = rememberInfiniteTransition(label = "rig_preview_${rig.id}_${preset.name}")
-        val durationMs = ((preset.defaultDurationFrames * 1000) / 24).coerceIn(700, 2400)
+        val transition = rememberInfiniteTransition(label = "rig_preview_${rig.id}_${fullBodyAnimationId ?: preset.name}")
+        val cycleFrames = ProceduralRigRenderer.cycleDurationFrames(preset, fullBodyAnimationId).toInt()
+        val durationMs = ((cycleFrames * 1000) / 24).coerceIn(700, 2600)
         transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -67,7 +69,8 @@ fun CharacterPreviewCanvas(
                 handPose = handPose,
                 blinkOverride = blinkOverride,
                 mouthSlotOverride = mouthSlotOverride,
-                atlasSlices = atlasSlices
+                atlasSlices = atlasSlices,
+                fullBodyAnimationId = fullBodyAnimationId
             )
             nativeCanvas.restore()
         }

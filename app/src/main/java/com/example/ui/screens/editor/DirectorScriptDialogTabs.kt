@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -494,7 +495,7 @@ internal fun ImportDirectorScriptTabContent(
                             imageVector = if (mode == DirectorScriptImportMode.REPLACE_TIMELINE) {
                                 Icons.Rounded.SwapHoriz
                             } else {
-                                Icons.Rounded.PlaylistAdd
+                                Icons.AutoMirrored.Rounded.PlaylistAdd
                             },
                             contentDescription = null,
                             tint = if (selected) ElectricCyan else StudioTextSecondary,

@@ -250,13 +250,13 @@ fun EditorCanvas(
                                 if (hitHandle != null) {
                                     val eval = KeyframeEvaluator.evaluate(selClip, frame)
                                     val localFrame = (frame - selClip.startFrame).coerceAtLeast(0)
-                                    val cycleFrames = selClip.animationPresetType.defaultDurationFrames.coerceAtLeast(8).toFloat()
+                                    val cycleFrames = ProceduralRigRenderer.cycleDurationFrames(selClip.animationPresetType, selClip.fullBodyAnimationId)
                                     val rawPhase = (localFrame * selClip.speedMultiplier) / cycleFrames
                                     val phase = if (selClip.loopAnimation) rawPhase % 1f else rawPhase.coerceIn(0f, 0.999f)
                                     ikDragClip = selClip
                                     ikDragRig = rig
                                     ikBaseEval = eval
-                                    ikBasePose = ProceduralRigRenderer.computePose(selClip.animationPresetType, phase)
+                                    ikBasePose = ProceduralRigRenderer.computePoseForClip(selClip.animationPresetType, selClip.fullBodyAnimationId, phase, selClip.orientation)
                                     activeIkHandleState.value = hitHandle
                                     latestOnActiveIkHandleChanged(hitHandle)
                                     gesturePreviewState.value = StageGesturePreview(
@@ -580,10 +580,10 @@ private fun hitTestIkHandleAtPoint(
 ): IkHandleId? {
     val eval = KeyframeEvaluator.evaluate(clip, frame)
     val localFrame = (frame - clip.startFrame).coerceAtLeast(0)
-    val cycleFrames = clip.animationPresetType.defaultDurationFrames.coerceAtLeast(8).toFloat()
+    val cycleFrames = ProceduralRigRenderer.cycleDurationFrames(clip.animationPresetType, clip.fullBodyAnimationId)
     val rawPhase = (localFrame * clip.speedMultiplier) / cycleFrames
     val phase = if (clip.loopAnimation) rawPhase % 1f else rawPhase.coerceIn(0f, 0.999f)
-    val basePose = ProceduralRigRenderer.computePose(clip.animationPresetType, phase)
+    val basePose = ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, phase, clip.orientation)
     val posed = basePose.withOffsets(eval.poseOffsets, eval.expressionOverride ?: clip.facialExpression)
     val handles = PropAndModularChartRenderer.computeStageIkHandles(
         clip = clip,

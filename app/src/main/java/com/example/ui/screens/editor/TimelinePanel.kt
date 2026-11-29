@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1487,8 +1489,8 @@ fun TimelinePanel(
                                 ) {
                                     Icon(
                                         imageVector = when {
-                                            isAudioLayer && layer.isVisible -> Icons.Rounded.VolumeUp
-                                            isAudioLayer -> Icons.Rounded.VolumeOff
+                                            isAudioLayer && layer.isVisible -> Icons.AutoMirrored.Rounded.VolumeUp
+                                            isAudioLayer -> Icons.AutoMirrored.Rounded.VolumeOff
                                             layer.isVisible -> Icons.Rounded.Visibility
                                             else -> Icons.Rounded.VisibilityOff
                                         },
@@ -1924,7 +1926,7 @@ fun TimelinePanel(
                                         )
                                     )
                                 val clipDropBorderColor = when {
-                                    isClipDropHovered && clipDragPreview?.isCompatible == true -> ElectricCyan
+                                    isClipDropHovered && clipDragPreview.isCompatible -> ElectricCyan
                                     isClipDropHovered -> Color(0xFFEF4444)
                                     clipDrag != null && isClipTrackCompatible -> layerColor.copy(alpha = 0.40f)
                                     else -> Color.Transparent
@@ -1940,7 +1942,7 @@ fun TimelinePanel(
                                         }
                                         .background(
                                             when {
-                                                isClipDropHovered && clipDragPreview?.isCompatible == true -> ElectricCyan.copy(alpha = 0.18f)
+                                                isClipDropHovered && clipDragPreview.isCompatible -> ElectricCyan.copy(alpha = 0.18f)
                                                 isClipDropHovered -> Color(0xFFEF4444).copy(alpha = 0.15f)
                                                 isExprDropHovered -> exprDragAccent.copy(alpha = 0.22f)
                                                 isCharDropEligible -> ElectricCyan.copy(alpha = 0.08f)
@@ -2090,7 +2092,7 @@ fun TimelinePanel(
                                     }
 
                                     // Vertical snap-frame drop indicator line inside hovered Character track (facial expression drag)
-                                    if (isExprDropHovered && hoveredDropTarget != null) {
+                                    if (isExprDropHovered) {
                                         val snapFrame = hoveredDropTarget.third
                                         Box(
                                             modifier = Modifier

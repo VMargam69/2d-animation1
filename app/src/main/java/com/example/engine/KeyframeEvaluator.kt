@@ -327,39 +327,74 @@ object KeyframeEvaluator {
             rightForearmOffset = (eval.poseOffsets.rightForearmOffset + gestureArmDeltas.rightForearmOffset).coerceIn(-148f, 148f)
         )
 
+        // Track 1b: Optional 150+ Full-Body Animation default mood/handPose/gaze (non-destructively overridden below)
+        val fullBodyDef = FullBodyAnimationCatalog.resolveByIdOrName(clip.fullBodyAnimationId)
+        val fullBodySample = fullBodyDef?.let { def ->
+            val cycleDur = def.defaultDurationFrames.coerceAtLeast(10).toFloat()
+            val rawPhase = (localFrame * clip.speedMultiplier) / cycleDur
+            val phase = if (clip.loopAnimation) ((rawPhase % 1f) + 1f) % 1f else rawPhase.coerceIn(0f, 1f)
+            FullBodyAnimationCatalog.evaluate(def, phase, clip.orientation)
+        }
+
         val resolvedHandPose = activeGestureClip?.handPoseOverride
             ?: eval.handPoseOverride
-            ?: if (activeGesture != ArmGestureTrackPreset.NONE) activeGesture.defaultHandPose else clip.handPose
+            ?: if (activeGesture != ArmGestureTrackPreset.NONE) {
+                activeGesture.defaultHandPose
+            } else if (clip.handPose != HandPoseType.OPEN) {
+                clip.handPose
+            } else {
+                fullBodySample?.handPose ?: clip.handPose
+            }
 
         // Track 4: Independent Facial Expression Override Track (Mouth, Eyes, Eyebrows)
         val activeFacialTrack = clip.simultaneousTracks.lastOrNull { tr ->
             tr.trackType == SimultaneousTrackType.FACIAL_OVERRIDE &&
                 localFrame in tr.startLocalFrame until (tr.startLocalFrame + tr.durationFrames.coerceAtLeast(1))
         }
+        val fbExpr = fullBodySample?.facialExpression?.takeIf { it != FacialExpression.AUTO }
         val effectiveExpression = if (clip.facialOverridesEnabled) {
-            activeFacialTrack?.expressionOverride ?: eval.expressionOverride ?: clip.facialExpression
+            activeFacialTrack?.expressionOverride
+                ?: eval.expressionOverride
+                ?: clip.facialExpression.takeIf { it != FacialExpression.AUTO }
+                ?: fbExpr
+                ?: clip.facialExpression
         } else {
-            clip.facialExpression
+            clip.facialExpression.takeIf { it != FacialExpression.AUTO } ?: fbExpr ?: clip.facialExpression
         }
         val effectiveFacialPresetId = if (clip.facialOverridesEnabled) {
             activeFacialTrack?.facialPresetId ?: eval.facialPresetId
         } else {
             null
         }
+        val fbMouth = fullBodySample?.mouthOverride?.takeIf { it != MouthShapeOverride.AUTO }
         var effectiveMouth = if (clip.facialOverridesEnabled) {
-            activeFacialTrack?.mouthOverride ?: eval.mouthShapeOverride ?: clip.mouthShapeOverride
+            activeFacialTrack?.mouthOverride
+                ?: eval.mouthShapeOverride
+                ?: clip.mouthShapeOverride.takeIf { it != MouthShapeOverride.AUTO }
+                ?: fbMouth
+                ?: MouthShapeOverride.AUTO
         } else {
-            MouthShapeOverride.AUTO
+            fbMouth ?: MouthShapeOverride.AUTO
         }
+        val fbEye = fullBodySample?.eyeOverride?.takeIf { it != EyeShapeOverride.AUTO }
         val effectiveEye = if (clip.facialOverridesEnabled) {
-            activeFacialTrack?.eyeOverride ?: eval.eyeShapeOverride ?: clip.eyeShapeOverride
+            activeFacialTrack?.eyeOverride
+                ?: eval.eyeShapeOverride
+                ?: clip.eyeShapeOverride.takeIf { it != EyeShapeOverride.AUTO }
+                ?: fbEye
+                ?: EyeShapeOverride.AUTO
         } else {
-            EyeShapeOverride.AUTO
+            fbEye ?: EyeShapeOverride.AUTO
         }
+        val fbBrow = fullBodySample?.eyebrowOverride?.takeIf { it != EyebrowShapeOverride.AUTO }
         val effectiveEyebrow = if (clip.facialOverridesEnabled) {
-            activeFacialTrack?.eyebrowOverride ?: eval.eyebrowShapeOverride ?: clip.eyebrowShapeOverride
+            activeFacialTrack?.eyebrowOverride
+                ?: eval.eyebrowShapeOverride
+                ?: clip.eyebrowShapeOverride.takeIf { it != EyebrowShapeOverride.AUTO }
+                ?: fbBrow
+                ?: EyebrowShapeOverride.AUTO
         } else {
-            EyebrowShapeOverride.AUTO
+            fbBrow ?: EyebrowShapeOverride.AUTO
         }
 
         // Track 5: Auto Audio Lip-Sync + Speaking Mode (`Auto Lip Sync` | `Yes` | `No`)
@@ -389,6 +424,8 @@ object KeyframeEvaluator {
         }
 
         val baseBlink = eval.blinkOverride ?: if (clip.forceBlink) true else null
+        val fullBodyGazeX = fullBodySample?.gazeX?.takeIf { kotlin.math.abs(it) > 0.01f }
+        val fullBodyGazeY = fullBodySample?.gazeY?.takeIf { kotlin.math.abs(it) > 0.01f }
 
         // Track 6: Pro "Control" Modular Action Library (non-destructive Expression + Hands + Legs + Speaking + Eyeblink)
         val hasModularControl = clip.modularExpressionId != null ||
@@ -408,7 +445,7 @@ object KeyframeEvaluator {
                 baseEyebrowOverride = effectiveEyebrow,
                 baseHandPose = resolvedHandPose,
                 baseBlinkOverride = baseBlink,
-                baseGaze = GazeTarget(0f, 0f),
+                baseGaze = GazeTarget(fullBodyGazeX ?: 0f, fullBodyGazeY ?: 0f),
                 baseHeadTilt = 0f,
                 selection = controlSel,
                 localFrame = localFrame,
@@ -435,8 +472,8 @@ object KeyframeEvaluator {
                 activeArmGesture = activeGesture,
                 effectiveBlink = modular.blinkOverride,
                 lipSyncActive = lipSyncActive || isSpeakingYes,
-                effectiveGazeX = modular.gazeTarget.x.takeIf { kotlin.math.abs(it) > 0.01f },
-                effectiveGazeY = modular.gazeTarget.y.takeIf { kotlin.math.abs(it) > 0.01f },
+                effectiveGazeX = modular.gazeTarget.x.takeIf { kotlin.math.abs(it) > 0.01f } ?: fullBodyGazeX,
+                effectiveGazeY = modular.gazeTarget.y.takeIf { kotlin.math.abs(it) > 0.01f } ?: fullBodyGazeY,
                 bodyBobDelta = modular.bodyBobDelta,
                 squashX = modular.squashX,
                 squashY = modular.squashY,
@@ -456,7 +493,9 @@ object KeyframeEvaluator {
                 effectiveHandPose = resolvedHandPose,
                 activeArmGesture = activeGesture,
                 effectiveBlink = baseBlink,
-                lipSyncActive = lipSyncActive
+                lipSyncActive = lipSyncActive,
+                effectiveGazeX = fullBodyGazeX,
+                effectiveGazeY = fullBodyGazeY
             )
         }
 

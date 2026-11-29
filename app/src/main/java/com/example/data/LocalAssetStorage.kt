@@ -48,11 +48,30 @@ class LocalAssetStorage(private val context: Context) {
         File(customCharactersDir, "sidecars").apply { mkdirs() }
     }
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    private val maxBitmapCacheBytes: Int = run {
+        val heapShare = (Runtime.getRuntime().maxMemory() / 8L).toInt().coerceAtLeast(8 * 1024 * 1024)
+        minOf(24 * 1024 * 1024, heapShare)
     }
 
-    private val atlasSlicesCache = LruCache<String, Map<AtlasPartSlot, Bitmap>>(6)
+    private val maxAtlasSlicesCacheBytes: Int = run {
+        val heapShare = (Runtime.getRuntime().maxMemory() / 10L).toInt().coerceAtLeast(6 * 1024 * 1024)
+        minOf(20 * 1024 * 1024, heapShare)
+    }
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(maxBitmapCacheBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            runCatching { value.allocationByteCount }.getOrElse { value.byteCount }.coerceAtLeast(1024)
+    }
+
+    private val atlasSlicesCache = object : LruCache<String, Map<AtlasPartSlot, Bitmap>>(maxAtlasSlicesCacheBytes) {
+        override fun sizeOf(key: String, value: Map<AtlasPartSlot, Bitmap>): Int {
+            var total = 1024
+            for (bmp in value.values) {
+                total += runCatching { bmp.allocationByteCount }.getOrElse { bmp.byteCount }
+            }
+            return total.coerceAtLeast(1024)
+        }
+    }
 
     private val rigMetadataMoshi: Moshi by lazy {
         Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
@@ -238,7 +257,10 @@ class LocalAssetStorage(private val context: Context) {
      */
     fun getCachedOrSliceAtlas(path: String?): Map<AtlasPartSlot, Bitmap>? {
         if (path.isNullOrBlank()) return null
-        atlasSlicesCache.get(path)?.let { return it }
+        atlasSlicesCache.get(path)?.let { cached ->
+            if (cached.values.none { it.isRecycled }) return cached
+            atlasSlicesCache.remove(path)
+        }
         val key = "atlas:$path"
         if (inFlightLoads.add(key)) {
             ioScope.launch {
@@ -258,14 +280,20 @@ class LocalAssetStorage(private val context: Context) {
     /** Blocking decode + normalized slicing for Dispatchers.IO prefetch and background export threads. */
     fun loadOrSliceAtlasBlocking(path: String?, maxDimension: Int = 2048): Map<AtlasPartSlot, Bitmap>? {
         if (path.isNullOrBlank()) return null
-        atlasSlicesCache.get(path)?.let { return it }
-        val fullBmp = if (SvgAtlasRenderer.isSvgPath(path)) {
-            loadBitmapFromFile(path, maxDimension = maxDimension.coerceIn(1024, 4096))
-        } else {
-            loadBitmapFromFile(path, maxDimension = maxDimension.coerceIn(1024, 4096))
-        } ?: return null
+        atlasSlicesCache.get(path)?.let { cached ->
+            if (cached.values.none { it.isRecycled }) return cached
+            atlasSlicesCache.remove(path)
+        }
+        // Cap live-slicing decode at 2048px for 4GB-RAM safety and avoid keeping the raw un-sliced sheet in bitmapCache
+        val safeDim = maxDimension.coerceIn(1024, 2048)
+        val fullBmp = decodeBitmapUncached(path, maxDimension = safeDim) ?: return null
         val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp)
-        atlasSlicesCache.put(path, slices)
+        if (!fullBmp.isRecycled) {
+            fullBmp.recycle()
+        }
+        if (slices.isNotEmpty()) {
+            atlasSlicesCache.put(path, slices)
+        }
         return slices
     }
 
@@ -481,21 +509,24 @@ class LocalAssetStorage(private val context: Context) {
         if (path.isNullOrBlank()) return null
         val cacheKey = "file:$path:$maxDimension"
         bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
+        val bmp = decodeBitmapUncached(path, maxDimension)
+        if (bmp != null && !bmp.isRecycled) {
+            bitmapCache.put(cacheKey, bmp)
+        }
+        return bmp
+    }
 
+    private fun decodeBitmapUncached(path: String, maxDimension: Int): Bitmap? {
         val isAsset = path.startsWith(CharacterPackImporter.ASSET_URI_PREFIX)
         val isSvg = SvgAtlasRenderer.isSvgPath(path)
 
         if (isSvg) {
             val targetPx = maxDimension.coerceIn(64, 4096)
-            val bmp = if (isAsset) {
+            return if (isAsset) {
                 SvgAtlasRenderer.renderAssetSvgToBitmap(context, path, targetPx)
             } else {
                 SvgAtlasRenderer.renderSvgFileToBitmap(File(path), targetPx)
             }
-            if (bmp != null) {
-                bitmapCache.put(cacheKey, bmp)
-            }
-            return bmp
         }
 
         if (isAsset) {
@@ -503,6 +534,9 @@ class LocalAssetStorage(private val context: Context) {
             return runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.assets.open(assetRel).use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@runCatching SvgAtlasRenderer.renderAssetSvgToBitmap(context, path, maxDimension.coerceIn(64, 2048))
+                }
                 var sample = 1
                 while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
                     sample *= 2
@@ -511,9 +545,7 @@ class LocalAssetStorage(private val context: Context) {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                context.assets.open(assetRel).use { BitmapFactory.decodeStream(it, null, opts) }?.also { bmp ->
-                    bitmapCache.put(cacheKey, bmp)
-                }
+                context.assets.open(assetRel).use { BitmapFactory.decodeStream(it, null, opts) }
             }.getOrNull()
         }
 
@@ -522,6 +554,13 @@ class LocalAssetStorage(private val context: Context) {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
+            // Fallback SVG sniffing: if BitmapFactory returned invalid bounds, route XML/SVG files through AndroidSVG
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                if (looksLikeSvgFile(file)) {
+                    return@runCatching SvgAtlasRenderer.renderSvgFileToBitmap(file, maxDimension.coerceIn(64, 2048))
+                }
+                return@runCatching null
+            }
             var sample = 1
             while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
                 sample *= 2
@@ -530,11 +569,20 @@ class LocalAssetStorage(private val context: Context) {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            BitmapFactory.decodeFile(path, opts)?.also { bmp ->
-                bitmapCache.put(cacheKey, bmp)
-            }
+            BitmapFactory.decodeFile(path, opts)
         }.getOrNull()
     }
+
+    private fun looksLikeSvgFile(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() <= 0L || file.length() > 4L * 1024L * 1024L) return@runCatching false
+        file.inputStream().use { inp ->
+            val buf = ByteArray(256)
+            val n = inp.read(buf)
+            if (n <= 0) return@runCatching false
+            val head = String(buf, 0, n, Charsets.UTF_8).lowercase()
+            head.contains("<svg") || (head.contains("<?xml") && head.contains("svg"))
+        }
+    }.getOrDefault(false)
 
     fun loadBundledBackgroundBitmap(key: String?): Bitmap? {
         val resId = BuiltInCatalog.bundledBackgroundDrawableRes(key) ?: return null
@@ -567,8 +615,18 @@ class LocalAssetStorage(private val context: Context) {
         }.getOrNull()
     }
 
+    fun trimMemoryCaches() {
+        bitmapCache.evictAll()
+        atlasSlicesCache.evictAll()
+        SvgAtlasRenderer.clearCache()
+        com.example.engine.InlineSvgAssetSpawner.clearCaches()
+    }
+
     fun shutdown() {
         ioScope.cancel()
+        inFlightLoads.clear()
+        bitmapCache.evictAll()
+        atlasSlicesCache.evictAll()
     }
 
     private fun queryDisplayName(uri: Uri): String? {

@@ -235,8 +235,7 @@ class AnimationExporter(
         onProgress: (Int, Int) -> Unit
     ): ExportOutput {
         // H.264 requires dimensions divisible by 16 for universal hardware encoder compatibility
-        val outW = ((rawW / 16) * 16).coerceAtLeast(160)
-        val outH = ((rawH / 16) * 16).coerceAtLeast(160)
+        val (outW, outH) = computeMp4ExportDimensions(rawW, rawH, maxOf(rawW, rawH))
 
         val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir, "FrameCraft")
         outDir.mkdirs()
@@ -270,8 +269,12 @@ class AnimationExporter(
                 }
                 // Non-blocking drain (0us) during active frame loop eliminates artificial 10ms/frame stalls!
                 val timeoutUs = if (endOfStream) 5_000L else 0L
+                val deadlineMs = SystemClock.uptimeMillis() + if (endOfStream) 6_000L else 2_000L
                 var eosRetries = 0
-                while (true) {
+                var iterations = 0
+                while (iterations < 1200) {
+                    iterations++
+                    if (SystemClock.uptimeMillis() > deadlineMs) break
                     val outputIndex = encoder.dequeueOutputBuffer(bufferInfo, timeoutUs)
                     when {
                         outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
@@ -442,6 +445,17 @@ class AnimationExporter(
             val evenW = (rawW / 2) * 2
             val evenH = (rawH / 2) * 2
             return evenW.coerceAtLeast(64) to evenH.coerceAtLeast(64)
+        }
+
+        /**
+         * Computes nearest-16 macroblock-aligned H.264 MP4 dimensions preserving aspect ratio
+         * cleanly across 16:9, 9:16, 1:1, and 4:5 canvases without truncation drift.
+         */
+        fun computeMp4ExportDimensions(srcW: Int, srcH: Int, targetLongEdge: Int): Pair<Int, Int> {
+            val (evenW, evenH) = computeExportDimensions(srcW, srcH, targetLongEdge)
+            val alignedW = (((evenW + 8) / 16) * 16).coerceAtLeast(160)
+            val alignedH = (((evenH + 8) / 16) * 16).coerceAtLeast(160)
+            return alignedW to alignedH
         }
     }
 }

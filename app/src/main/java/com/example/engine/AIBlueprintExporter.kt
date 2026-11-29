@@ -51,6 +51,7 @@ object AIBlueprintExporter {
         val startSec: Double,
         val durationSec: Double,
         val animationPreset: String? = null,
+        val fullBodyAnimationId: String? = null,
         val facialExpression: String? = null,
         val textContent: String? = null,
         val audioLabel: String? = null,
@@ -187,6 +188,7 @@ object AIBlueprintExporter {
 
     data class BlueprintCapabilitiesPayload(
         val animationPresets: List<String>,
+        val fullBodyAnimations: List<String>,
         val facialExpressions: List<String>,
         val facialExpressionPresets: List<String>,
         val mouthShapeOverrides: List<String>,
@@ -445,6 +447,7 @@ object AIBlueprintExporter {
 
         val capabilitiesPayload = BlueprintCapabilitiesPayload(
             animationPresets = caps.animationPresets.map { it.id },
+            fullBodyAnimations = caps.fullBodyAnimations.map { it.id },
             facialExpressions = caps.facialExpressions.map { it.id },
             facialExpressionPresets = caps.facialExpressionPresets.map { it.id },
             mouthShapeOverrides = caps.mouthShapeOverrides.map { it.id },
@@ -509,7 +512,7 @@ object AIBlueprintExporter {
                 "Invent any custom scene transition via customTransitions{} with clipPathType, outgoing/incoming transforms, flashOverlay, and cubicBezier.",
                 "Universal Advance Keyframe Engine: use scenes[].keyframeTracks[] (or top-level keyframeTracks[]) to animate ANY studio property (Characters, IK joints, Gaze, PropSway, 2.5D Parallax Depth, Seamless Background Scroll/Blur, Colour Grading, Day/Night Blend, Camera, Transitions, Masking, VFX/Weather, or Inline SVG <g id='...'> sub-parts) with LINEAR/EASE_IN/EASE_OUT/EASE_IN_OUT/HOLD/BOUNCE/ELASTIC/SPRING/CUSTOM_CUBIC curves, ONCE/LOOP/PING_PONG/OFFSET_REPEAT loop modes, and curved Bezier motionPath + autoOrientToPath.",
                 "Use cameraShots[] with focusTargetCharacterId + shotType for automatic cinematic speaker tracking and reaction cuts, OR use scenes[].cameraBoxes[] ({id:'A'|'B'|'C', startSec, endSec, centerX, centerY, zoom, rotation, easing:'LINEAR'|'EASE_IN_OUT'|'HOLD'|'CUSTOM_CUBIC', cubicBezier}) for editable visual on-canvas multi-camera boxes.",
-                "Simultaneous character layering: combine animationPreset + armGesturePreset + ikPose (clamped by enforceJointLimits=true by default) + facialOverridesEnabled (mouth/eye/eyebrow overrides) + lipSyncAudioId without overwriting tracks.",
+                "Simultaneous character layering: combine animationPreset or fullBodyAnimationId (150+ 5-orientation presets in capabilities.fullBodyAnimations) + armGesturePreset + ikPose (clamped by enforceJointLimits=true by default) + facialOverridesEnabled (mouth/eye/eyebrow overrides) + lipSyncAudioId without overwriting tracks.",
                 "2.5D Parallax Depth: set layers[].parallaxDepth (0.2=Far, 0.6=Mid, 1.0=Stage, 1.35=Near). Deterministic Weather: set scenes[].weatherLayers[] (RAIN/FOG/FALLING_LEAVES/FIRE_SPARKS/SMOKE/DUST_MOTES/SNOW).",
                 "Opt-in Dialogue Overlays: scenes[].dialogueOverlays[] supports English ('en'), Hindi ('hi'), and Odia ('or'). Both showSpeechBubble and showSubtitle default to false and render ONLY when explicitly set true.",
                 "Smart Auto Audio Ducking: set top-level audioDucking{duckingEnabled, duckTargetVolume, attackMs, releaseMs, voiceThreshold} and clips[].audioTrackRole (DIALOGUE/BGM/SFX) + audioVolume. Hand/Head prop spring physics: propSwayEnabled, propSwayStiffness, propSwayDamping, propSwayMaxAngleDeg."
@@ -649,6 +652,7 @@ object AIBlueprintExporter {
                 startSec = framesToSec(clip.startFrame),
                 durationSec = framesToSec(clip.durationFrames),
                 animationPreset = if (clip.characterId != null) clip.animationPresetType.name else null,
+                fullBodyAnimationId = if (clip.characterId != null) clip.fullBodyAnimationId else null,
                 facialExpression = if (clip.characterId != null && clip.facialExpression != FacialExpression.AUTO) {
                     clip.facialExpression.name
                 } else null,
@@ -728,6 +732,7 @@ object AIBlueprintExporter {
             val c = doc.capabilities
             val compactCaps = linkedMapOf<String, Any>(
                 "animationPresets" to c.animationPresets,
+                "fullBodyAnimations" to c.fullBodyAnimations,
                 "facialExpressions" to c.facialExpressions,
                 "armGestures" to c.armGesturePresets,
                 "handPoses" to c.handPoses,
@@ -809,7 +814,7 @@ object AIBlueprintExporter {
         sb.appendLine("1. PURE JSON OUTPUT: Reply with a single valid JSON object only (no markdown prose outside JSON, no trailing commas, no comments).")
         sb.appendLine("2. COORDINATES & ASSETS: Stage is normalized 0.0..1.0 (x: left->right, y: top->bottom, ground y=0.82). Reuse exact IDs from `projectAssets` (characters, backgrounds, propsAndImages, audioClips, savedPoses) whenever available.")
         sb.appendLine("3. DIALOGUE-DRIVEN CAMERA FOCUS: Direct cinematic shots via `scenes[].cameraShots[]` (`WIDE_ESTABLISHING`, `CLOSE_UP_SPEAKER`, `TWO_SHOT`, `REACTION_CUT`, `DRAMATIC_ZOOM_IN`, etc. with `focusTargetCharacterId`) and/or editable visual multi-camera boxes `scenes[].cameraBoxes[]` (`id: \"A\"|\"B\"|\"C\"`, `startSec`, `endSec`, `centerX`, `centerY`, `zoom`, `rotation`, `easing: \"EASE_IN_OUT\"|\"LINEAR\"|\"HOLD\"|\"CUSTOM_CUBIC\"`).")
-        sb.appendLine("4. MULTI-TRACK CHARACTER ACTING: Layer `animationPreset` + `armGesturePreset` + `facialExpression` / `facialOverridesEnabled` (`mouthShapeOverride`, `eyeShapeOverride`, `eyebrowShapeOverride`) + `ikPose` (`enforceJointLimits: true`) + `lipSyncAudioId` simultaneously without overwriting tracks.")
+        sb.appendLine("4. MULTI-TRACK CHARACTER ACTING: Layer `animationPreset` / `fullBodyAnimationId` (150+ 5-orientation full-body actions in `capabilities.fullBodyAnimations`) + `armGesturePreset` + `facialExpression` / `facialOverridesEnabled` (`mouthShapeOverride`, `eyeShapeOverride`, `eyebrowShapeOverride`) + `ikPose` (`enforceJointLimits: true`) + `lipSyncAudioId` simultaneously without overwriting tracks.")
         sb.appendLine("5. 2.5D PARALLAX & ATMOSPHERE: Assign `layers[].parallaxDepth` (0.2 Far, 0.6 Mid, 1.0 Stage, 1.35 Near). Use `colourGrading`, `vfx`, and deterministic `scenes[].weatherLayers[]` (`RAIN`, `FOG`, `FALLING_LEAVES`, `FIRE_SPARKS`, `SMOKE`, `DUST_MOTES`, `SNOW`).")
         sb.appendLine("6. SELECTIVE SUBTITLES & SPEECH BUBBLES: Put dialogue in `scenes[].dialogueOverlays[]` (`language`: \"en\", \"hi\", or \"or\" for Odia). Keep `showSpeechBubble` and `showSubtitle` `false` by default — set `true` ONLY when on-screen captions/bubbles are explicitly wanted.")
         sb.appendLine("7. AUDIO & AUTO DUCKING: Tag audio clips with `audioTrackRole` (`DIALOGUE`, `BGM`, `SFX`) and configure top-level `audioDucking` so BGM dips cleanly under dialogue.")

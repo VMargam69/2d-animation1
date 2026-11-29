@@ -749,6 +749,7 @@ data class TimelineClip(
     val characterId: String? = null,
     val orientation: CharacterOrientation = CharacterOrientation.FRONT,
     val animationPresetType: AnimationPresetType = AnimationPresetType.IDLE,
+    val fullBodyAnimationId: String? = null,
     val facialExpression: FacialExpression = FacialExpression.AUTO,
     val facialOverridesEnabled: Boolean = true,
     val mouthShapeOverride: MouthShapeOverride = MouthShapeOverride.AUTO,

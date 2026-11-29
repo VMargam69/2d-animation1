@@ -770,11 +770,12 @@ private fun IkStudioInteractiveCanvas(
 
     val phase = remember(clip, currentFrame) {
         val local = (currentFrame - clip.startFrame).coerceAtLeast(0)
-        val cycle = 30f / clip.speedMultiplier.coerceIn(0.25f, 4f)
+        val cycle = ProceduralRigRenderer.cycleDurationFrames(clip.animationPresetType, clip.fullBodyAnimationId) /
+            clip.speedMultiplier.coerceIn(0.25f, 4f)
         ((local % cycle) / cycle).coerceIn(0f, 1f)
     }
-    val basePose = remember(clip.animationPresetType, phase) {
-        ProceduralRigRenderer.computePose(clip.animationPresetType, phase)
+    val basePose = remember(clip.animationPresetType, clip.fullBodyAnimationId, clip.orientation, phase) {
+        ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, phase, clip.orientation)
     }
 
     var localDragOffsets by remember { mutableStateOf<PoseKeyframeOffsets?>(null) }
@@ -982,7 +983,8 @@ private fun IkStudioInteractiveCanvas(
                 squashOverrideX = displayedPose.squashX,
                 squashOverrideY = displayedPose.squashY,
                 overrideHandTrack = displayedPose.overrideHandTrack,
-                overrideLegTrack = displayedPose.overrideLegTrack
+                overrideLegTrack = displayedPose.overrideLegTrack,
+                fullBodyAnimationId = clip.fullBodyAnimationId
             )
             nativeCanvas.restore()
         }
