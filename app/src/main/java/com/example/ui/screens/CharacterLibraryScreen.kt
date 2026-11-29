@@ -60,6 +60,7 @@ fun CharacterLibraryScreen(
 ) {
     BackHandler { onClose() }
     val bitmapVersion by assetStorage.bitmapVersion.collectAsStateWithLifecycle()
+    val thumbnailVersion by assetStorage.thumbnailVersion.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(CharacterCategory.ALL) }
@@ -345,6 +346,7 @@ fun CharacterLibraryScreen(
                                 character = character,
                                 assetStorage = assetStorage,
                                 bitmapVersion = bitmapVersion,
+                                thumbnailVersion = thumbnailVersion,
                                 onSelect = { onSelectCharacter(character) },
                                 onEdit = {
                                     onEditAtlasCharacter(character)
@@ -384,6 +386,7 @@ private fun CharacterCard(
     character: CharacterRigDefinition,
     assetStorage: LocalAssetStorage,
     bitmapVersion: Int,
+    thumbnailVersion: Int,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTogglePin: () -> Unit
@@ -391,8 +394,8 @@ private fun CharacterCard(
     val isAtlasPro = character.spriteAtlasRig != null || character.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO
     val isHdSvg = character.spriteAtlasRig?.isSvgMode == true ||
         com.example.engine.SvgAtlasRenderer.isSvgPath(character.customImagePath)
-    val atlasSlices = remember(character.customImagePath, isAtlasPro, bitmapVersion) {
-        if (isAtlasPro) assetStorage.getCachedOrSliceAtlas(character.customImagePath) else null
+    val atlasSlices = remember(character.customImagePath, isAtlasPro, thumbnailVersion) {
+        if (isAtlasPro) assetStorage.getCachedOrSliceAtlasThumbnail(character.customImagePath) else null
     }
     val customBitmap = remember(character.customImagePath, isAtlasPro, bitmapVersion) {
         if (!isAtlasPro) assetStorage.getCachedOrRequestBitmap(character.customImagePath, null, maxDimension = 512) else null

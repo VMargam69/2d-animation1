@@ -185,9 +185,16 @@ internal object HumanRigDrawer {
             )
         }
 
-        // 3. Far Arm strictly behind torso based on 5-Angle profile
-        if (profile.leftArmBehindTorso) drawLeftArm()
-        if (profile.rightArmBehindTorso) drawRightArm()
+        // 3. Dynamic Far Arm behind torso based on 5-Angle profile + live forward-swing Z-order
+        val armLayering = CharacterAngleSystem.resolveArmLayering(
+            profile = profile,
+            leftArmDeg = pose.leftArmDeg,
+            rightArmDeg = pose.rightArmDeg,
+            leftForearmDeg = pose.leftForearmDeg,
+            rightForearmDeg = pose.rightForearmDeg
+        )
+        if (armLayering.leftArmBehindTorso) drawLeftArm()
+        if (armLayering.rightArmBehindTorso) drawRightArm()
 
         // 4. Pelvis bridge (prevents hip/torso gap during deep sitting, crouching, & high kicks)
         fill.color = withAlpha(darken(pantColor, 0.90f), alphaInt)
@@ -384,9 +391,9 @@ internal object HumanRigDrawer {
         }
         canvas.restore()
 
-        // 8. Near Arm drawn strictly IN FRONT of torso based on 5-Angle profile
-        if (!profile.leftArmBehindTorso) drawLeftArm()
-        if (!profile.rightArmBehindTorso) drawRightArm()
+        // 8. Near / Forward-Swinging Arms drawn cleanly IN FRONT of torso shoulders
+        if (!armLayering.leftArmBehindTorso) drawLeftArm()
+        if (!armLayering.rightArmBehindTorso) drawRightArm()
     }
 
     private fun buildHeadContourPath(
@@ -497,8 +504,18 @@ internal object HumanRigDrawer {
             else -> 24f * s
         }
 
-        val leftTopX = if (isSide) -waistHalf * 0.96f else leftShoulderX
-        val rightTopX = if (isSide) waistHalf * 1.12f else rightShoulderX
+        val leftTopX = when (profile.orientation) {
+            CharacterOrientation.SIDE -> -waistHalf * 0.84f
+            CharacterOrientation.THREE_QUARTER_FRONT -> leftShoulderX + 2.8f * s
+            CharacterOrientation.FRONT, CharacterOrientation.BACK -> leftShoulderX + 1.8f * s
+            CharacterOrientation.THREE_QUARTER_BACK -> leftShoulderX + 1.5f * s
+        }
+        val rightTopX = when (profile.orientation) {
+            CharacterOrientation.SIDE -> waistHalf * 1.04f
+            CharacterOrientation.THREE_QUARTER_BACK -> rightShoulderX - 2.8f * s
+            CharacterOrientation.FRONT, CharacterOrientation.BACK -> rightShoulderX - 1.8f * s
+            CharacterOrientation.THREE_QUARTER_FRONT -> rightShoulderX - 1.5f * s
+        }
         val leftWaistX = -waistHalf + chestShift * 0.25f
         val rightWaistX = waistHalf + chestShift * 0.35f
 
@@ -1268,9 +1285,17 @@ internal object HumanRigDrawer {
             cubicTo(-elbowW * 1.08f, upperLen * 0.78f, -topW * 1.05f, upperLen * 0.42f, -topW, 2f * s)
             close()
         }
-        // Seamless deltoid cap at shoulder socket so raised arms never show a torso gap
+        // Seamless deltoid cap at shoulder socket so raised & front-layered arms blend cleanly with torso
+        val capR = topW * 0.98f
         fill.color = withAlpha(upperColor, alphaInt)
-        canvas.drawCircle(0f, 0.5f * s, topW * 0.98f, fill)
+        canvas.drawCircle(0f, 0.5f * s, capR, fill)
+        canvas.drawArc(
+            RectF(-capR, 0.5f * s - capR, capR, 0.5f * s + capR),
+            205f,
+            130f,
+            false,
+            outline
+        )
         canvas.drawPath(upperPath, fill)
         canvas.save()
         canvas.clipPath(upperPath)

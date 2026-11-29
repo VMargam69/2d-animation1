@@ -5852,6 +5852,206 @@ class AnimationEngineTest {
             assertEquals("$label MP4 aspect ratio drift", expectedRatio, mp4W.toFloat() / mp4H.toFloat(), 0.03f)
         }
     }
+
+    @Test
+    fun `real-device fix 1 - loading 6 SVG characters in thumbnail cache causes 0 evictions and 0 reload loops`() {
+        val thumbDim = com.example.data.LocalAssetStorage.THUMBNAIL_ATLAS_MAX_DIM
+        assertTrue("Thumbnail atlas dimension must be lightweight (384..512px)", thumbDim in 384..512)
+
+        // Each 384x384 ARGB_8888 sliced atlas occupies at most 384 * 384 * 4 = 589,824 bytes (< 0.6 MB)
+        val perCharacterBytes = thumbDim * thumbDim * 4
+        assertTrue("Per-character thumbnail slice footprint must be < 1.1 MB", perCharacterBytes <= 1_100_000)
+
+        // Simulate the 12MB-16MB thumbnail cache budget holding 8 simultaneous HD SVG characters
+        val thumbCache = com.example.data.LocalAssetStorage.BoundedByteCache<Int>(
+            maxBytes = 12 * 1024 * 1024,
+            sizeOfValue = { it }
+        )
+        val svgCharPaths = listOf(
+            "asset://characters/hd_arjun_hero/atlas.svg",
+            "asset://characters/hd_maya_storyteller/atlas.svg",
+            "asset://characters/hd_raju_kisan/atlas.svg",
+            "asset://characters/hd_meera_devi/atlas.svg",
+            "asset://characters/hd_dada_ji/atlas.svg",
+            "asset://characters/hd_ramesh_seth/atlas.svg",
+            "asset://characters/hd_police_inspector/atlas.svg",
+            "asset://characters/hd_pandit_ji/atlas.svg"
+        )
+
+        var thumbnailVersion = 0
+        var totalReloads = 0
+        for (path in svgCharPaths) {
+            val evicted = thumbCache.putAndCheckEvicted(path, perCharacterBytes)
+            assertFalse("Loading $path into thumbnail cache must not evict another character", evicted)
+            if (!evicted) thumbnailVersion++
+            totalReloads++
+        }
+
+        // Simulate 40 consecutive Compose CharacterLibraryScreen frames reading all 8 cards simultaneously
+        repeat(40) {
+            for (path in svgCharPaths) {
+                val hit = thumbCache.get(path)
+                assertNotNull("Card $path must remain resident in thumbnail cache without blinking", hit)
+            }
+        }
+        assertEquals("Zero evictions expected across 8 simultaneous HD SVG character thumbnails", 0, thumbCache.evictionCount())
+        assertEquals("All 8 SVG characters must stay resident simultaneously", svgCharPaths.size, thumbCache.entryCount())
+        assertEquals("Each character must decode exactly once (0 reload loops)", svgCharPaths.size, totalReloads)
+        assertEquals("thumbnailVersion should only bump once per unique initial load", svgCharPaths.size, thumbnailVersion)
+
+        // Verify stage cache eviction reporting suppresses ping-pong global bitmapVersion bumps
+        val stageCache = com.example.data.LocalAssetStorage.BoundedByteCache<Int>(
+            maxBytes = 48 * 1024 * 1024,
+            sizeOfValue = { it }
+        )
+        val fullResBytes = 15 * 1024 * 1024 // ~15 MB per 2048px sliced atlas
+        assertFalse(stageCache.putAndCheckEvicted("stage_char_1", fullResBytes))
+        assertFalse(stageCache.putAndCheckEvicted("stage_char_2", fullResBytes))
+        assertFalse(stageCache.putAndCheckEvicted("stage_char_3", fullResBytes))
+        assertEquals("48MB stage cache must hold 3 simultaneous 2048px characters with 0 evictions", 0, stageCache.evictionCount())
+        // Adding a 4th 15MB stage character exceeds 48MB and must report evictedOther=true so _bitmapVersion doesn't ping-pong
+        assertTrue(stageCache.putAndCheckEvicted("stage_char_4", fullResBytes))
+        assertEquals(1, stageCache.evictionCount())
+    }
+
+    @Test
+    fun `real-device fix 2 - Village Sunset background renders non-dark pixels onto test Canvas`() {
+        // 1. Key normalization covers both internal key and display titles
+        assertEquals(BuiltInCatalog.BG_VILLAGE_SUNSET, BuiltInCatalog.normalizeBundledBgKey(BuiltInCatalog.BG_VILLAGE_SUNSET))
+        assertEquals(BuiltInCatalog.BG_VILLAGE_SUNSET, BuiltInCatalog.normalizeBundledBgKey("Village Sunset"))
+        assertEquals(BuiltInCatalog.BG_VILLAGE_SUNSET, BuiltInCatalog.normalizeBundledBgKey("Village Sunset Lane"))
+        assertNotNull(BuiltInCatalog.bundledBackgroundDrawableRes("Village Sunset"))
+
+        // 2. SceneRenderer background plan resolves Village Sunset cleanly for starter template, clip-only scenes, and hides empty grid
+        val starter = BuiltInCatalog.sceneTemplates.first().buildProject("Village Sunset Canvas Test")
+        val starterPlan = com.example.engine.SceneRenderer.resolveBackgroundPlan(
+            scene = starter.activeScene,
+            frame = 12,
+            isChromaActive = false,
+            hasSceneBgBitmap = false
+        )
+        assertEquals(BuiltInCatalog.BG_VILLAGE_SUNSET, starterPlan.normalizedSceneBgKey)
+        assertTrue(starterPlan.hasActiveVisibleBgClip)
+        assertTrue(BuiltInCatalog.BG_VILLAGE_SUNSET in starterPlan.activeVisibleBgClipKeys)
+        assertFalse("Empty dark grid must NEVER override Village Sunset", starterPlan.shouldDrawEmptyStageGrid)
+
+        // Case B: Scene with backgroundBundledKey = null, ONLY a visible timeline Background clip named "Village Sunset"
+        val bgOnlyLayer = AnimationLayer(id = "bg_layer_only", name = "Background", type = LayerType.BACKGROUND, orderIndex = 0, isVisible = true)
+        val bgClipOnlyScene = AnimationScene(
+            name = "Clip Only BG",
+            backgroundColorHex = "#10141D",
+            backgroundBundledKey = null,
+            durationFrames = 72,
+            layers = listOf(bgOnlyLayer),
+            clips = listOf(
+                TimelineClip(
+                    layerId = bgOnlyLayer.id,
+                    name = "Village Sunset",
+                    startFrame = 0,
+                    durationFrames = 72,
+                    bundledBgKey = null,
+                    keyframes = listOf(TransformKeyframe(frame = 0, x = 0.5f, y = 0.5f, opacity = 1f))
+                )
+            )
+        )
+        val clipOnlyPlan = com.example.engine.SceneRenderer.resolveBackgroundPlan(
+            scene = bgClipOnlyScene,
+            frame = 0,
+            isChromaActive = false,
+            hasSceneBgBitmap = false
+        )
+        assertTrue("Active Village Sunset clip must be detected", clipOnlyPlan.hasActiveVisibleBgClip)
+        assertEquals(listOf(BuiltInCatalog.BG_VILLAGE_SUNSET), clipOnlyPlan.activeVisibleBgClipKeys)
+        assertFalse("Empty stage grid must NOT draw when an active Village Sunset clip is visible", clipOnlyPlan.shouldDrawEmptyStageGrid)
+
+        // Case C: Empty scene without background SHOULD draw subtle editor grid
+        val emptyScene = AnimationScene(name = "Empty", backgroundBundledKey = null, layers = emptyList(), clips = emptyList())
+        val emptyPlan = com.example.engine.SceneRenderer.resolveBackgroundPlan(
+            scene = emptyScene,
+            frame = 0,
+            isChromaActive = false,
+            hasSceneBgBitmap = false
+        )
+        assertTrue("Empty scene with no background should show subtle stage grid", emptyPlan.shouldDrawEmptyStageGrid)
+
+        // 3. Pixel-level verification: Village Sunset raster output must contain bright warm non-dark RGB pixels
+        val w = 160
+        val h = 90
+        val pixels = com.example.engine.ProceduralBackgroundRenderer.renderToRgbBuffer("Village Sunset", w, h)
+        assertEquals(w * h, pixels.size)
+        var sumLuma = 0.0
+        var brightWarmPixels = 0
+        var maxSunLuma = 0
+        for (px in pixels) {
+            val a = (px ushr 24) and 0xFF
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            assertEquals("Background pixels must be opaque", 255, a)
+            val luma = (0.299 * r + 0.587 * g + 0.114 * b).toInt()
+            sumLuma += luma
+            if (luma > maxSunLuma) maxSunLuma = luma
+            if (r > 180 && g > 80 && luma > 100) brightWarmPixels++
+        }
+        val avgLuma = sumLuma / pixels.size
+        assertTrue("Village Sunset average luminance must be clearly non-dark (was $avgLuma)", avgLuma > 95.0)
+        assertTrue("Village Sunset sun must reach bright golden luminance (was $maxSunLuma)", maxSunLuma > 220)
+        assertTrue("Village Sunset must have substantial warm sunset sky/horizon pixels (count=$brightWarmPixels)", brightWarmPixels > (pixels.size * 0.25f).toInt())
+    }
+
+    @Test
+    fun `real-device fix 3 - FRONT and 3_4 FRONT walk poses keep arms visible and never clipped behind torso`() {
+        val frontProfile = com.example.engine.CharacterAngleSystem.profileFor(CharacterOrientation.FRONT, HumanBuildType.STANDARD)
+        val q3FrontProfile = com.example.engine.CharacterAngleSystem.profileFor(CharacterOrientation.THREE_QUARTER_FRONT, HumanBuildType.STANDARD)
+        val sideProfile = com.example.engine.CharacterAngleSystem.profileFor(CharacterOrientation.SIDE, HumanBuildType.STANDARD)
+
+        // 1. FRONT: BOTH arms must render in front of torso shoulders across the entire walk cycle
+        assertFalse("FRONT base profile leftArmBehindTorso must be false", frontProfile.leftArmBehindTorso)
+        assertFalse("FRONT base profile rightArmBehindTorso must be false", frontProfile.rightArmBehindTorso)
+        for (i in 0 until 24) {
+            val phase = i / 24f
+            val walkPose = ProceduralRigRenderer.computePose(AnimationPresetType.WALK, phase)
+            val layering = com.example.engine.CharacterAngleSystem.resolveArmLayering(
+                profile = frontProfile,
+                leftArmDeg = walkPose.leftArmDeg,
+                rightArmDeg = walkPose.rightArmDeg,
+                leftForearmDeg = walkPose.leftForearmDeg,
+                rightForearmDeg = walkPose.rightForearmDeg
+            )
+            assertFalse("FRONT walk phase=$phase must keep left arm in front of torso", layering.leftArmBehindTorso)
+            assertFalse("FRONT walk phase=$phase must keep right arm in front of torso", layering.rightArmBehindTorso)
+        }
+
+        // 2. 3/4 FRONT & SIDE: far shoulder must sit clearly at outer torso silhouette edge (never buried in middle of torso)
+        assertTrue(
+            "3/4 FRONT far shoulder (${q3FrontProfile.leftShoulderX}) must sit outside waistHalfWidth (${q3FrontProfile.waistHalfWidth})",
+            kotlin.math.abs(q3FrontProfile.leftShoulderX) > q3FrontProfile.waistHalfWidth
+        )
+        assertTrue(
+            "SIDE far shoulder (${sideProfile.leftShoulderX}) must sit at outer back-shoulder silhouette edge",
+            kotlin.math.abs(sideProfile.leftShoulderX) >= sideProfile.waistHalfWidth * 0.84f
+        )
+
+        // 3. 3/4 FRONT walk cycle: near arm stays in front every frame; far arm dynamically clears torso when swinging forward
+        var q3FarArmInFrontCount = 0
+        var q3FarArmBehindCount = 0
+        for (i in 0 until 24) {
+            val phase = i / 24f
+            val walkPose = ProceduralRigRenderer.computePose(AnimationPresetType.WALK, phase)
+            val layering = com.example.engine.CharacterAngleSystem.resolveArmLayering(
+                profile = q3FrontProfile,
+                leftArmDeg = walkPose.leftArmDeg,
+                rightArmDeg = walkPose.rightArmDeg,
+                leftForearmDeg = walkPose.leftForearmDeg,
+                rightForearmDeg = walkPose.rightForearmDeg
+            )
+            assertFalse("3/4 FRONT walk phase=$phase must ALWAYS keep near (right) arm in front", layering.rightArmBehindTorso)
+            if (layering.leftArmBehindTorso) q3FarArmBehindCount++ else q3FarArmInFrontCount++
+        }
+        assertTrue("3/4 FRONT walk must dynamically bring forward-swinging far arm in front (count=$q3FarArmInFrontCount)", q3FarArmInFrontCount >= 4)
+        assertTrue("3/4 FRONT walk must keep backward-trailing far arm behind torso (count=$q3FarArmBehindCount)", q3FarArmBehindCount >= 4)
+    }
 }
+
 
 

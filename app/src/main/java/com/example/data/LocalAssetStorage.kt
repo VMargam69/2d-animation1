@@ -48,14 +48,96 @@ class LocalAssetStorage(private val context: Context) {
         File(customCharactersDir, "sidecars").apply { mkdirs() }
     }
 
+    companion object {
+        const val THUMBNAIL_ATLAS_MAX_DIM: Int = 384
+        const val STAGE_ATLAS_MAX_DIM: Int = 2048
+        const val BUNDLED_BG_MAX_DIM: Int = 1280
+    }
+
+    /**
+     * Thread-safe byte-bounded LRU cache that reports whether a [put] triggered an eviction
+     * and tracks cumulative eviction count so thumbnail grids can verify zero cache-eviction
+     * ping-pong loops in pure-JVM unit tests.
+     */
+    class BoundedByteCache<V : Any>(
+        val maxBytes: Int,
+        private val sizeOfValue: (V) -> Int
+    ) {
+        private val map = LinkedHashMap<String, V>(16, 0.75f, true)
+        private val sizes = HashMap<String, Int>(16)
+        private var currentBytes: Int = 0
+        private var totalEvictions: Int = 0
+
+        @Synchronized
+        fun get(key: String): V? = map[key]
+
+        /** Inserts [value] under [key] and returns true if any OTHER entry was evicted to stay within [maxBytes]. */
+        @Synchronized
+        fun putAndCheckEvicted(key: String, value: V): Boolean {
+            val newSize = sizeOfValue(value).coerceAtLeast(1024)
+            val prevSize = sizes.put(key, newSize)
+            if (prevSize != null) {
+                currentBytes -= prevSize
+            }
+            map[key] = value
+            currentBytes += newSize
+
+            var evictedOther = false
+            val iter = map.entries.iterator()
+            while (currentBytes > maxBytes && iter.hasNext()) {
+                val oldest = iter.next()
+                if (oldest.key == key && map.size == 1) break
+                val removedSize = sizes.remove(oldest.key) ?: 0
+                currentBytes = (currentBytes - removedSize).coerceAtLeast(0)
+                iter.remove()
+                totalEvictions++
+                if (oldest.key != key) {
+                    evictedOther = true
+                }
+            }
+            return evictedOther
+        }
+
+        @Synchronized
+        fun remove(key: String): V? {
+            val removed = map.remove(key)
+            val oldSize = sizes.remove(key)
+            if (oldSize != null) {
+                currentBytes = (currentBytes - oldSize).coerceAtLeast(0)
+            }
+            return removed
+        }
+
+        @Synchronized
+        fun evictAll() {
+            map.clear()
+            sizes.clear()
+            currentBytes = 0
+        }
+
+        @Synchronized
+        fun sizeBytes(): Int = currentBytes
+
+        @Synchronized
+        fun entryCount(): Int = map.size
+
+        @Synchronized
+        fun evictionCount(): Int = totalEvictions
+    }
+
     private val maxBitmapCacheBytes: Int = run {
-        val heapShare = (Runtime.getRuntime().maxMemory() / 8L).toInt().coerceAtLeast(8 * 1024 * 1024)
-        minOf(24 * 1024 * 1024, heapShare)
+        val heapShare = (Runtime.getRuntime().maxMemory() / 6L).toInt().coerceAtLeast(16 * 1024 * 1024)
+        minOf(36 * 1024 * 1024, heapShare)
     }
 
     private val maxAtlasSlicesCacheBytes: Int = run {
-        val heapShare = (Runtime.getRuntime().maxMemory() / 10L).toInt().coerceAtLeast(6 * 1024 * 1024)
-        minOf(20 * 1024 * 1024, heapShare)
+        val heapShare = (Runtime.getRuntime().maxMemory() / 5L).toInt().coerceAtLeast(24 * 1024 * 1024)
+        minOf(48 * 1024 * 1024, heapShare)
+    }
+
+    private val maxThumbnailAtlasCacheBytes: Int = run {
+        val heapShare = (Runtime.getRuntime().maxMemory() / 16L).toInt().coerceAtLeast(12 * 1024 * 1024)
+        minOf(16 * 1024 * 1024, heapShare)
     }
 
     private val bitmapCache = object : LruCache<String, Bitmap>(maxBitmapCacheBytes) {
@@ -63,14 +145,21 @@ class LocalAssetStorage(private val context: Context) {
             runCatching { value.allocationByteCount }.getOrElse { value.byteCount }.coerceAtLeast(1024)
     }
 
-    private val atlasSlicesCache = object : LruCache<String, Map<AtlasPartSlot, Bitmap>>(maxAtlasSlicesCacheBytes) {
-        override fun sizeOf(key: String, value: Map<AtlasPartSlot, Bitmap>): Int {
-            var total = 1024
-            for (bmp in value.values) {
-                total += runCatching { bmp.allocationByteCount }.getOrElse { bmp.byteCount }
-            }
-            return total.coerceAtLeast(1024)
+    private val atlasSlicesCache = BoundedByteCache<Map<AtlasPartSlot, Bitmap>>(maxAtlasSlicesCacheBytes) { map ->
+        var total = 1024
+        for (bmp in map.values) {
+            total += runCatching { bmp.allocationByteCount }.getOrElse { bmp.byteCount }
         }
+        total.coerceAtLeast(1024)
+    }
+
+    /** Dedicated lightweight 384px thumbnail slice cache (<0.6 MB per HD SVG character -> 20+ resident simultaneously). */
+    private val thumbnailAtlasSlicesCache = BoundedByteCache<Map<AtlasPartSlot, Bitmap>>(maxThumbnailAtlasCacheBytes) { map ->
+        var total = 1024
+        for (bmp in map.values) {
+            total += runCatching { bmp.allocationByteCount }.getOrElse { bmp.byteCount }
+        }
+        total.coerceAtLeast(1024)
     }
 
     private val rigMetadataMoshi: Moshi by lazy {
@@ -83,6 +172,10 @@ class LocalAssetStorage(private val context: Context) {
     private val _bitmapVersion = MutableStateFlow(0)
     /** Increments whenever an async background bitmap decode finishes so Compose Canvas redraws without blocking the UI thread. */
     val bitmapVersion: StateFlow<Int> = _bitmapVersion.asStateFlow()
+
+    private val _thumbnailVersion = MutableStateFlow(0)
+    /** Dedicated invalidation counter for lightweight CharacterLibrary / AnimationLibrary thumbnail atlas cards. */
+    val thumbnailVersion: StateFlow<Int> = _thumbnailVersion.asStateFlow()
 
     data class ImportedAssetResult(
         val filePath: String,
@@ -153,6 +246,7 @@ class LocalAssetStorage(private val context: Context) {
             }
         }
         atlasSlicesCache.remove(path)
+        thumbnailAtlasSlicesCache.remove(path)
         com.example.engine.AudioWaveformExtractor.evict(path)
         if (path.startsWith(com.example.engine.CharacterPackImporter.ASSET_URI_PREFIX)) return
         runCatching {
@@ -193,13 +287,14 @@ class LocalAssetStorage(private val context: Context) {
             return null
         }
         if (!bundledKey.isNullOrBlank()) {
-            val resId = BuiltInCatalog.bundledBackgroundDrawableRes(bundledKey) ?: return null
+            val normalizedKey = BuiltInCatalog.normalizeBundledBgKey(bundledKey) ?: return null
+            val resId = BuiltInCatalog.bundledBackgroundDrawableRes(normalizedKey) ?: return null
             val cacheKey = "res:$resId"
             bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
             if (inFlightLoads.add(cacheKey)) {
                 ioScope.launch {
                     try {
-                        val decoded = loadBundledBackgroundBitmap(bundledKey)
+                        val decoded = loadBundledBackgroundBitmap(normalizedKey)
                         if (decoded != null) {
                             _bitmapVersion.value = _bitmapVersion.value + 1
                         }
@@ -252,8 +347,9 @@ class LocalAssetStorage(private val context: Context) {
     }
 
     /**
-     * Non-blocking O(1) lookup for sliced sprite-atlas parts on the UI/Canvas thread.
+     * Non-blocking O(1) lookup for full-resolution (2048px) stage sprite-atlas parts on the UI/Canvas thread.
      * Schedules async decode + normalized (0..1) slicing on Dispatchers.IO if not yet cached.
+     * Never fires a global [_bitmapVersion] increment if inserting evicted another active entry, preventing ping-pong loops.
      */
     fun getCachedOrSliceAtlas(path: String?): Map<AtlasPartSlot, Bitmap>? {
         if (path.isNullOrBlank()) return null
@@ -265,8 +361,8 @@ class LocalAssetStorage(private val context: Context) {
         if (inFlightLoads.add(key)) {
             ioScope.launch {
                 try {
-                    val slices = loadOrSliceAtlasBlocking(path)
-                    if (slices != null) {
+                    val (slices, evictedOther) = loadOrSliceAtlasWithStatus(path, STAGE_ATLAS_MAX_DIM)
+                    if (slices != null && !evictedOther) {
                         _bitmapVersion.value = _bitmapVersion.value + 1
                     }
                 } finally {
@@ -277,29 +373,96 @@ class LocalAssetStorage(private val context: Context) {
         return null
     }
 
-    /** Blocking decode + normalized slicing for Dispatchers.IO prefetch and background export threads. */
-    fun loadOrSliceAtlasBlocking(path: String?, maxDimension: Int = 2048): Map<AtlasPartSlot, Bitmap>? {
+    /**
+     * Lightweight O(1) thumbnail atlas slice lookup (`384px`, <0.6 MB per character) used exclusively by
+     * CharacterLibraryScreen and AnimationLibraryScreen cards so 20+ HD SVG characters stay resident
+     * simultaneously with zero cache eviction and zero blinking.
+     */
+    fun getCachedOrSliceAtlasThumbnail(path: String?): Map<AtlasPartSlot, Bitmap>? {
         if (path.isNullOrBlank()) return null
-        atlasSlicesCache.get(path)?.let { cached ->
+        thumbnailAtlasSlicesCache.get(path)?.let { cached ->
             if (cached.values.none { it.isRecycled }) return cached
-            atlasSlicesCache.remove(path)
+            thumbnailAtlasSlicesCache.remove(path)
         }
-        // Cap live-slicing decode at 2048px for 4GB-RAM safety and avoid keeping the raw un-sliced sheet in bitmapCache
-        val safeDim = maxDimension.coerceIn(1024, 2048)
-        val fullBmp = decodeBitmapUncached(path, maxDimension = safeDim) ?: return null
+        // If full-res stage slices are already warm in memory, reuse them immediately without decoding again
+        atlasSlicesCache.get(path)?.let { stageWarm ->
+            if (stageWarm.values.none { it.isRecycled }) return stageWarm
+        }
+        val key = "atlas_thumb:$path"
+        if (inFlightLoads.add(key)) {
+            ioScope.launch {
+                try {
+                    val (slices, evictedOther) = loadOrSliceAtlasThumbnailWithStatus(path, THUMBNAIL_ATLAS_MAX_DIM)
+                    if (slices != null && !evictedOther) {
+                        _thumbnailVersion.value = _thumbnailVersion.value + 1
+                    }
+                } finally {
+                    inFlightLoads.remove(key)
+                }
+            }
+        }
+        return null
+    }
+
+    /** Blocking lightweight thumbnail decode + normalized slicing (`384px` default, <0.6 MB per character). */
+    fun loadOrSliceAtlasThumbnailBlocking(
+        path: String?,
+        maxDimension: Int = THUMBNAIL_ATLAS_MAX_DIM
+    ): Map<AtlasPartSlot, Bitmap>? = loadOrSliceAtlasThumbnailWithStatus(path, maxDimension).first
+
+    private fun loadOrSliceAtlasThumbnailWithStatus(
+        path: String?,
+        maxDimension: Int
+    ): Pair<Map<AtlasPartSlot, Bitmap>?, Boolean> {
+        if (path.isNullOrBlank()) return null to false
+        thumbnailAtlasSlicesCache.get(path)?.let { cached ->
+            if (cached.values.none { it.isRecycled }) return cached to false
+            thumbnailAtlasSlicesCache.remove(path)
+        }
+        val safeDim = maxDimension.coerceIn(256, 512)
+        val fullBmp = decodeBitmapUncached(path, maxDimension = safeDim) ?: return null to false
         val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp)
         if (!fullBmp.isRecycled) {
             fullBmp.recycle()
         }
+        var evictedOther = false
         if (slices.isNotEmpty()) {
-            atlasSlicesCache.put(path, slices)
+            evictedOther = thumbnailAtlasSlicesCache.putAndCheckEvicted(path, slices)
         }
-        return slices
+        return slices to evictedOther
+    }
+
+    /** Blocking decode + normalized slicing for Dispatchers.IO prefetch and background export threads. */
+    fun loadOrSliceAtlasBlocking(path: String?, maxDimension: Int = STAGE_ATLAS_MAX_DIM): Map<AtlasPartSlot, Bitmap>? =
+        loadOrSliceAtlasWithStatus(path, maxDimension).first
+
+    private fun loadOrSliceAtlasWithStatus(
+        path: String?,
+        maxDimension: Int
+    ): Pair<Map<AtlasPartSlot, Bitmap>?, Boolean> {
+        if (path.isNullOrBlank()) return null to false
+        atlasSlicesCache.get(path)?.let { cached ->
+            if (cached.values.none { it.isRecycled }) return cached to false
+            atlasSlicesCache.remove(path)
+        }
+        // Cap live-slicing decode at 2048px for 4GB-RAM safety and avoid keeping the raw un-sliced sheet in bitmapCache
+        val safeDim = maxDimension.coerceIn(1024, STAGE_ATLAS_MAX_DIM)
+        val fullBmp = decodeBitmapUncached(path, maxDimension = safeDim) ?: return null to false
+        val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp)
+        if (!fullBmp.isRecycled) {
+            fullBmp.recycle()
+        }
+        var evictedOther = false
+        if (slices.isNotEmpty()) {
+            evictedOther = atlasSlicesCache.putAndCheckEvicted(path, slices)
+        }
+        return slices to evictedOther
     }
 
     fun invalidateAtlasSlices(path: String?) {
         if (path.isNullOrBlank()) return
         atlasSlicesCache.remove(path)
+        thumbnailAtlasSlicesCache.remove(path)
     }
 
     suspend fun inspectImageDimensions(path: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
@@ -451,8 +614,10 @@ class LocalAssetStorage(private val context: Context) {
 
             // Pre-populate slice cache immediately so preview/stage is instant
             val slices = SpriteAtlasEngine.sliceAtlasIntoParts(bitmap)
-            atlasSlicesCache.put(internalFile.absolutePath, slices)
+            atlasSlicesCache.putAndCheckEvicted(internalFile.absolutePath, slices)
+            thumbnailAtlasSlicesCache.remove(internalFile.absolutePath)
             _bitmapVersion.value = _bitmapVersion.value + 1
+            _thumbnailVersion.value = _thumbnailVersion.value + 1
 
             var publicLabel = internalFile.name
             if (saveToGallery) {
@@ -585,11 +750,29 @@ class LocalAssetStorage(private val context: Context) {
     }.getOrDefault(false)
 
     fun loadBundledBackgroundBitmap(key: String?): Bitmap? {
-        val resId = BuiltInCatalog.bundledBackgroundDrawableRes(key) ?: return null
+        val normalizedKey = BuiltInCatalog.normalizeBundledBgKey(key) ?: return null
+        val resId = BuiltInCatalog.bundledBackgroundDrawableRes(normalizedKey) ?: return null
         val cacheKey = "res:$resId"
         bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
         return runCatching {
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            // CRITICAL: inScaled = false prevents Android xxhdpi/xxxhdpi devices from upscaling res/drawable/
+            // JPEGs 3x-4x into 40-66MB bitmaps that immediately evict themselves out of bitmapCache or OOM!
+            val bounds = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+                inScaled = false
+            }
+            BitmapFactory.decodeResource(context.resources, resId, bounds)
+            var sample = 1
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                while (bounds.outWidth / sample > BUNDLED_BG_MAX_DIM || bounds.outHeight / sample > BUNDLED_BG_MAX_DIM) {
+                    sample *= 2
+                }
+            }
+            val opts = BitmapFactory.Options().apply {
+                inScaled = false
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             BitmapFactory.decodeResource(context.resources, resId, opts)?.also { bmp ->
                 bitmapCache.put(cacheKey, bmp)
             }
@@ -618,6 +801,7 @@ class LocalAssetStorage(private val context: Context) {
     fun trimMemoryCaches() {
         bitmapCache.evictAll()
         atlasSlicesCache.evictAll()
+        thumbnailAtlasSlicesCache.evictAll()
         SvgAtlasRenderer.clearCache()
         com.example.engine.InlineSvgAssetSpawner.clearCaches()
     }
@@ -627,6 +811,7 @@ class LocalAssetStorage(private val context: Context) {
         inFlightLoads.clear()
         bitmapCache.evictAll()
         atlasSlicesCache.evictAll()
+        thumbnailAtlasSlicesCache.evictAll()
     }
 
     private fun queryDisplayName(uri: Uri): String? {

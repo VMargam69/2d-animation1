@@ -474,8 +474,8 @@ fun EditorCanvas(
         // Reading liveFrameState, bitmapVersionState, gesturePreviewState, and strokeDrawVersion
         // INSIDE the DrawScope invalidates ONLY the draw phase (zero Compose recomposition!).
         val drawFrame = liveFrameState.value
-        @Suppress("UNUSED_VARIABLE")
         val bmpTick = bitmapVersionState.value
+        if (bmpTick < 0) return@Canvas
         val preview = gesturePreviewState.value
         val activeHandle = activeIkHandleState.value
         val camBoxPreview = liveCameraBoxPreview.value

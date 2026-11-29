@@ -10,7 +10,26 @@ object BuiltInCatalog {
     const val BG_CITY_TWILIGHT = "bg_city_twilight"
     const val BG_FOREST_MEADOW = "bg_forest_meadow"
 
-    fun bundledBackgroundDrawableRes(key: String?): Int? = when (key) {
+    fun normalizeBundledBgKey(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val normalized = raw.trim().lowercase()
+        return when {
+            normalized == BG_VILLAGE_SUNSET ||
+                normalized.contains("village") && normalized.contains("sunset") ||
+                normalized == "village sunset" ||
+                normalized == "village sunset lane" -> BG_VILLAGE_SUNSET
+            normalized == BG_CITY_TWILIGHT ||
+                normalized.contains("city") && normalized.contains("twilight") ||
+                normalized == "city twilight" ||
+                normalized == "city twilight street" -> BG_CITY_TWILIGHT
+            normalized == BG_FOREST_MEADOW ||
+                normalized.contains("forest") && (normalized.contains("meadow") || normalized.contains("clearing")) ||
+                normalized == "emerald forest clearing" -> BG_FOREST_MEADOW
+            else -> null
+        }
+    }
+
+    fun bundledBackgroundDrawableRes(key: String?): Int? = when (normalizeBundledBgKey(key)) {
         BG_VILLAGE_SUNSET -> R.drawable.img_bg_village_sunset_1795538340845
         BG_CITY_TWILIGHT -> R.drawable.img_bg_city_twilight_1795538340690
         BG_FOREST_MEADOW -> R.drawable.img_bg_forest_meadow_1795538340989

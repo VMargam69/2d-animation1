@@ -66,6 +66,15 @@ data class CharacterAngleProfile(
     val ikRightKneeSign: Float
 )
 
+/**
+ * Dynamic per-frame arm Z-order relative to the torso, combining the base 5-angle turnaround profile
+ * with live arm/forearm swing so forward-swinging walk & gesture arms never clip behind the kurta/torso.
+ */
+data class ResolvedArmLayering(
+    val leftArmBehindTorso: Boolean,
+    val rightArmBehindTorso: Boolean
+)
+
 object CharacterAngleSystem {
 
     /**
@@ -112,7 +121,7 @@ object CharacterAngleSystem {
                 headProfileMode = HeadAngleProfileMode.FRONT,
                 showsFace = true,
                 showsBackHairFull = false,
-                leftArmBehindTorso = true,
+                leftArmBehindTorso = false,
                 rightArmBehindTorso = false,
                 leftArmDepthShade = 1.0f,
                 rightArmDepthShade = 1.0f,
@@ -134,11 +143,11 @@ object CharacterAngleSystem {
             CharacterOrientation.THREE_QUARTER_FRONT -> CharacterAngleProfile(
                 orientation = orientation,
                 yawDeg = 45f,
-                leftShoulderX = -17.5f * sh,
+                leftShoulderX = -21.5f * sh,
                 rightShoulderX = 23.5f * sh,
                 leftHipX = -8.5f * to,
                 rightHipX = 11.5f * to,
-                waistHalfWidth = 16.0f * to,
+                waistHalfWidth = 15.5f * to,
                 chestForwardShift = 3.2f * to,
                 faceShiftX = 7.2f,
                 headHalfWidth = 19.8f,
@@ -167,11 +176,11 @@ object CharacterAngleSystem {
             CharacterOrientation.SIDE -> CharacterAngleProfile(
                 orientation = orientation,
                 yawDeg = 90f,
-                leftShoulderX = -3.8f * sh,
-                rightShoulderX = 4.2f * sh,
+                leftShoulderX = -9.6f * sh,
+                rightShoulderX = 3.2f * sh,
                 leftHipX = -3.2f * to,
                 rightHipX = 3.5f * to,
-                waistHalfWidth = 12.6f * to,
+                waistHalfWidth = 11.2f * to,
                 chestForwardShift = 4.6f * to,
                 faceShiftX = 11.5f,
                 headHalfWidth = 18.6f,
@@ -201,10 +210,10 @@ object CharacterAngleSystem {
                 orientation = orientation,
                 yawDeg = 135f,
                 leftShoulderX = -22.5f * sh,
-                rightShoulderX = 17.0f * sh,
+                rightShoulderX = 21.0f * sh,
                 leftHipX = -11.0f * to,
                 rightHipX = 8.5f * to,
-                waistHalfWidth = 16.0f * to,
+                waistHalfWidth = 15.5f * to,
                 chestForwardShift = -2.8f * to,
                 faceShiftX = -6.8f,
                 headHalfWidth = 19.8f,
@@ -245,7 +254,7 @@ object CharacterAngleSystem {
                 showsFace = false,
                 showsBackHairFull = true,
                 leftArmBehindTorso = false,
-                rightArmBehindTorso = true,
+                rightArmBehindTorso = false,
                 leftArmDepthShade = 1.0f,
                 rightArmDepthShade = 1.0f,
                 leftLegDepthShade = 1.0f,
@@ -262,6 +271,46 @@ object CharacterAngleSystem {
                 ikRightElbowSign = 1f,
                 ikRightKneeSign = -1f
             )
+        }
+    }
+
+    /**
+     * Resolves dynamic arm Z-order relative to the torso for the current pose frame:
+     * - `FRONT` & `BACK`: both arms always render cleanly in front of the shoulder silhouette with deltoid joint caps.
+     * - `THREE_QUARTER_FRONT` & `SIDE` (facing +X): near (right) arm stays in front; far (left) arm sits at the outer
+     *   shoulder edge behind the torso when neutral/trailing, and dynamically clears in front of the torso whenever
+     *   swinging forward (`-(leftArmDeg + leftForearmDeg * 0.35f) >= 16f`) during walk or gesture cycles.
+     * - `THREE_QUARTER_BACK` (facing -X): near (left) arm stays in front; far (right) arm clears in front when swinging
+     *   strongly toward -X (`(rightArmDeg + rightForearmDeg * 0.35f) >= 22f`).
+     */
+    fun resolveArmLayering(
+        profile: CharacterAngleProfile,
+        leftArmDeg: Float,
+        rightArmDeg: Float,
+        leftForearmDeg: Float = 0f,
+        rightForearmDeg: Float = 0f
+    ): ResolvedArmLayering {
+        return when (profile.orientation) {
+            CharacterOrientation.FRONT,
+            CharacterOrientation.BACK -> ResolvedArmLayering(
+                leftArmBehindTorso = false,
+                rightArmBehindTorso = false
+            )
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            CharacterOrientation.SIDE -> {
+                val leftForwardSwing = -(leftArmDeg + leftForearmDeg * 0.35f)
+                ResolvedArmLayering(
+                    leftArmBehindTorso = leftForwardSwing < 16f,
+                    rightArmBehindTorso = false
+                )
+            }
+            CharacterOrientation.THREE_QUARTER_BACK -> {
+                val rightForwardSwing = rightArmDeg + rightForearmDeg * 0.35f
+                ResolvedArmLayering(
+                    leftArmBehindTorso = false,
+                    rightArmBehindTorso = rightForwardSwing < 22f
+                )
+            }
         }
     }
 }

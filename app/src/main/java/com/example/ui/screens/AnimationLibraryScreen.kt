@@ -106,9 +106,10 @@ fun AnimationLibraryScreen(
     }
 
     val bitmapVersion by assetStorage.bitmapVersion.collectAsStateWithLifecycle()
+    val thumbnailVersion by assetStorage.thumbnailVersion.collectAsStateWithLifecycle()
     val isAtlasPro = selectedCharacter.spriteAtlasRig != null || selectedCharacter.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO
-    val atlasSlices = remember(selectedCharacter.customImagePath, isAtlasPro, bitmapVersion) {
-        if (isAtlasPro) assetStorage.getCachedOrSliceAtlas(selectedCharacter.customImagePath) else null
+    val atlasSlices = remember(selectedCharacter.customImagePath, isAtlasPro, thumbnailVersion) {
+        if (isAtlasPro) assetStorage.getCachedOrSliceAtlasThumbnail(selectedCharacter.customImagePath) else null
     }
     val customBitmap = remember(selectedCharacter.customImagePath, isAtlasPro, bitmapVersion) {
         if (!isAtlasPro) assetStorage.getCachedOrRequestBitmap(selectedCharacter.customImagePath, null, maxDimension = 512) else null

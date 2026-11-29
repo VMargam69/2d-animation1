@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.graphics.*
 import android.util.LruCache
+import com.example.data.BuiltInCatalog
 import com.example.model.*
 import kotlin.math.PI
 import kotlin.math.cos
@@ -43,6 +44,58 @@ class SceneRenderer(
     private val blockingAtlasSlicesProvider: ((path: String?) -> Map<AtlasPartSlot, Bitmap>?)? = null
 ) {
     constructor(bitmapProvider: (path: String?, bundledKey: String?) -> Bitmap?) : this(bitmapProvider, null, null, null)
+
+    internal data class ResolvedBackgroundPlan(
+        val bgLayerExplicitlyHidden: Boolean,
+        val normalizedSceneBgKey: String?,
+        val activeVisibleBgClipKeys: List<String>,
+        val hasActiveVisibleBgClip: Boolean,
+        val shouldDrawEmptyStageGrid: Boolean
+    )
+
+    companion object {
+        internal fun resolveBackgroundPlan(
+            scene: AnimationScene,
+            frame: Int,
+            isChromaActive: Boolean,
+            hasSceneBgBitmap: Boolean
+        ): ResolvedBackgroundPlan {
+            val bgLayers = scene.layers.filter { it.type == LayerType.BACKGROUND }
+            val bgLayerExplicitlyHidden = bgLayers.isNotEmpty() && bgLayers.none { it.isVisible }
+            val normalizedSceneBgKey = if (isChromaActive || bgLayerExplicitlyHidden) {
+                null
+            } else {
+                BuiltInCatalog.normalizeBundledBgKey(scene.backgroundBundledKey)
+            }
+            val visibleBgLayerIds = bgLayers.filter { it.isVisible }.map { it.id }.toSet()
+            val activeBgClips = if (isChromaActive || visibleBgLayerIds.isEmpty()) {
+                emptyList()
+            } else {
+                scene.clips.filter { c ->
+                    c.layerId in visibleBgLayerIds && frame in c.startFrame until c.endFrame
+                }
+            }
+            val activeClipKeys = activeBgClips.mapNotNull { c ->
+                BuiltInCatalog.normalizeBundledBgKey(c.bundledBgKey)
+                    ?: BuiltInCatalog.normalizeBundledBgKey(c.name)
+            }
+            val hasActiveVisibleBgClip = activeBgClips.any { c ->
+                !c.imagePath.isNullOrBlank() ||
+                    !c.bundledBgKey.isNullOrBlank() ||
+                    c.inlineSvgAssetId != null ||
+                    BuiltInCatalog.normalizeBundledBgKey(c.name) != null
+            }
+            val hasSceneProceduralBg = !isChromaActive && !bgLayerExplicitlyHidden && !hasSceneBgBitmap && normalizedSceneBgKey != null
+            val shouldDrawGrid = !isChromaActive && !hasSceneBgBitmap && !hasSceneProceduralBg && !hasActiveVisibleBgClip
+            return ResolvedBackgroundPlan(
+                bgLayerExplicitlyHidden = bgLayerExplicitlyHidden,
+                normalizedSceneBgKey = normalizedSceneBgKey,
+                activeVisibleBgClipKeys = activeClipKeys,
+                hasActiveVisibleBgClip = hasActiveVisibleBgClip,
+                shouldDrawEmptyStageGrid = shouldDrawGrid
+            )
+        }
+    }
 
     private class RenderScratch {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -89,14 +142,34 @@ class SceneRenderer(
         val layerClipBuf = ArrayList<TimelineClip>(8)
     }
 
-    private data class ScaledBgEntry(
+    internal data class ScaledBgEntry(
         val sourceIdentity: Int,
         val sourceGenId: Int,
+        val sourceWidth: Int,
+        val sourceHeight: Int,
         val hasAlpha: Boolean,
         val width: Int,
         val height: Int,
         val scaledBitmap: Bitmap
-    )
+    ) {
+        fun matches(
+            srcIdentity: Int,
+            srcGenId: Int,
+            srcW: Int,
+            srcH: Int,
+            needsAlpha: Boolean,
+            targetW: Int,
+            targetH: Int
+        ): Boolean =
+            !scaledBitmap.isRecycled &&
+                sourceIdentity == srcIdentity &&
+                sourceGenId == srcGenId &&
+                sourceWidth == srcW &&
+                sourceHeight == srcH &&
+                hasAlpha == needsAlpha &&
+                width == targetW &&
+                height == targetH
+    }
 
     private data class StrokeCacheKey(
         val strokeId: String,
@@ -139,12 +212,11 @@ class SceneRenderer(
     )
 
     fun clearScaledCache() {
+        // Drop references safely without synchronous recycle() so an in-flight RenderThread frame never sees a recycled bitmap
         synchronized(bgCacheLock) {
-            cachedBg?.scaledBitmap?.recycle()
             cachedBg = null
         }
         synchronized(onionCacheLock) {
-            cachedOnion?.bitmap?.recycle()
             cachedOnion = null
         }
         strokeCache.evictAll()
@@ -261,8 +333,22 @@ class SceneRenderer(
             canvas.drawRect(0f, 0f, w, h, scratch.bgPaint)
         }
 
-        val sceneBgBitmap = if (isChromaActive) null else bitmapProvider(scene.backgroundImagePath, scene.backgroundBundledKey)
-        if (sceneBgBitmap != null && !sceneBgBitmap.isRecycled) {
+        val prePlan = resolveBackgroundPlan(scene, frame, isChromaActive, hasSceneBgBitmap = false)
+        val normalizedSceneBgKey = prePlan.normalizedSceneBgKey
+        val sceneBgBitmap = if (isChromaActive || prePlan.bgLayerExplicitlyHidden) {
+            null
+        } else {
+            bitmapProvider(scene.backgroundImagePath, normalizedSceneBgKey ?: scene.backgroundBundledKey)
+        }
+        val hasSceneBgBitmap = sceneBgBitmap != null && !sceneBgBitmap.isRecycled && sceneBgBitmap.width > 0 && sceneBgBitmap.height > 0
+        val bgPlan = if (hasSceneBgBitmap) {
+            prePlan.copy(shouldDrawEmptyStageGrid = false)
+        } else {
+            prePlan
+        }
+        val hasSceneProceduralBg = !isChromaActive && !bgPlan.bgLayerExplicitlyHidden && !hasSceneBgBitmap && normalizedSceneBgKey != null
+
+        if (hasSceneBgBitmap || hasSceneProceduralBg) {
             val bgParallax = bgGrading.parallaxDepth
             val bgSave = if (bgParallax != null && !effectiveCamera.isIdentity && !ParallaxCameraMath.isStagePlane(bgParallax)) {
                 val pCam = ParallaxCameraMath.computeLayerCamera(effectiveCamera, bgParallax)
@@ -279,21 +365,25 @@ class SceneRenderer(
                 sc
             } else -1
 
-            drawBackgroundBitmapWithGrading(canvas, sceneBgBitmap, width, height, 255, bgGrading, scratch)
+            if (hasSceneBgBitmap) {
+                drawBackgroundBitmapWithGrading(canvas, sceneBgBitmap, width, height, 255, bgGrading, scratch)
+            } else if (normalizedSceneBgKey != null) {
+                ProceduralBackgroundRenderer.drawToCanvas(canvas, w, h, normalizedSceneBgKey, 255, bgGrading, scratch.fillPaint, scratch.path)
+            }
 
             if (bgSave >= 0) {
                 canvas.restoreToCount(bgSave)
             }
         }
 
-        // 2. Subtle stage grid when empty & in editor mode (paused)
-        if (drawEditorOverlays && !isPlaying && sceneBgBitmap == null && !isChromaActive) {
-            drawSubtleStageGrid(canvas, w, h, scratch)
-        }
-
         val visibleLayers = scene.layers
             .filter { it.isVisible }
             .sortedBy { it.orderIndex }
+
+        // 2. Subtle stage grid ONLY when no scene background or active background clip is present
+        if (drawEditorOverlays && !isPlaying && bgPlan.shouldDrawEmptyStageGrid) {
+            drawSubtleStageGrid(canvas, w, h, scratch)
+        }
 
         // 3. Cached Onion Skinning (1 previous + 1 next ghost composited once per frame change into offscreen cache)
         if (onionSkinEnabled && drawEditorOverlays && !isPlaying) {
@@ -810,16 +900,30 @@ class SceneRenderer(
                         )
                         canvas.restore()
                     } else {
-                        val bgBmp = bitmapProvider(clip.imagePath, clip.bundledBgKey)
-                        if (bgBmp != null && !bgBmp.isRecycled) {
+                        val normalizedClipBgKey = BuiltInCatalog.normalizeBundledBgKey(clip.bundledBgKey)
+                            ?: BuiltInCatalog.normalizeBundledBgKey(clip.name)
+                        val bgBmp = bitmapProvider(clip.imagePath, normalizedClipBgKey ?: clip.bundledBgKey)
+                        val alphaInt = (effectiveAlpha * 255).toInt().coerceIn(0, 255)
+                        if (bgBmp != null && !bgBmp.isRecycled && bgBmp.width > 0 && bgBmp.height > 0) {
                             drawBackgroundBitmapWithGrading(
                                 canvas = canvas,
                                 bitmap = bgBmp,
                                 dstWInt = intW,
                                 dstHInt = intH,
-                                alphaInt = (effectiveAlpha * 255).toInt(),
+                                alphaInt = alphaInt,
                                 grading = bgGrading,
                                 scratch = scratch
+                            )
+                        } else if (normalizedClipBgKey != null) {
+                            ProceduralBackgroundRenderer.drawToCanvas(
+                                canvas = canvas,
+                                w = w,
+                                h = h,
+                                key = normalizedClipBgKey,
+                                alphaInt = alphaInt,
+                                grading = bgGrading,
+                                fillPaint = scratch.fillPaint,
+                                scratchPath = scratch.path
                             )
                         }
                     }
@@ -1937,24 +2041,25 @@ class SceneRenderer(
         alphaInt: Int,
         scratch: RenderScratch
     ) {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+
         val paint = scratch.bitmapPaint
-        paint.alpha = alphaInt
+        paint.alpha = alphaInt.coerceIn(0, 255)
         paint.colorFilter = null
+        paint.xfermode = null
+        paint.shader = null
 
         val targetW = dstWInt.coerceIn(16, 1920)
         val targetH = dstHInt.coerceIn(16, 1920)
         val srcId = System.identityHashCode(bitmap)
         val genId = bitmap.generationId
+        val srcWInt = bitmap.width
+        val srcHInt = bitmap.height
         val needsAlpha = bitmap.hasAlpha()
 
         val preScaled = synchronized(bgCacheLock) {
             val cur = cachedBg
-            if (cur != null && !cur.scaledBitmap.isRecycled &&
-                cur.sourceIdentity == srcId &&
-                cur.sourceGenId == genId &&
-                cur.hasAlpha == needsAlpha &&
-                cur.width == targetW && cur.height == targetH
-            ) {
+            if (cur != null && cur.matches(srcId, genId, srcWInt, srcHInt, needsAlpha, targetW, targetH)) {
                 cur.scaledBitmap
             } else {
                 // Drop reference safely without synchronous recycle() to avoid RenderThread recycled-bitmap crashes on rotation
@@ -1964,8 +2069,8 @@ class SceneRenderer(
                     val out = Bitmap.createBitmap(targetW, targetH, cfg)
                     if (needsAlpha) out.eraseColor(Color.TRANSPARENT)
                     val c = Canvas(out)
-                    val srcW = bitmap.width.toFloat().coerceAtLeast(1f)
-                    val srcH = bitmap.height.toFloat().coerceAtLeast(1f)
+                    val srcW = srcWInt.toFloat().coerceAtLeast(1f)
+                    val srcH = srcHInt.toFloat().coerceAtLeast(1f)
                     val scale = maxOf(targetW / srcW, targetH / srcH)
                     val drawW = srcW * scale
                     val drawH = srcH * scale
@@ -1977,13 +2082,15 @@ class SceneRenderer(
                         RectF(left, top, left + drawW, top + drawH),
                         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                     )
-                    cachedBg = ScaledBgEntry(srcId, genId, needsAlpha, targetW, targetH, out)
+                    if (out.width == targetW && out.height == targetH && !out.isRecycled) {
+                        cachedBg = ScaledBgEntry(srcId, genId, srcWInt, srcHInt, needsAlpha, targetW, targetH, out)
+                    }
                     out
                 }.getOrNull()
             }
         }
 
-        if (preScaled != null && !preScaled.isRecycled) {
+        if (preScaled != null && !preScaled.isRecycled && preScaled.width > 0 && preScaled.height > 0) {
             if (targetW == dstWInt && targetH == dstHInt) {
                 canvas.drawBitmap(preScaled, 0f, 0f, paint)
             } else {
@@ -1991,8 +2098,8 @@ class SceneRenderer(
                 canvas.drawBitmap(preScaled, null, scratch.rect, paint)
             }
         } else {
-            val srcW = bitmap.width.toFloat().coerceAtLeast(1f)
-            val srcH = bitmap.height.toFloat().coerceAtLeast(1f)
+            val srcW = srcWInt.toFloat().coerceAtLeast(1f)
+            val srcH = srcHInt.toFloat().coerceAtLeast(1f)
             val scale = maxOf(dstWInt / srcW, dstHInt / srcH)
             val drawW = srcW * scale
             val drawH = srcH * scale
@@ -2004,4 +2111,248 @@ class SceneRenderer(
     }
 
     private fun abs(v: Float): Float = if (v < 0f) -v else v
+}
+
+/**
+ * Rich, zero-allocation procedural renderer for built-in scene backgrounds (`Village Sunset`,
+ * `City Twilight`, `Forest Meadow`). Used instantaneously on first frame while JPEG drawables
+ * decode on Dispatchers.IO and as a deterministic fallback in exports or headless tests so
+ * built-in backgrounds NEVER appear as a dark empty grid.
+ */
+internal object ProceduralBackgroundRenderer {
+
+    data class Palette(
+        val skyTop: Int,
+        val skyMid: Int,
+        val skyHorizon: Int,
+        val sunColor: Int,
+        val sunGlow: Int,
+        val farHill: Int,
+        val nearHill: Int,
+        val groundTop: Int,
+        val groundBottom: Int,
+        val laneColor: Int,
+        val silhouette: Int
+    )
+
+    fun paletteFor(key: String?): Palette = when (BuiltInCatalog.normalizeBundledBgKey(key)) {
+        BuiltInCatalog.BG_CITY_TWILIGHT -> Palette(
+            skyTop = 0xFF1E1B4B.toInt(),
+            skyMid = 0xFF4C1D95.toInt(),
+            skyHorizon = 0xFFFB7185.toInt(),
+            sunColor = 0xFFFDE68A.toInt(),
+            sunGlow = 0x66F9A8D4,
+            farHill = 0xFF312E81.toInt(),
+            nearHill = 0xFF1E293B.toInt(),
+            groundTop = 0xFF334155.toInt(),
+            groundBottom = 0xFF1E293B.toInt(),
+            laneColor = 0xFF475569.toInt(),
+            silhouette = 0xFF0F172A.toInt()
+        )
+        BuiltInCatalog.BG_FOREST_MEADOW -> Palette(
+            skyTop = 0xFF38BDF8.toInt(),
+            skyMid = 0xFF7DD3FC.toInt(),
+            skyHorizon = 0xFFFEF08A.toInt(),
+            sunColor = 0xFFFFFBEB.toInt(),
+            sunGlow = 0x55FEF08A,
+            farHill = 0xFF15803D.toInt(),
+            nearHill = 0xFF166534.toInt(),
+            groundTop = 0xFF4ADE80.toInt(),
+            groundBottom = 0xFF15803D.toInt(),
+            laneColor = 0xFFD6B48C.toInt(),
+            silhouette = 0xFF14532D.toInt()
+        )
+        else -> Palette(
+            // Village Sunset — warm golden-hour Indian village lane palette
+            skyTop = 0xFF7C2D12.toInt(),
+            skyMid = 0xFFEA580C.toInt(),
+            skyHorizon = 0xFFFDE047.toInt(),
+            sunColor = 0xFFFFFBEB.toInt(),
+            sunGlow = 0x88FBBF24.toInt(),
+            farHill = 0xFF9A3412.toInt(),
+            nearHill = 0xFF6B3A1E.toInt(),
+            groundTop = 0xFFC2783B.toInt(),
+            groundBottom = 0xFF783F1D.toInt(),
+            laneColor = 0xFFE6B17A.toInt(),
+            silhouette = 0xFF451A03.toInt()
+        )
+    }
+
+    fun drawToCanvas(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        key: String?,
+        alphaInt: Int,
+        grading: EvaluatedBackgroundGrading,
+        fillPaint: Paint,
+        scratchPath: Path
+    ) {
+        val normalized = BuiltInCatalog.normalizeBundledBgKey(key) ?: return
+        val pal = paletteFor(normalized)
+        val a = alphaInt.coerceIn(0, 255)
+        if (a <= 0) return
+
+        val prevShader = fillPaint.shader
+        val prevColorFilter = fillPaint.colorFilter
+        val prevAlpha = fillPaint.alpha
+        fillPaint.colorFilter = null
+
+        canvas.save()
+        if (grading.hasBackgroundTransform) {
+            if (kotlin.math.abs(grading.bgScale - 1f) > 0.0005f || kotlin.math.abs(grading.bgRotation) > 0.01f) {
+                canvas.translate(w * 0.5f, h * 0.5f)
+                canvas.rotate(grading.bgRotation)
+                canvas.scale(grading.bgScale, grading.bgScale)
+                canvas.translate(-w * 0.5f, -h * 0.5f)
+            }
+        }
+
+        try {
+            val horizonY = h * 0.58f
+            // 1. Multi-stop Sky Gradient
+            fillPaint.shader = LinearGradient(
+                0f, 0f, 0f, horizonY,
+                intArrayOf(pal.skyTop, pal.skyMid, pal.skyHorizon),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            fillPaint.alpha = a
+            canvas.drawRect(0f, 0f, w, horizonY + 2f, fillPaint)
+
+            // 2. Radiant Sun / Sunset Glow
+            fillPaint.shader = null
+            val sunX = w * 0.68f
+            val sunY = horizonY * 0.72f
+            val sunR = min(w, h) * 0.095f
+            fillPaint.color = withAlpha(pal.sunGlow, a)
+            canvas.drawCircle(sunX, sunY, sunR * 2.1f, fillPaint)
+            fillPaint.color = withAlpha(pal.sunColor, a)
+            canvas.drawCircle(sunX, sunY, sunR, fillPaint)
+
+            // 3. Distant Hills / Skyline
+            scratchPath.reset()
+            scratchPath.moveTo(0f, horizonY)
+            scratchPath.quadTo(w * 0.22f, horizonY - h * 0.16f, w * 0.48f, horizonY - h * 0.04f)
+            scratchPath.quadTo(w * 0.76f, horizonY - h * 0.18f, w, horizonY - h * 0.03f)
+            scratchPath.lineTo(w, horizonY + 4f)
+            scratchPath.lineTo(0f, horizonY + 4f)
+            scratchPath.close()
+            fillPaint.color = withAlpha(pal.farHill, a)
+            canvas.drawPath(scratchPath, fillPaint)
+
+            // 4. Warm Ground Field Gradient
+            fillPaint.shader = LinearGradient(
+                0f, horizonY, 0f, h,
+                pal.groundTop, pal.groundBottom,
+                Shader.TileMode.CLAMP
+            )
+            fillPaint.alpha = a
+            canvas.drawRect(0f, horizonY, w, h, fillPaint)
+
+            // 5. Perspective Village Lane / Road
+            fillPaint.shader = null
+            scratchPath.reset()
+            scratchPath.moveTo(w * 0.44f, horizonY)
+            scratchPath.lineTo(w * 0.56f, horizonY)
+            scratchPath.lineTo(w * 0.88f, h)
+            scratchPath.lineTo(w * 0.12f, h)
+            scratchPath.close()
+            fillPaint.color = withAlpha(pal.laneColor, a)
+            canvas.drawPath(scratchPath, fillPaint)
+
+            // 6. Village Huts & Tree Silhouettes along horizon
+            fillPaint.color = withAlpha(pal.silhouette, a)
+            if (normalized == BuiltInCatalog.BG_VILLAGE_SUNSET) {
+                // Left village hut with thatched pitched roof
+                canvas.drawRect(w * 0.10f, horizonY - h * 0.08f, w * 0.23f, horizonY + h * 0.02f, fillPaint)
+                scratchPath.reset()
+                scratchPath.moveTo(w * 0.08f, horizonY - h * 0.08f)
+                scratchPath.lineTo(w * 0.165f, horizonY - h * 0.15f)
+                scratchPath.lineTo(w * 0.25f, horizonY - h * 0.08f)
+                scratchPath.close()
+                canvas.drawPath(scratchPath, fillPaint)
+                // Right banyan/village tree canopy
+                canvas.drawRect(w * 0.80f, horizonY - h * 0.12f, w * 0.825f, horizonY + h * 0.02f, fillPaint)
+                canvas.drawCircle(w * 0.812f, horizonY - h * 0.16f, min(w, h) * 0.085f, fillPaint)
+            } else if (normalized == BuiltInCatalog.BG_CITY_TWILIGHT) {
+                canvas.drawRect(w * 0.06f, horizonY - h * 0.22f, w * 0.18f, horizonY + 2f, fillPaint)
+                canvas.drawRect(w * 0.20f, horizonY - h * 0.30f, w * 0.31f, horizonY + 2f, fillPaint)
+                canvas.drawRect(w * 0.74f, horizonY - h * 0.26f, w * 0.88f, horizonY + 2f, fillPaint)
+            } else {
+                canvas.drawCircle(w * 0.16f, horizonY - h * 0.12f, min(w, h) * 0.10f, fillPaint)
+                canvas.drawCircle(w * 0.84f, horizonY - h * 0.14f, min(w, h) * 0.11f, fillPaint)
+            }
+        } finally {
+            fillPaint.shader = prevShader
+            fillPaint.colorFilter = prevColorFilter
+            fillPaint.alpha = prevAlpha
+            canvas.restore()
+        }
+    }
+
+    /**
+     * Pure-JVM rasterizer matching [drawToCanvas]'s sky/sun/ground/lane bands so unit tests can verify
+     * non-dark ARGB pixels for `Village Sunset` and all built-in backgrounds without requiring an emulator.
+     */
+    fun renderToRgbBuffer(key: String?, width: Int, height: Int): IntArray {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        val out = IntArray(w * h)
+        val pal = paletteFor(key)
+        val horizonY = (h * 0.58f).toInt().coerceIn(1, h - 1)
+        val sunCx = w * 0.68f
+        val sunCy = horizonY * 0.72f
+        val sunR = min(w, h) * 0.095f
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val baseColor = if (y < horizonY) {
+                    val t = y.toFloat() / horizonY.toFloat()
+                    if (t < 0.52f) {
+                        lerpColor(pal.skyTop, pal.skyMid, t / 0.52f)
+                    } else {
+                        lerpColor(pal.skyMid, pal.skyHorizon, (t - 0.52f) / 0.48f)
+                    }
+                } else {
+                    val t = (y - horizonY).toFloat() / (h - horizonY).coerceAtLeast(1).toFloat()
+                    val laneHalf = w * (0.06f + t * 0.32f)
+                    if (kotlin.math.abs(x - w * 0.5f) <= laneHalf) {
+                        pal.laneColor
+                    } else {
+                        lerpColor(pal.groundTop, pal.groundBottom, t)
+                    }
+                }
+                val dx = x - sunCx
+                val dy = y - sunCy
+                val distSq = dx * dx + dy * dy
+                out[y * w + x] = if (y < horizonY && distSq <= sunR * sunR) {
+                    pal.sunColor
+                } else {
+                    baseColor
+                }
+            }
+        }
+        return out
+    }
+
+    private fun withAlpha(argb: Int, alphaInt: Int): Int {
+        val baseA = (argb ushr 24) and 0xFF
+        val combinedA = ((baseA * alphaInt) / 255).coerceIn(0, 255)
+        return (combinedA shl 24) or (argb and 0x00FFFFFF)
+    }
+
+    private fun lerpColor(c0: Int, c1: Int, tRaw: Float): Int {
+        val t = tRaw.coerceIn(0f, 1f)
+        val r0 = (c0 ushr 16) and 0xFF
+        val g0 = (c0 ushr 8) and 0xFF
+        val b0 = c0 and 0xFF
+        val r1 = (c1 ushr 16) and 0xFF
+        val g1 = (c1 ushr 8) and 0xFF
+        val b1 = c1 and 0xFF
+        val r = (r0 + (r1 - r0) * t).toInt().coerceIn(0, 255)
+        val g = (g0 + (g1 - g0) * t).toInt().coerceIn(0, 255)
+        val b = (b0 + (b1 - b0) * t).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
 }

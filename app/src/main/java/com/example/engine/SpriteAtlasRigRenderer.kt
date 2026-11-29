@@ -130,28 +130,67 @@ object SpriteAtlasRigRenderer {
             canvas.restore()
         }
 
-        // 3. Back Limbs: Far Arm (Left) + Back Leg (Left)
-        drawArmChain(
-            canvas = canvas,
-            originX = -shoulderSpread,
-            originY = -28f * s,
-            upperDeg = pose.leftArmDeg,
-            lowerDeg = pose.leftForearmDeg,
-            upperBmp = slices[AtlasPartSlot.L_UPPER_ARM],
-            lowerBmp = slices[AtlasPartSlot.L_LOWER_ARM],
-            handBmp = resolveHandBitmap(slices, handPose, isLeft = true),
-            s = s,
-            paint = paint,
-            scratch = scratch,
-            alphaInt = alphaInt,
-            showGuide = showGuide,
-            propType = if (propAttachment == PropAttachmentPoint.LEFT_HAND) propType else CharacterPropType.NONE,
-            customPropBitmap = customPropBitmap,
-            propScale = propScale,
-            swayDeg = pose.propSwayDeg,
-            swayOffsetX = pose.propSwayOffsetX * s,
-            swayOffsetY = pose.propSwayOffsetY * s
+        val effectiveOrientation = orientation ?: poseTemplate.defaultOrientation
+        val angleProfile = CharacterAngleSystem.profileFor(effectiveOrientation)
+        val armLayering = CharacterAngleSystem.resolveArmLayering(
+            profile = angleProfile,
+            leftArmDeg = pose.leftArmDeg,
+            rightArmDeg = pose.rightArmDeg,
+            leftForearmDeg = pose.leftForearmDeg,
+            rightForearmDeg = pose.rightForearmDeg
         )
+
+        fun drawLeftAtlasArm() {
+            drawArmChain(
+                canvas = canvas,
+                originX = -shoulderSpread,
+                originY = -28f * s,
+                upperDeg = pose.leftArmDeg,
+                lowerDeg = pose.leftForearmDeg,
+                upperBmp = slices[AtlasPartSlot.L_UPPER_ARM],
+                lowerBmp = slices[AtlasPartSlot.L_LOWER_ARM],
+                handBmp = resolveHandBitmap(slices, handPose, isLeft = true),
+                s = s,
+                paint = paint,
+                scratch = scratch,
+                alphaInt = alphaInt,
+                showGuide = showGuide,
+                propType = if (propAttachment == PropAttachmentPoint.LEFT_HAND) propType else CharacterPropType.NONE,
+                customPropBitmap = customPropBitmap,
+                propScale = propScale,
+                swayDeg = pose.propSwayDeg,
+                swayOffsetX = pose.propSwayOffsetX * s,
+                swayOffsetY = pose.propSwayOffsetY * s
+            )
+        }
+
+        fun drawRightAtlasArm() {
+            drawArmChain(
+                canvas = canvas,
+                originX = shoulderSpread,
+                originY = -28f * s,
+                upperDeg = pose.rightArmDeg,
+                lowerDeg = pose.rightForearmDeg,
+                upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],
+                lowerBmp = slices[AtlasPartSlot.R_LOWER_ARM],
+                handBmp = resolveHandBitmap(slices, handPose, isLeft = false),
+                s = s,
+                paint = paint,
+                scratch = scratch,
+                alphaInt = alphaInt,
+                showGuide = showGuide,
+                propType = if (propAttachment == PropAttachmentPoint.RIGHT_HAND) propType else CharacterPropType.NONE,
+                customPropBitmap = customPropBitmap,
+                propScale = propScale,
+                swayDeg = pose.propSwayDeg,
+                swayOffsetX = pose.propSwayOffsetX * s,
+                swayOffsetY = pose.propSwayOffsetY * s
+            )
+        }
+
+        // 3. Back Limbs: Far Arm (if behind torso) + Back Leg (Left)
+        if (armLayering.leftArmBehindTorso) drawLeftAtlasArm()
+        if (armLayering.rightArmBehindTorso) drawRightAtlasArm()
 
         drawLegChain(
             canvas = canvas,
@@ -408,28 +447,9 @@ object SpriteAtlasRigRenderer {
 
         canvas.restore() // restore head bone
 
-        // 8. Front Arm (Right) -> Elbow -> Wrist -> Hand Pose / Prop Hand
-        drawArmChain(
-            canvas = canvas,
-            originX = shoulderSpread,
-            originY = -28f * s,
-            upperDeg = pose.rightArmDeg,
-            lowerDeg = pose.rightForearmDeg,
-            upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],
-            lowerBmp = slices[AtlasPartSlot.R_LOWER_ARM],
-            handBmp = resolveHandBitmap(slices, handPose, isLeft = false),
-            s = s,
-            paint = paint,
-            scratch = scratch,
-            alphaInt = alphaInt,
-            showGuide = showGuide,
-            propType = if (propAttachment == PropAttachmentPoint.RIGHT_HAND) propType else CharacterPropType.NONE,
-            customPropBitmap = customPropBitmap,
-            propScale = propScale,
-            swayDeg = pose.propSwayDeg,
-            swayOffsetX = pose.propSwayOffsetX * s,
-            swayOffsetY = pose.propSwayOffsetY * s
-        )
+        // 8. Front / Forward-Swinging Arms drawn cleanly in front of chest_body
+        if (!armLayering.leftArmBehindTorso) drawLeftAtlasArm()
+        if (!armLayering.rightArmBehindTorso) drawRightAtlasArm()
 
         paint.colorFilter = null
     }
