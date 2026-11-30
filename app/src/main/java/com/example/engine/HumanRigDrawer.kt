@@ -54,6 +54,10 @@ internal object HumanRigDrawer {
         globalFrame: Int = 0,
         fps: Int = 24,
         clipSeed: Int = 0,
+        pseudo3D: Pseudo3DConfig = Pseudo3DConfig(),
+        phase: Float = 0f,
+        isRun: Boolean = false,
+        timeSec: Float = 0f,
         drawAccessory: (Canvas, CharacterAccessory, Float, Int, Int, Paint, Int) -> Unit
     ) {
         val scratch = scratchLocal.get()!!
@@ -65,35 +69,67 @@ internal object HumanRigDrawer {
         val profile = CharacterAngleSystem.profileFor(orientation, rig.buildType)
         val isBack = !profile.showsFace
         val isSide = orientation == CharacterOrientation.SIDE
-        val leftShoulderX = profile.leftShoulderX * s
-        val rightShoulderX = profile.rightShoulderX * s
+        val p3dActive = pseudo3D.isActive
+        val isMoving = abs(pose.leftLegDeg - pose.rightLegDeg) > 4f ||
+            abs(pose.leftArmDeg - pose.rightArmDeg) > 4f ||
+            isRun
+        val limbFX = Pseudo3DRigEngine.computeLimbDepthFX(
+            angle = orientation,
+            phase = phase,
+            isRun = isRun,
+            state = pseudo3D,
+            torsoRotDeg = pose.bodyTiltDeg,
+            restArmDeg = 0f,
+            isMoving = isMoving
+        )
+        val breath = Pseudo3DRigEngine.computeBreathingWave(timeSec, pseudo3D.breathingAmount, p3dActive)
+        val torsoTx = Pseudo3DRigEngine.computeSlotTransform("chest_body", orientation, pseudo3D, timeSec)
+        val headTx = Pseudo3DRigEngine.computeSlotTransform("head", orientation, pseudo3D, timeSec)
+        val faceTx = Pseudo3DRigEngine.computeSlotTransform("eyeball", orientation, pseudo3D, timeSec)
+        val hairFrontTx = Pseudo3DRigEngine.computeSlotTransform("hair_front", orientation, pseudo3D, timeSec)
+        val hairBackTx = Pseudo3DRigEngine.computeSlotTransform("hair_back", orientation, pseudo3D, timeSec)
+        val accTx = Pseudo3DRigEngine.computeSlotTransform("accessory", orientation, pseudo3D, timeSec)
+
+        val leftShoulderX = profile.leftShoulderX * s * torsoTx.scaleX
+        val rightShoulderX = profile.rightShoulderX * s * torsoTx.scaleX
         val leftHipX = profile.leftHipX * s
         val rightHipX = profile.rightHipX * s
-        val waistHalf = profile.waistHalfWidth * s
+        val waistHalf = profile.waistHalfWidth * s * torsoTx.scaleX
         val faceShiftX = profile.faceShiftX * s
 
-        // 1. Floor-Pinned Dynamic Ground Contact Shadow (adapts cleanly for jumps, sits, & reclining supine poses!)
+        // 1. Floor-Pinned Dynamic Ground Contact Shadow (tracks 2.5D hip shift, light angle & vertical lift; zero alloc)
         val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
         val isReclining = abs(pose.bodyTiltDeg) > 45f
         val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.12f)
-        val shadowAlpha = ((0x50 * shadowScale) * (alphaInt / 255f)).toInt().coerceIn(0, 255)
+        val shadow3D = Pseudo3DRigEngine.computeGroundShadowParams(
+            hipShiftXNorm = torsoTx.dx,
+            verticalLiftNorm = (jumpLift / 65f).coerceIn(0f, 1f),
+            rimLightAngleDeg = pseudo3D.rimLightAngleDeg,
+            rimLightIntensity = pseudo3D.rimLightIntensity,
+            enabled = p3dActive
+        )
+        val shadowAlpha = ((0x50 * shadowScale * shadow3D.alphaMultiplier) * (alphaInt / 255f)).toInt().coerceIn(0, 255)
+        val shOffX = shadow3D.offsetXRatio * 34f * s
+        val shOffY = shadow3D.offsetYRatio * 14f * s
         fill.color = Color.argb(shadowAlpha, 0, 0, 0)
         if (isReclining) {
-            // Undo torso tilt briefly so reclining shadow stays pinned horizontally beneath the character
             canvas.save()
             canvas.rotate(-pose.bodyTiltDeg)
             val reclineY = (44f - pose.bodyBobY * 0.25f) * s
-            canvas.drawOval(
-                RectF(-68f * s * shadowScale, reclineY - 8f * s * shadowScale, 68f * s * shadowScale, reclineY + 8f * s * shadowScale),
-                fill
+            scratch.rect.set(
+                -68f * s * shadowScale + shOffX,
+                reclineY - 8f * s * shadowScale + shOffY,
+                68f * s * shadowScale + shOffX,
+                reclineY + 8f * s * shadowScale + shOffY
             )
+            canvas.drawOval(scratch.rect, fill)
             canvas.restore()
         } else {
-            val floorY = (88f - pose.bodyBobY) * s
-            canvas.drawOval(
-                RectF(-34f * s * shadowScale, floorY - 6f * s * shadowScale, 34f * s * shadowScale, floorY + 6f * s * shadowScale),
-                fill
-            )
+            val floorY = (88f - pose.bodyBobY) * s + shOffY
+            val rx = 34f * s * shadowScale * shadow3D.scaleX
+            val ry = 6f * s * shadowScale * shadow3D.scaleY
+            scratch.rect.set(-rx + shOffX, floorY - ry, rx + shOffX, floorY + ry)
+            canvas.drawOval(scratch.rect, fill)
         }
 
         // 2. Cape behind body if equipped (with physical sway flutter)
@@ -101,18 +137,25 @@ internal object HumanRigDrawer {
             drawHumanCape(canvas, s, accent, alphaInt, pose.accessoryFlutterDeg, scratch)
         }
 
-        // Back hair drape for long hairstyles (visible behind shoulders in front/3Q/side)
+        // Back hair drape for long hairstyles (visible behind shoulders in front/3Q/side with 0.14s lag sway)
         if (!isBack && rig.hairStyle == HumanHairStyle.WAVY_LONG) {
-            fill.color = withAlpha(darken(hair, 0.84f), alphaInt)
+            fill.color = withAlpha(darken(hair, 0.84f * hairBackTx.brightness), alphaInt)
             val backHair = scratch.path
             backHair.reset()
-            val hairShift = -faceShiftX * 0.35f
+            val hairShift = -faceShiftX * 0.35f + hairBackTx.dx * 42f * s
+            canvas.save()
+            if (hairBackTx.rotationDeltaDeg != 0f) {
+                canvas.translate(0f, -68f * s)
+                canvas.rotate(hairBackTx.rotationDeltaDeg)
+                canvas.translate(0f, 68f * s)
+            }
             backHair.moveTo(-21f * s + hairShift, -72f * s)
             backHair.quadTo(-29f * s + hairShift, -32f * s, -22f * s + hairShift, -8f * s)
             backHair.quadTo(hairShift, -2f * s, 22f * s + hairShift, -8f * s)
             backHair.quadTo(29f * s + hairShift, -32f * s, 21f * s + hairShift, -72f * s)
             backHair.close()
             canvas.drawPath(backHair, fill)
+            canvas.restore()
         }
 
         val hasLongSleeves = when (rig.costumeStyle) {
@@ -137,13 +180,24 @@ internal object HumanRigDrawer {
         val rightFollow = CharacterAngleSystem.computeShoulderFollowThrough(orientation, pose.rightArmDeg, s)
 
         fun drawLeftArm() {
-            val shade = profile.leftArmDepthShade
+            val fx = limbFX.leftArm
+            val shade = if (p3dActive) fx.brightness else profile.leftArmDepthShade
+            val effUpper = if (limbFX.frontBackArmFxApplied) {
+                (pose.leftArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
+            } else {
+                pose.leftArmDeg + limbFX.armRestCompensationDeg * 0.25f
+            }
+            val effFore = if (limbFX.frontBackArmFxApplied) {
+                (pose.leftForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
+            } else {
+                pose.leftForearmDeg
+            }
             drawAnatomicalArm(
                 canvas = canvas,
-                ox = leftShoulderX + leftFollow.offsetX,
-                oy = -30f * s + leftFollow.offsetY,
-                upperDeg = pose.leftArmDeg,
-                forearmDeg = pose.leftForearmDeg,
+                ox = leftShoulderX + leftFollow.offsetX + torsoTx.dx * 24f * s,
+                oy = -30f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
+                upperDeg = effUpper,
+                forearmDeg = effFore,
                 s = s,
                 upperColor = darken(if (isSleeveless) skin else primary, shade),
                 forearmColor = darken(if (hasLongSleeves) primary else skin, shade),
@@ -158,18 +212,31 @@ internal object HumanRigDrawer {
                 propScale = propScale,
                 propSwayDeg = pose.propSwayDeg,
                 propSwayOffsetX = pose.propSwayOffsetX * s,
-                propSwayOffsetY = pose.propSwayOffsetY * s
+                propSwayOffsetY = pose.propSwayOffsetY * s,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY
             )
         }
 
         fun drawRightArm() {
-            val shade = profile.rightArmDepthShade
+            val fx = limbFX.rightArm
+            val shade = if (p3dActive) fx.brightness else profile.rightArmDepthShade
+            val effUpper = if (limbFX.frontBackArmFxApplied) {
+                (pose.rightArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
+            } else {
+                pose.rightArmDeg + limbFX.armRestCompensationDeg * 0.25f
+            }
+            val effFore = if (limbFX.frontBackArmFxApplied) {
+                (pose.rightForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
+            } else {
+                pose.rightForearmDeg
+            }
             drawAnatomicalArm(
                 canvas = canvas,
-                ox = rightShoulderX + rightFollow.offsetX,
-                oy = -30f * s + rightFollow.offsetY,
-                upperDeg = pose.rightArmDeg,
-                forearmDeg = pose.rightForearmDeg,
+                ox = rightShoulderX + rightFollow.offsetX + torsoTx.dx * 24f * s,
+                oy = -30f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
+                upperDeg = effUpper,
+                forearmDeg = effFore,
                 s = s,
                 upperColor = darken(if (isSleeveless) skin else primary, shade),
                 forearmColor = darken(if (hasLongSleeves) primary else skin, shade),
@@ -184,219 +251,302 @@ internal object HumanRigDrawer {
                 propScale = propScale,
                 propSwayDeg = pose.propSwayDeg,
                 propSwayOffsetX = pose.propSwayOffsetX * s,
-                propSwayOffsetY = pose.propSwayOffsetY * s
+                propSwayOffsetY = pose.propSwayOffsetY * s,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY
             )
         }
 
-        // 3. Dynamic Far Arm behind torso based on 5-Angle profile + live forward-swing Z-order
-        val armLayering = CharacterAngleSystem.resolveArmLayering(
-            profile = profile,
-            leftArmDeg = pose.leftArmDeg,
-            rightArmDeg = pose.rightArmDeg,
-            leftForearmDeg = pose.leftForearmDeg,
-            rightForearmDeg = pose.rightForearmDeg
-        )
-        if (armLayering.leftArmBehindTorso) drawLeftArm()
-        if (armLayering.rightArmBehindTorso) drawRightArm()
-
-        // 4. Pelvis bridge (prevents hip/torso gap during deep sitting, crouching, & high kicks)
-        fill.color = withAlpha(darken(pantColor, 0.90f), alphaInt)
-        scratch.rect.set(-waistHalf * 0.96f, 10f * s, waistHalf * 0.96f, 26f * s)
-        canvas.drawRoundRect(scratch.rect, 9f * s, 9f * s, fill)
-
-        // 4b. Far Leg -> Near Leg with 5-Angle depth shading & directional shoes / chappals
-        val drawLeftLegFirst = profile.leftLegDepthShade <= profile.rightLegDepthShade
-        if (drawLeftLegFirst) {
+        fun drawLeftLeg() {
+            val fx = limbFX.leftLeg
+            val shade = if (p3dActive) fx.brightness else profile.leftLegDepthShade
             drawAnatomicalLeg(
-                canvas, leftHipX, 20f * s, pose.leftLegDeg, pose.leftKneeDeg,
-                s, darken(pantColor, profile.leftLegDepthShade), darken(accent, profile.leftLegDepthShade),
-                darken(skin, profile.leftLegDepthShade), rig.costumeStyle,
-                profile.leftShoeView, clothOutline, alphaInt
-            )
-            drawAnatomicalLeg(
-                canvas, rightHipX, 20f * s, pose.rightLegDeg, pose.rightKneeDeg,
-                s, darken(pantColor, profile.rightLegDepthShade), darken(accent, profile.rightLegDepthShade),
-                darken(skin, profile.rightLegDepthShade), rig.costumeStyle,
-                profile.rightShoeView, clothOutline, alphaInt
-            )
-        } else {
-            drawAnatomicalLeg(
-                canvas, rightHipX, 20f * s, pose.rightLegDeg, pose.rightKneeDeg,
-                s, darken(pantColor, profile.rightLegDepthShade), darken(accent, profile.rightLegDepthShade),
-                darken(skin, profile.rightLegDepthShade), rig.costumeStyle,
-                profile.rightShoeView, clothOutline, alphaInt
-            )
-            drawAnatomicalLeg(
-                canvas, leftHipX, 20f * s, pose.leftLegDeg, pose.leftKneeDeg,
-                s, darken(pantColor, profile.leftLegDepthShade), darken(accent, profile.leftLegDepthShade),
-                darken(skin, profile.leftLegDepthShade), rig.costumeStyle,
-                profile.leftShoeView, clothOutline, alphaInt
-            )
-        }
-
-        // 5. Anatomical Torso with Asymmetric 5-Angle Contour, Trapezius Collar & Costume Details
-        drawHumanTorsoAndCostume(
-            canvas = canvas,
-            style = rig.costumeStyle,
-            profile = profile,
-            leftShoulderX = leftShoulderX,
-            rightShoulderX = rightShoulderX,
-            waistHalf = waistHalf,
-            s = s,
-            primary = primary,
-            secondary = secondary,
-            accent = accent,
-            skin = skin,
-            outline = clothOutline,
-            alphaInt = alphaInt
-        )
-
-        // Scarf accessory across collarbone (tail flutters naturally with body motion)
-        if (rig.accessory == CharacterAccessory.SCARF) {
-            fill.color = withAlpha(accent, alphaInt)
-            scratch.rect.set(leftShoulderX * 0.65f, -38f * s, rightShoulderX * 0.65f, -26f * s)
-            canvas.drawRoundRect(scratch.rect, 6f * s, 6f * s, fill)
-            canvas.drawRoundRect(scratch.rect, 6f * s, 6f * s, clothOutline)
-            canvas.save()
-            canvas.translate(if (isBack) -6f * s else 9f * s, -28f * s)
-            canvas.rotate(pose.accessoryFlutterDeg * 0.85f)
-            val tail = scratch.path
-            tail.reset()
-            tail.moveTo(-6f * s, 0f)
-            tail.lineTo(6f * s, 0f)
-            tail.lineTo(10f * s, 32f * s)
-            tail.lineTo(-3f * s, 34f * s)
-            tail.close()
-            canvas.drawPath(tail, fill)
-            canvas.drawPath(tail, clothOutline)
-            canvas.restore()
-        }
-
-        if (rig.accessory == CharacterAccessory.CAPE && isBack) {
-            drawHumanCape(canvas, s, accent, alphaInt, pose.accessoryFlutterDeg, scratch)
-        }
-
-        // 6. Sculpted Anatomical Neck with Smooth Trapezius Flare & Chin Shadow
-        val neckW = (if (isSide) 6.8f else 7.5f) * s
-        val neckPath = scratch.path
-        neckPath.reset()
-        neckPath.moveTo(-neckW * 0.86f, -52f * s)
-        neckPath.lineTo(neckW * 0.86f, -52f * s)
-        neckPath.quadTo(neckW * 0.95f, -38f * s, neckW * 1.48f, -31f * s)
-        neckPath.quadTo(0f, -27.5f * s, -neckW * 1.48f, -31f * s)
-        neckPath.quadTo(-neckW * 0.95f, -38f * s, -neckW * 0.86f, -52f * s)
-        neckPath.close()
-        fill.color = withAlpha(skin, alphaInt)
-        canvas.drawPath(neckPath, fill)
-        // Chin ambient shadow on upper neck
-        fill.color = withAlpha(darken(skin, 0.78f), alphaInt)
-        canvas.drawOval(RectF(-neckW * 0.88f, -51f * s, neckW * 0.88f, -40f * s), fill)
-        canvas.drawPath(neckPath, clothOutline)
-
-        // 7. Sculpted 5-Angle Real-Human Head Group
-        canvas.save()
-        canvas.translate(0f, -68f * s)
-        canvas.rotate(pose.headNodDeg + (organicFace?.headMicroNodDeg ?: 0f))
-
-        // Halo behind head
-        if (rig.accessory == CharacterAccessory.HALO) {
-            val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 4.5f * s
-                color = withAlpha(0xFFFACC15.toInt(), alphaInt)
-            }
-            canvas.drawOval(RectF(-24f * s, -40f * s, 24f * s, -28f * s), haloPaint)
-        }
-
-        // 5-Angle Ears (behind cranium for Front/3Q/Back, placed over jaw rear for Side)
-        if (!isSide) {
-            drawHumanEars(canvas, profile, s, skin, clothOutline, alphaInt)
-        }
-
-        // Sculpted 5-Angle Cranium + Jawline Path (true side profile silhouette on SIDE!)
-        val headW = profile.headHalfWidth * s
-        val headPath = buildHeadContourPath(profile.headProfileMode, headW, faceShiftX, s)
-        fill.color = withAlpha(skin, alphaInt)
-        canvas.drawPath(headPath, fill)
-
-        // Clipped 2-Tone Cel-Shadow Crescent + Soft Rim Highlight
-        canvas.save()
-        canvas.clipPath(headPath)
-        val shadowCrescent = Path().apply {
-            if (isBack) {
-                moveTo(headW * 0.35f, -26f * s)
-                cubicTo(headW * 0.88f, -4f * s, headW * 0.78f, 16f * s, -headW * 0.15f, 24f * s)
-                lineTo(headW + 5f * s, 26f * s)
-                lineTo(headW + 5f * s, -28f * s)
-                close()
-            } else {
-                moveTo(headW * 0.44f, -24f * s)
-                cubicTo(headW * 0.88f, -6f * s, headW * 0.72f, 14f * s, -headW * 0.22f, 23f * s)
-                lineTo(headW + 6f * s, 26f * s)
-                lineTo(headW + 6f * s, -28f * s)
-                close()
-            }
-        }
-        fill.color = withAlpha(darken(skin, 0.85f), alphaInt)
-        canvas.drawPath(shadowCrescent, fill)
-        if (!isBack) {
-            fill.color = withAlpha(lighten(skin, 1.15f), (alphaInt * 0.50f).toInt())
-            canvas.drawOval(RectF(-headW * 0.74f, -15f * s, -headW * 0.22f, 1f * s), fill)
-        }
-        canvas.restore()
-        canvas.drawPath(headPath, clothOutline)
-
-        // Facial Features (Front, 3/4 Front, Side — completely hidden on Back & 3/4 Back!)
-        if (profile.showsFace) {
-            drawHumanFaceFeatures(
                 canvas = canvas,
-                rig = rig,
-                profile = profile,
-                pose = pose,
+                ox = leftHipX,
+                oy = 20f * s,
+                thighDeg = pose.leftLegDeg,
+                kneeDeg = pose.leftKneeDeg,
                 s = s,
+                pantColor = darken(pantColor, shade),
+                shoeColor = darken(accent, shade),
+                skin = darken(skin, shade),
+                costumeStyle = rig.costumeStyle,
+                shoeView = profile.leftShoeView,
+                outline = clothOutline,
                 alphaInt = alphaInt,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY
+            )
+        }
+
+        fun drawRightLeg() {
+            val fx = limbFX.rightLeg
+            val shade = if (p3dActive) fx.brightness else profile.rightLegDepthShade
+            drawAnatomicalLeg(
+                canvas = canvas,
+                ox = rightHipX,
+                oy = 20f * s,
+                thighDeg = pose.rightLegDeg,
+                kneeDeg = pose.rightKneeDeg,
+                s = s,
+                pantColor = darken(pantColor, shade),
+                shoeColor = darken(accent, shade),
+                skin = darken(skin, shade),
+                costumeStyle = rig.costumeStyle,
+                shoeView = profile.rightShoeView,
+                outline = clothOutline,
+                alphaInt = alphaInt,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY
+            )
+        }
+
+        fun drawPelvisBridge() {
+            fill.color = withAlpha(darken(pantColor, 0.90f), alphaInt)
+            scratch.rect.set(-waistHalf * 0.96f, 10f * s, waistHalf * 0.96f, 26f * s)
+            canvas.drawRoundRect(scratch.rect, 9f * s, 9f * s, fill)
+        }
+
+        fun drawTorsoSection() {
+            canvas.save()
+            if (p3dActive) {
+                canvas.translate(torsoTx.dx * 36f * s, torsoTx.dy * 36f * s)
+                canvas.rotate(torsoTx.rotationDeltaDeg)
+                canvas.scale(1f, breath.chestScaleY)
+            }
+            drawHumanTorsoAndCostume(
+                canvas = canvas,
+                style = rig.costumeStyle,
+                profile = profile,
+                leftShoulderX = leftShoulderX,
+                rightShoulderX = rightShoulderX,
+                waistHalf = waistHalf,
+                s = s,
+                primary = primary,
+                secondary = secondary,
+                accent = accent,
                 skin = skin,
-                hair = hair,
-                eyeColor = eyeColor,
-                organicFace = organicFace,
-                tearsConfig = tearsConfig,
-                globalFrame = globalFrame,
-                fps = fps,
-                clipSeed = clipSeed
-            )
-        }
-
-        // Layered 5-Angle Hairstyles (wraps nape cleanly on BACK & THREE_QUARTER_BACK)
-        drawHumanHair(canvas, rig.hairStyle, profile, headW, s, hair, clothOutline, alphaInt)
-
-        // Side-profile ear drawn over jaw/sideburn boundary
-        if (isSide) {
-            drawHumanEars(canvas, profile, s, skin, clothOutline, alphaInt)
-        }
-
-        // Head Accessories (subtle physical inertia tilt for hats/crowns/turbans)
-        if (rig.accessory != CharacterAccessory.NONE) {
-            canvas.save()
-            canvas.rotate(pose.accessoryFlutterDeg * 0.25f)
-            drawAccessory(canvas, rig.accessory, s, accent, primary, clothOutline, alphaInt)
-            canvas.restore()
-        }
-
-        // Head-mounted prop if attached to HEAD
-        if (propType != CharacterPropType.NONE && propAttachment == PropAttachmentPoint.HEAD) {
-            canvas.save()
-            canvas.translate(0f, -25f * s)
-            PropAndModularChartRenderer.drawPropAtSocket(
-                canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg, alphaInt,
-                pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
+                outline = clothOutline,
+                alphaInt = alphaInt
             )
             canvas.restore()
         }
-        canvas.restore()
 
-        // 8. Near / Forward-Swinging Arms drawn cleanly IN FRONT of torso shoulders
-        if (!armLayering.leftArmBehindTorso) drawLeftArm()
-        if (!armLayering.rightArmBehindTorso) drawRightArm()
+        fun drawBodyAccessories() {
+            // Scarf accessory across collarbone (tail flutters naturally with body motion)
+            if (rig.accessory == CharacterAccessory.SCARF) {
+                fill.color = withAlpha(accent, alphaInt)
+                scratch.rect.set(leftShoulderX * 0.65f, -38f * s, rightShoulderX * 0.65f, -26f * s)
+                canvas.drawRoundRect(scratch.rect, 6f * s, 6f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 6f * s, 6f * s, clothOutline)
+                canvas.save()
+                canvas.translate(if (isBack) -6f * s else 9f * s, -28f * s)
+                canvas.rotate(pose.accessoryFlutterDeg * 0.85f + hairFrontTx.rotationDeltaDeg * 0.6f)
+                val tail = scratch.path
+                tail.reset()
+                tail.moveTo(-6f * s, 0f)
+                tail.lineTo(6f * s, 0f)
+                tail.lineTo(10f * s, 32f * s)
+                tail.lineTo(-3f * s, 34f * s)
+                tail.close()
+                canvas.drawPath(tail, fill)
+                canvas.drawPath(tail, clothOutline)
+                canvas.restore()
+            }
+
+            if (rig.accessory == CharacterAccessory.CAPE && isBack) {
+                drawHumanCape(canvas, s, accent, alphaInt, pose.accessoryFlutterDeg, scratch)
+            }
+        }
+
+        fun drawNeckSection() {
+            val neckW = (if (isSide) 6.8f else 7.5f) * s
+            val neckPath = scratch.path
+            neckPath.reset()
+            neckPath.moveTo(-neckW * 0.86f, -52f * s)
+            neckPath.lineTo(neckW * 0.86f, -52f * s)
+            neckPath.quadTo(neckW * 0.95f, -38f * s, neckW * 1.48f, -31f * s)
+            neckPath.quadTo(0f, -27.5f * s, -neckW * 1.48f, -31f * s)
+            neckPath.quadTo(-neckW * 0.95f, -38f * s, -neckW * 0.86f, -52f * s)
+            neckPath.close()
+            fill.color = withAlpha(skin, alphaInt)
+            canvas.drawPath(neckPath, fill)
+            fill.color = withAlpha(darken(skin, 0.78f), alphaInt)
+            scratch.rect.set(-neckW * 0.88f, -51f * s, neckW * 0.88f, -40f * s)
+            canvas.drawOval(scratch.rect, fill)
+            canvas.drawPath(neckPath, clothOutline)
+        }
+
+        fun drawHeadSection() {
+            // Sculpted 5-Angle Real-Human Head Group with Guardrail #1 counter-stabilized rotation & ZERO skewY
+            canvas.save()
+            canvas.translate(
+                headTx.dx * 42f * s,
+                -68f * s + headTx.dy * 42f * s - breath.verticalLiftNorm * 14f * s
+            )
+            canvas.rotate(pose.headNodDeg + (organicFace?.headMicroNodDeg ?: 0f) + limbFX.headCounterRotDeg)
+
+            if (rig.accessory == CharacterAccessory.HALO) {
+                val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 4.5f * s
+                    color = withAlpha(0xFFFACC15.toInt(), alphaInt)
+                }
+                scratch.rect.set(-24f * s, -40f * s, 24f * s, -28f * s)
+                canvas.drawOval(scratch.rect, haloPaint)
+            }
+
+            if (!isSide) {
+                drawHumanEars(canvas, profile, s, skin, clothOutline, alphaInt)
+            }
+
+            val headW = profile.headHalfWidth * s * headTx.scaleX
+            val headPath = buildHeadContourPath(profile.headProfileMode, headW, faceShiftX, s)
+            fill.color = withAlpha(skin, alphaInt)
+            canvas.drawPath(headPath, fill)
+
+            canvas.save()
+            canvas.clipPath(headPath)
+            val shadowCrescent = Path().apply {
+                if (isBack) {
+                    moveTo(headW * 0.35f, -26f * s)
+                    cubicTo(headW * 0.88f, -4f * s, headW * 0.78f, 16f * s, -headW * 0.15f, 24f * s)
+                    lineTo(headW + 5f * s, 26f * s)
+                    lineTo(headW + 5f * s, -28f * s)
+                    close()
+                } else {
+                    moveTo(headW * 0.44f, -24f * s)
+                    cubicTo(headW * 0.88f, -6f * s, headW * 0.72f, 14f * s, -headW * 0.22f, 23f * s)
+                    lineTo(headW + 6f * s, 26f * s)
+                    lineTo(headW + 6f * s, -28f * s)
+                    close()
+                }
+            }
+            fill.color = withAlpha(darken(skin, 0.85f), alphaInt)
+            canvas.drawPath(shadowCrescent, fill)
+            if (!isBack) {
+                fill.color = withAlpha(lighten(skin, 1.15f), (alphaInt * 0.50f).toInt())
+                scratch.rect.set(-headW * 0.74f, -15f * s, -headW * 0.22f, 1f * s)
+                canvas.drawOval(scratch.rect, fill)
+            }
+            canvas.restore()
+            canvas.drawPath(headPath, clothOutline)
+
+            // Facial Features (shifted cleanly by 2.5D parallax when active; Tears FX inherits the shifted canvas!)
+            if (profile.showsFace) {
+                canvas.save()
+                if (p3dActive) {
+                    canvas.translate(faceTx.dx * 42f * s, faceTx.dy * 42f * s)
+                    canvas.scale(faceTx.scaleX, faceTx.scaleY)
+                }
+                drawHumanFaceFeatures(
+                    canvas = canvas,
+                    rig = rig,
+                    profile = profile,
+                    pose = pose,
+                    s = s,
+                    alphaInt = alphaInt,
+                    skin = skin,
+                    hair = hair,
+                    eyeColor = eyeColor,
+                    organicFace = organicFace,
+                    tearsConfig = tearsConfig,
+                    globalFrame = globalFrame,
+                    fps = fps,
+                    clipSeed = clipSeed
+                )
+                canvas.restore()
+            }
+
+            // Layered 5-Angle Hairstyles with 2.5D parallax & delayed sway
+            canvas.save()
+            if (p3dActive) {
+                canvas.translate(hairFrontTx.dx * 38f * s, hairFrontTx.dy * 38f * s)
+                canvas.rotate(hairFrontTx.rotationDeltaDeg * 0.65f)
+            }
+            drawHumanHair(canvas, rig.hairStyle, profile, headW, s, hair, clothOutline, alphaInt)
+            canvas.restore()
+
+            if (isSide) {
+                drawHumanEars(canvas, profile, s, skin, clothOutline, alphaInt)
+            }
+
+            if (rig.accessory != CharacterAccessory.NONE) {
+                canvas.save()
+                if (p3dActive) {
+                    canvas.translate(accTx.dx * 38f * s, accTx.dy * 38f * s)
+                }
+                canvas.rotate(pose.accessoryFlutterDeg * 0.25f + accTx.rotationDeltaDeg * 0.7f)
+                drawAccessory(canvas, rig.accessory, s, accent, primary, clothOutline, alphaInt)
+                canvas.restore()
+            }
+
+            if (propType != CharacterPropType.NONE && propAttachment == PropAttachmentPoint.HEAD) {
+                canvas.save()
+                canvas.translate(accTx.dx * 38f * s, -25f * s + accTx.dy * 38f * s)
+                PropAndModularChartRenderer.drawPropAtSocket(
+                    canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg, alphaInt,
+                    pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
+                )
+                canvas.restore()
+            }
+            canvas.restore()
+        }
+
+        if (p3dActive) {
+            // Exact 5-angle 2.5D layer ordering (Guardrails #2 & #6 — zero mid-stride arm popping, LEFT-near 3/4 BACK)
+            var pelvisDrawn = false
+            for (layer in limbFX.layerOrder) {
+                when (layer) {
+                    Pseudo3DPartLayer.L_LEG -> {
+                        if (!pelvisDrawn) {
+                            drawPelvisBridge()
+                            pelvisDrawn = true
+                        }
+                        drawLeftLeg()
+                    }
+                    Pseudo3DPartLayer.R_LEG -> {
+                        if (!pelvisDrawn) {
+                            drawPelvisBridge()
+                            pelvisDrawn = true
+                        }
+                        drawRightLeg()
+                    }
+                    Pseudo3DPartLayer.L_ARM -> drawLeftArm()
+                    Pseudo3DPartLayer.R_ARM -> drawRightArm()
+                    Pseudo3DPartLayer.NECK -> drawNeckSection()
+                    Pseudo3DPartLayer.TORSO -> drawTorsoSection()
+                    Pseudo3DPartLayer.BODY_ACC -> drawBodyAccessories()
+                    Pseudo3DPartLayer.HEAD -> drawHeadSection()
+                }
+            }
+        } else {
+            // 100% Backward-compatible legacy draw order when Pseudo-3D is disabled (Guardrail #8)
+            val armLayering = CharacterAngleSystem.resolveArmLayering(
+                profile = profile,
+                leftArmDeg = pose.leftArmDeg,
+                rightArmDeg = pose.rightArmDeg,
+                leftForearmDeg = pose.leftForearmDeg,
+                rightForearmDeg = pose.rightForearmDeg
+            )
+            if (armLayering.leftArmBehindTorso) drawLeftArm()
+            if (armLayering.rightArmBehindTorso) drawRightArm()
+            drawPelvisBridge()
+            val drawLeftLegFirst = profile.leftLegDepthShade <= profile.rightLegDepthShade
+            if (drawLeftLegFirst) {
+                drawLeftLeg()
+                drawRightLeg()
+            } else {
+                drawRightLeg()
+                drawLeftLeg()
+            }
+            drawTorsoSection()
+            drawBodyAccessories()
+            drawNeckSection()
+            drawHeadSection()
+            if (!armLayering.leftArmBehindTorso) drawLeftArm()
+            if (!armLayering.rightArmBehindTorso) drawRightArm()
+        }
     }
 
     private fun buildHeadContourPath(
@@ -1269,11 +1419,16 @@ internal object HumanRigDrawer {
         propScale: Float = 1.0f,
         propSwayDeg: Float = 0f,
         propSwayOffsetX: Float = 0f,
-        propSwayOffsetY: Float = 0f
+        propSwayOffsetY: Float = 0f,
+        limbScaleX: Float = 1f,
+        limbScaleY: Float = 1f
     ) {
         val fill = scratchLocal.get()!!.fill
         canvas.save()
         canvas.translate(ox, oy)
+        if (limbScaleX != 1f || limbScaleY != 1f) {
+            canvas.scale(limbScaleX, limbScaleY)
+        }
         canvas.rotate(upperDeg)
 
         // Tapered Organic Upper Arm / Sleeve Path (wider deltoid tapering smoothly to elbow cap)
@@ -1470,13 +1625,18 @@ internal object HumanRigDrawer {
         costumeStyle: HumanCostumeStyle,
         shoeView: ShoeAngleView,
         outline: Paint,
-        alphaInt: Int
+        alphaInt: Int,
+        limbScaleX: Float = 1f,
+        limbScaleY: Float = 1f
     ) {
         val fill = scratchLocal.get()!!.fill
         val isDhotiStyle = costumeStyle == HumanCostumeStyle.DESI_KURTA_DHOTI ||
             costumeStyle == HumanCostumeStyle.VILLAGE_DHOTI
         canvas.save()
         canvas.translate(ox, oy)
+        if (limbScaleX != 1f || limbScaleY != 1f) {
+            canvas.scale(limbScaleX, limbScaleY)
+        }
         canvas.rotate(thighDeg)
 
         // Tapered Organic Thigh Path (fuller pleated drape for Desi Dhoti!)

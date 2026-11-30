@@ -56,6 +56,7 @@ object AIBlueprintExporter {
         val textContent: String? = null,
         val audioLabel: String? = null,
         val audioTrackRole: String? = null,
+        val pseudo3D: Pseudo3DConfig? = null,
         val keyframes: List<TimelineKeyframeSnapshot> = emptyList()
     )
 
@@ -204,6 +205,7 @@ object AIBlueprintExporter {
         val maskTypes: List<String>,
         val tearsFxStyles: List<String>,
         val shadowModes: List<String>,
+        val pseudo3DPresets: List<String>,
         val curveAndEasingTypes: List<String>,
         val transitions: List<String>,
         val customTransitionClipTypes: List<String>,
@@ -463,6 +465,7 @@ object AIBlueprintExporter {
             maskTypes = caps.maskTypes.map { it.id },
             tearsFxStyles = caps.tearsFxStyles.map { it.id },
             shadowModes = caps.shadowModes.map { it.id },
+            pseudo3DPresets = caps.pseudo3DPresets.map { it.id },
             curveAndEasingTypes = caps.curveAndEasingTypes.map { it.id },
             transitions = caps.transitions.map { it.id },
             customTransitionClipTypes = caps.customTransitionClipTypes.map { it.id },
@@ -515,7 +518,8 @@ object AIBlueprintExporter {
                 "Simultaneous character layering: combine animationPreset or fullBodyAnimationId (150+ 5-orientation presets in capabilities.fullBodyAnimations) + armGesturePreset + ikPose (clamped by enforceJointLimits=true by default) + facialOverridesEnabled (mouth/eye/eyebrow overrides) + lipSyncAudioId without overwriting tracks.",
                 "2.5D Parallax Depth: set layers[].parallaxDepth (0.2=Far, 0.6=Mid, 1.0=Stage, 1.35=Near). Deterministic Weather: set scenes[].weatherLayers[] (RAIN/FOG/FALLING_LEAVES/FIRE_SPARKS/SMOKE/DUST_MOTES/SNOW).",
                 "Opt-in Dialogue Overlays: scenes[].dialogueOverlays[] supports English ('en'), Hindi ('hi'), and Odia ('or'). Both showSpeechBubble and showSubtitle default to false and render ONLY when explicitly set true.",
-                "Smart Auto Audio Ducking: set top-level audioDucking{duckingEnabled, duckTargetVolume, attackMs, releaseMs, voiceThreshold} and clips[].audioTrackRole (DIALOGUE/BGM/SFX) + audioVolume. Hand/Head prop spring physics: propSwayEnabled, propSwayStiffness, propSwayDamping, propSwayMaxAngleDeg."
+                "Smart Auto Audio Ducking: set top-level audioDucking{duckingEnabled, duckTargetVolume, attackMs, releaseMs, voiceThreshold} and clips[].audioTrackRole (DIALOGUE/BGM/SFX) + audioVolume. Hand/Head prop spring physics: propSwayEnabled, propSwayStiffness, propSwayDamping, propSwayMaxAngleDeg.",
+                "Live2D-Style 2.5D Character Depth: set clips[].pseudo3d{preset:'SUBTLE_25D'|'LIVE2D_STUDIO'|'CINEMATIC_25D', headYawDeg, headPitchDeg, bodyTurnDeg, breathingAmount, secondarySwayAmount, depthShadingStrength, rimLightIntensity, rimLightAngleDeg, autoDriveFromAnimation, autoAngleSwap} and animate via keyframeTracks[] using pseudo3d.* channels."
             ),
             inlineSvgAssetExample = mapOf(
                 "id" to "svg_windy_tree",
@@ -659,6 +663,7 @@ object AIBlueprintExporter {
                 textContent = clip.textContent?.takeIf { it.isNotBlank() },
                 audioLabel = clip.audioPath?.let { clip.audioLabel ?: clip.name },
                 audioTrackRole = clip.audioPath?.let { AudioDuckingEngine.inferEffectiveRole(clip).name },
+                pseudo3D = if (clip.characterId != null && clip.pseudo3D.isActive) clip.pseudo3D else null,
                 keyframes = clip.keyframes.sortedBy { it.frame }.map { kf ->
                     TimelineKeyframeSnapshot(
                         tSec = framesToSec(clip.startFrame + kf.frame),
@@ -746,6 +751,7 @@ object AIBlueprintExporter {
                 "maskTypes" to c.maskTypes,
                 "tearsFxStyles" to c.tearsFxStyles,
                 "shadowModes" to c.shadowModes,
+                "pseudo3DPresets" to c.pseudo3DPresets,
                 "clipOperations" to c.clipOperations,
                 "transitions" to c.transitions,
                 "customTransitionClips" to c.customTransitionClipTypes,
@@ -815,7 +821,7 @@ object AIBlueprintExporter {
         sb.appendLine("2. COORDINATES & ASSETS: Stage is normalized 0.0..1.0 (x: left->right, y: top->bottom, ground y=0.82). Reuse exact IDs from `projectAssets` (characters, backgrounds, propsAndImages, audioClips, savedPoses) whenever available.")
         sb.appendLine("3. DIALOGUE-DRIVEN CAMERA FOCUS: Direct cinematic shots via `scenes[].cameraShots[]` (`WIDE_ESTABLISHING`, `CLOSE_UP_SPEAKER`, `TWO_SHOT`, `REACTION_CUT`, `DRAMATIC_ZOOM_IN`, etc. with `focusTargetCharacterId`) and/or editable visual multi-camera boxes `scenes[].cameraBoxes[]` (`id: \"A\"|\"B\"|\"C\"`, `startSec`, `endSec`, `centerX`, `centerY`, `zoom`, `rotation`, `easing: \"EASE_IN_OUT\"|\"LINEAR\"|\"HOLD\"|\"CUSTOM_CUBIC\"`).")
         sb.appendLine("4. MULTI-TRACK CHARACTER ACTING: Layer `animationPreset` / `fullBodyAnimationId` (150+ 5-orientation full-body actions in `capabilities.fullBodyAnimations`) + `armGesturePreset` + `facialExpression` / `facialOverridesEnabled` (`mouthShapeOverride`, `eyeShapeOverride`, `eyebrowShapeOverride`) + `ikPose` (`enforceJointLimits: true`) + `lipSyncAudioId` simultaneously without overwriting tracks.")
-        sb.appendLine("5. 2.5D PARALLAX & ATMOSPHERE: Assign `layers[].parallaxDepth` (0.2 Far, 0.6 Mid, 1.0 Stage, 1.35 Near). Use `colourGrading`, `vfx`, and deterministic `scenes[].weatherLayers[]` (`RAIN`, `FOG`, `FALLING_LEAVES`, `FIRE_SPARKS`, `SMOKE`, `DUST_MOTES`, `SNOW`).")
+        sb.appendLine("5. 2.5D PARALLAX, LIVE2D DEPTH & ATMOSPHERE: Assign `layers[].parallaxDepth` (0.2 Far, 0.6 Mid, 1.0 Stage, 1.35 Near) and optional character `clips[].pseudo3d` (`SUBTLE_25D`, `LIVE2D_STUDIO`, `CINEMATIC_25D`) + `pseudo3d.*` keyframeTracks. Use `colourGrading`, `vfx`, and deterministic `scenes[].weatherLayers[]` (`RAIN`, `FOG`, `FALLING_LEAVES`, `FIRE_SPARKS`, `SMOKE`, `DUST_MOTES`, `SNOW`).")
         sb.appendLine("6. SELECTIVE SUBTITLES & SPEECH BUBBLES: Put dialogue in `scenes[].dialogueOverlays[]` (`language`: \"en\", \"hi\", or \"or\" for Odia). Keep `showSpeechBubble` and `showSubtitle` `false` by default — set `true` ONLY when on-screen captions/bubbles are explicitly wanted.")
         sb.appendLine("7. AUDIO & AUTO DUCKING: Tag audio clips with `audioTrackRole` (`DIALOGUE`, `BGM`, `SFX`) and configure top-level `audioDucking` so BGM dips cleanly under dialogue.")
         sb.appendLine("8. UNIVERSAL EXTENSIBILITY: If the story needs a character, animal, tree, prop, background, motion, or scene transition not in `projectAssets`, invent it cleanly using `inlineSvgAssets[]` (AndroidSVG-safe `<path>/<circle>/<rect>/<g id='...' data-pivot='x,y'>`, zero `<script>/<filter>`), `customAnimations{}`, `customTransitions{}`, and `keyframeTracks[]`.")

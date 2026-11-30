@@ -126,7 +126,11 @@ data class EvaluatedUniversalCharacterState(
     val propSwayEnabled: Boolean,
     val propSwayConfig: PropSwayConfig,
     val propSwayStrength: Float,
-    val tintArgb: Int?
+    val tintArgb: Int?,
+    val pseudo3D: Pseudo3DConfig = Pseudo3DConfig(),
+    val pseudo3DHasKeyframedYaw: Boolean = false,
+    val pseudo3DHasKeyframedPitch: Boolean = false,
+    val pseudo3DHasKeyframedBodyTurn: Boolean = false
 )
 
 /**
@@ -219,6 +223,21 @@ object UniversalKeyframeEngine {
         UniversalPropertyChannelSpec("propSway.damping", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "Prop sway spring damping", "1..20"),
         UniversalPropertyChannelSpec("propSway.strength", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "Prop sway intensity multiplier", "0..2"),
         UniversalPropertyChannelSpec("propSway.maxAngleDeg", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "Prop sway maximum angle (deg)", "5..80"),
+        // Live2D-style 2.5D Pseudo-3D Character Rig channels
+        UniversalPropertyChannelSpec("pseudo3d.enabled", UniversalPropertyDomain.CHARACTER, UniversalValueType.BOOLEAN, "Toggle 2.5D Live2D pseudo-3D character rig"),
+        UniversalPropertyChannelSpec("pseudo3d.preset", UniversalPropertyDomain.CHARACTER, UniversalValueType.STRING, "Pseudo-3D preset (OFF/SUBTLE_25D/LIVE2D_STUDIO/CINEMATIC_25D)"),
+        UniversalPropertyChannelSpec("pseudo3d.headYawDeg", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "2.5D head horizontal turn (yaw) in degrees", "-45..45"),
+        UniversalPropertyChannelSpec("pseudo3d.headPitchDeg", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "2.5D head vertical tilt (pitch) in degrees", "-30..30"),
+        UniversalPropertyChannelSpec("pseudo3d.bodyTurnDeg", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "2.5D upper body turn in degrees", "-35..35"),
+        UniversalPropertyChannelSpec("pseudo3d.bodyLeanDeg", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "2.5D torso lean in degrees", "-20..20"),
+        UniversalPropertyChannelSpec("pseudo3d.depthParallaxStrength", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "2.5D depth parallax intensity", "0.0..1.0"),
+        UniversalPropertyChannelSpec("pseudo3d.breathingAmount", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "Idle breathing chest wave intensity", "0.0..1.0"),
+        UniversalPropertyChannelSpec("pseudo3d.secondarySwayAmount", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "Delayed hair/accessory secondary sway intensity", "0.0..1.0"),
+        UniversalPropertyChannelSpec("pseudo3d.depthShadingStrength", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "Camera-near/far 3D limb depth shading strength", "0.0..1.0"),
+        UniversalPropertyChannelSpec("pseudo3d.rimLightIntensity", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "2.5D warm rim light + cool cel shadow intensity", "0.0..1.0"),
+        UniversalPropertyChannelSpec("pseudo3d.rimLightAngleDeg", UniversalPropertyDomain.CHARACTER, UniversalValueType.FLOAT, "2.5D rim light direction angle (deg)", "0..360"),
+        UniversalPropertyChannelSpec("pseudo3d.autoDriveFromAnimation", UniversalPropertyDomain.CHARACTER, UniversalValueType.BOOLEAN, "Auto-drive 2.5D micro-yaw/pitch from active animation preset"),
+        UniversalPropertyChannelSpec("pseudo3d.autoAngleSwap", UniversalPropertyDomain.CHARACTER, UniversalValueType.BOOLEAN, "Auto-swap 5-angle turnaround orientation on deep body turns"),
 
         // Background & 2.5D Multi-Plane Parallax + Colour Grading
         UniversalPropertyChannelSpec("bg.parallaxDepth", UniversalPropertyDomain.BACKGROUND_PARALLAX, UniversalValueType.FLOAT, "2.5D Parallax depth factor (Far Sky=0.1 .. Near FG=1.5)", "0.1..1.5"),
@@ -1018,7 +1037,11 @@ object UniversalKeyframeEngine {
                 propSwayEnabled = clip.propSwayEnabled,
                 propSwayConfig = defaultPropSway,
                 propSwayStrength = clip.propSwayStrength,
-                tintArgb = null
+                tintArgb = null,
+                pseudo3D = Pseudo3DRigEngine.sanitize(clip.pseudo3D),
+                pseudo3DHasKeyframedYaw = false,
+                pseudo3DHasKeyframedPitch = false,
+                pseudo3DHasKeyframedBodyTurn = false
             )
         }
 
@@ -1111,6 +1134,48 @@ object UniversalKeyframeEngine {
 
         val tintArgb = snapshot.getFirst(targets, listOf("character.tint", "tint"))?.colorArgb
 
+        // Live2D-style 2.5D Pseudo-3D channels
+        val baseP3d = clip.pseudo3D
+        val p3dPresetEnum = parseEnumSafe<Pseudo3DPreset>(
+            snapshot.getFirst(targets, listOf("pseudo3d.preset", "pseudo3D.preset"))?.stringValue
+        )
+        val seededP3d = if (p3dPresetEnum != null) Pseudo3DConfig.fromPreset(p3dPresetEnum) else baseP3d
+        val p3dEnabled = snapshot.getFirst(targets, listOf("pseudo3d.enabled", "pseudo3D.enabled"))?.boolValue
+        val p3dYaw = snapshot.getFirst(targets, listOf("pseudo3d.headYawDeg", "pseudo3D.headYawDeg", "pseudo3d.yaw"))?.floatValue
+        val p3dPitch = snapshot.getFirst(targets, listOf("pseudo3d.headPitchDeg", "pseudo3D.headPitchDeg", "pseudo3d.pitch"))?.floatValue
+        val p3dBodyTurn = snapshot.getFirst(targets, listOf("pseudo3d.bodyTurnDeg", "pseudo3D.bodyTurnDeg"))?.floatValue
+        val p3dBodyLean = snapshot.getFirst(targets, listOf("pseudo3d.bodyLeanDeg", "pseudo3D.bodyLeanDeg"))?.floatValue
+        val p3dParallax = snapshot.getFirst(targets, listOf("pseudo3d.depthParallaxStrength", "pseudo3D.depthParallaxStrength"))?.floatValue
+        val p3dBreath = snapshot.getFirst(targets, listOf("pseudo3d.breathingAmount", "pseudo3D.breathingAmount"))?.floatValue
+        val p3dSway = snapshot.getFirst(targets, listOf("pseudo3d.secondarySwayAmount", "pseudo3D.secondarySwayAmount"))?.floatValue
+        val p3dShading = snapshot.getFirst(targets, listOf("pseudo3d.depthShadingStrength", "pseudo3D.depthShadingStrength"))?.floatValue
+        val p3dRim = snapshot.getFirst(targets, listOf("pseudo3d.rimLightIntensity", "pseudo3D.rimLightIntensity"))?.floatValue
+        val p3dRimAngle = snapshot.getFirst(targets, listOf("pseudo3d.rimLightAngleDeg", "pseudo3D.rimLightAngleDeg"))?.floatValue
+        val p3dAutoDrive = snapshot.getFirst(targets, listOf("pseudo3d.autoDriveFromAnimation", "pseudo3D.autoDriveFromAnimation"))?.boolValue
+        val p3dAutoSwap = snapshot.getFirst(targets, listOf("pseudo3d.autoAngleSwap", "pseudo3D.autoAngleSwap"))?.boolValue
+
+        val hasAnyKeyframedP3dNumeric = p3dYaw != null || p3dPitch != null || p3dBodyTurn != null ||
+            p3dBodyLean != null || p3dParallax != null || p3dBreath != null || p3dSway != null ||
+            p3dShading != null || p3dRim != null
+        val resolvedP3d = Pseudo3DRigEngine.sanitize(
+            seededP3d.copy(
+                enabled = p3dEnabled ?: (seededP3d.enabled || hasAnyKeyframedP3dNumeric),
+                preset = p3dPresetEnum ?: seededP3d.preset,
+                headYawDeg = p3dYaw ?: seededP3d.headYawDeg,
+                headPitchDeg = p3dPitch ?: seededP3d.headPitchDeg,
+                bodyTurnDeg = p3dBodyTurn ?: seededP3d.bodyTurnDeg,
+                bodyLeanDeg = p3dBodyLean ?: seededP3d.bodyLeanDeg,
+                depthParallaxStrength = p3dParallax ?: seededP3d.depthParallaxStrength,
+                breathingAmount = p3dBreath ?: seededP3d.breathingAmount,
+                secondarySwayAmount = p3dSway ?: seededP3d.secondarySwayAmount,
+                depthShadingStrength = p3dShading ?: seededP3d.depthShadingStrength,
+                rimLightIntensity = p3dRim ?: seededP3d.rimLightIntensity,
+                rimLightAngleDeg = p3dRimAngle ?: seededP3d.rimLightAngleDeg,
+                autoDriveFromAnimation = p3dAutoDrive ?: seededP3d.autoDriveFromAnimation,
+                autoAngleSwap = p3dAutoSwap ?: seededP3d.autoAngleSwap
+            )
+        )
+
         return EvaluatedUniversalCharacterState(
             transform = evalTransform,
             flipHorizontal = flipX,
@@ -1132,7 +1197,11 @@ object UniversalKeyframeEngine {
             propSwayEnabled = swayEnabled,
             propSwayConfig = PropSwayConfig(stiffness = swayStiff, damping = swayDamp, maxAngleDeg = swayMax),
             propSwayStrength = swayStrength,
-            tintArgb = tintArgb
+            tintArgb = tintArgb,
+            pseudo3D = resolvedP3d,
+            pseudo3DHasKeyframedYaw = p3dYaw != null,
+            pseudo3DHasKeyframedPitch = p3dPitch != null,
+            pseudo3DHasKeyframedBodyTurn = p3dBodyTurn != null
         )
     }
 

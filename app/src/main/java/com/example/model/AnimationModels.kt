@@ -521,6 +521,82 @@ data class ClipColorAdjust(
             kotlin.math.abs(warmth) > 0.005f
 }
 
+enum class Pseudo3DPreset(val displayName: String) {
+    OFF("Off"),
+    SUBTLE_25D("Subtle 2.5D"),
+    LIVE2D_STUDIO("Live2D Studio"),
+    CINEMATIC_25D("Cinematic 2.5D")
+}
+
+/**
+ * Live2D-style 2.5D pseudo-3D character rig configuration.
+ * Defaults to [enabled] = false so all legacy projects and scripts remain 100% backward-compatible.
+ */
+data class Pseudo3DConfig(
+    val enabled: Boolean = false,
+    val preset: Pseudo3DPreset = Pseudo3DPreset.OFF,
+    val headYawDeg: Float = 0f,
+    val headPitchDeg: Float = 0f,
+    val bodyTurnDeg: Float = 0f,
+    val bodyLeanDeg: Float = 0f,
+    val depthParallaxStrength: Float = 0.75f,
+    val breathingAmount: Float = 0.5f,
+    val secondarySwayAmount: Float = 0.5f,
+    val depthShadingStrength: Float = 0.75f,
+    val rimLightIntensity: Float = 0.4f,
+    val rimLightAngleDeg: Float = 35f,
+    val autoDriveFromAnimation: Boolean = true,
+    val autoAngleSwap: Boolean = true
+) {
+    val isActive: Boolean
+        get() = enabled
+
+    companion object {
+        fun fromPreset(preset: Pseudo3DPreset): Pseudo3DConfig = when (preset) {
+            Pseudo3DPreset.OFF -> Pseudo3DConfig(
+                enabled = false,
+                preset = Pseudo3DPreset.OFF
+            )
+            Pseudo3DPreset.SUBTLE_25D -> Pseudo3DConfig(
+                enabled = true,
+                preset = Pseudo3DPreset.SUBTLE_25D,
+                depthParallaxStrength = 0.48f,
+                breathingAmount = 0.40f,
+                secondarySwayAmount = 0.35f,
+                depthShadingStrength = 0.55f,
+                rimLightIntensity = 0.22f,
+                rimLightAngleDeg = 35f,
+                autoDriveFromAnimation = true,
+                autoAngleSwap = true
+            )
+            Pseudo3DPreset.LIVE2D_STUDIO -> Pseudo3DConfig(
+                enabled = true,
+                preset = Pseudo3DPreset.LIVE2D_STUDIO,
+                depthParallaxStrength = 0.78f,
+                breathingAmount = 0.55f,
+                secondarySwayAmount = 0.62f,
+                depthShadingStrength = 0.78f,
+                rimLightIntensity = 0.40f,
+                rimLightAngleDeg = 35f,
+                autoDriveFromAnimation = true,
+                autoAngleSwap = true
+            )
+            Pseudo3DPreset.CINEMATIC_25D -> Pseudo3DConfig(
+                enabled = true,
+                preset = Pseudo3DPreset.CINEMATIC_25D,
+                depthParallaxStrength = 0.95f,
+                breathingAmount = 0.68f,
+                secondarySwayAmount = 0.78f,
+                depthShadingStrength = 0.95f,
+                rimLightIntensity = 0.68f,
+                rimLightAngleDeg = 32f,
+                autoDriveFromAnimation = true,
+                autoAngleSwap = true
+            )
+        }
+    }
+}
+
 data class ClipMaskConfig(
     val type: ClipMaskType = ClipMaskType.NONE,
     val centerX: Float = 0f,      // Normalized offset -0.5..0.5 from clip center
@@ -809,7 +885,8 @@ data class TimelineClip(
     val eyeblinkMode: CharacterEyeblinkMode = CharacterEyeblinkMode.ENABLE,
     val modularExpressionId: String? = null,
     val modularHandId: String? = null,
-    val modularLegId: String? = null
+    val modularLegId: String? = null,
+    val pseudo3D: Pseudo3DConfig = Pseudo3DConfig()
 ) {
     val endFrame: Int get() = startFrame + durationFrames
     val effectiveMaskType: ClipMaskType get() = maskConfig.resolvedType(maskType)

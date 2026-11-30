@@ -61,6 +61,7 @@ object StudioCapabilityRegistry {
         val maskTypes: List<CapabilityItem>,
         val tearsFxStyles: List<CapabilityItem>,
         val shadowModes: List<CapabilityItem>,
+        val pseudo3DPresets: List<CapabilityItem>,
         val curveAndEasingTypes: List<CapabilityItem>,
         val transitions: List<CapabilityItem>,
         val customTransitionClipTypes: List<CapabilityItem>,
@@ -203,6 +204,10 @@ object StudioCapabilityRegistry {
             CapabilityItem(id = it.name, label = it.displayName)
         }
 
+        val pseudo3DPresets = Pseudo3DPreset.entries.map {
+            CapabilityItem(id = it.name, label = it.displayName)
+        }
+
         val curveAndEasingTypes = EasingType.entries.map { easing ->
             val handles = KeyframeEvaluator.defaultBezierHandles(easing)
             CapabilityItem(
@@ -310,6 +315,7 @@ object StudioCapabilityRegistry {
             ClipOperationCapability("shadow", "Configure dynamic ground ellipse or drop shadow (auto-scales on jumps)", listOf("enabled", "mode", "opacity", "softness", "scaleX", "scaleY", "offsetX", "offsetY", "colorHex")),
             ClipOperationCapability("adjust", "Configure per-clip ColorMatrix colour grading (brightness, contrast, saturation, hueDeg, warmth)", listOf("brightness", "contrast", "saturation", "hueDeg", "warmth")),
             ClipOperationCapability("mask", "Configure interactive clip mask shape with position, width/height, feather, and invert", listOf("type", "centerX", "centerY", "width", "height", "feather", "invert")),
+            ClipOperationCapability("pseudo3d", "Configure Live2D-style 2.5D character depth, head yaw/pitch, body turn, breathing, hair sway, limb shading, and cel rim lighting", listOf("enabled", "preset", "headYawDeg", "headPitchDeg", "bodyTurnDeg", "bodyLeanDeg", "depthParallaxStrength", "breathingAmount", "secondarySwayAmount", "depthShadingStrength", "rimLightIntensity", "rimLightAngleDeg", "autoDriveFromAnimation", "autoAngleSwap")),
             ClipOperationCapability("duplicateLayer", "Deep-copy an entire layer and all of its clips directly above the original layer", listOf("targetLayerId", "newLayerId")),
             ClipOperationCapability("sort", "Change layer Z-order (BRING_TO_FRONT, BRING_FORWARD, SEND_BACKWARD, SEND_TO_BACK)", listOf("targetLayerId", "zOrderAction"))
         )
@@ -404,6 +410,7 @@ object StudioCapabilityRegistry {
             maskTypes = maskTypes,
             tearsFxStyles = tearsFxStyles,
             shadowModes = shadowModes,
+            pseudo3DPresets = pseudo3DPresets,
             curveAndEasingTypes = curveAndEasingTypes,
             transitions = transitions,
             customTransitionClipTypes = customTransitionClipTypes,
@@ -467,6 +474,7 @@ object StudioCapabilityRegistry {
             snapshot.maskTypes.size +
             snapshot.tearsFxStyles.size +
             snapshot.shadowModes.size +
+            snapshot.pseudo3DPresets.size +
             snapshot.curveAndEasingTypes.size +
             snapshot.transitions.size +
             snapshot.customTransitionClipTypes.size +

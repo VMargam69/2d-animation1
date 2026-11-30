@@ -1,0 +1,529 @@
+package com.example.engine
+
+import com.example.data.BuiltInCatalog
+import com.example.model.*
+import com.example.viewmodel.ProjectMutator
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import org.junit.Assert.*
+import org.junit.Test
+import kotlin.math.abs
+
+/**
+ * Pure-JVM unit tests for the Live2D-style 2.5D Pseudo-3D Character Animation Engine
+ * verifying all 8 Anti-Bug Guardrails, 5-angle biomechanics, determinism, clamping,
+ * universal keyframe interpolation, Director Script integration, and Moshi JSON compatibility.
+ */
+class Pseudo3DRigEngineTest {
+
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+
+    // 1. Guardrail #8: Disabled / Clean State Reset
+    @Test
+    fun disabledStateReturnsStrictIdentityAndNeutralLimbs() {
+        val off = Pseudo3DConfig(
+            enabled = false,
+            headYawDeg = 35f,
+            headPitchDeg = -20f,
+            bodyTurnDeg = 25f,
+            rimLightIntensity = 0.9f
+        )
+        val slots = listOf(
+            "slot_head", "slot_hair_front", "slot_hair_back",
+            "slot_eyeball", "slot_lip_idle", "slot_chest_body"
+        )
+        for (angle in CharacterOrientation.entries) {
+            for (slot in slots) {
+                val tf = Pseudo3DRigEngine.computeSlotTransform(slot, angle, off, timeSec = 1.25f)
+                assertEquals("dx must be 0 when off ($slot, $angle)", 0f, tf.dx, 1e-6f)
+                assertEquals("dy must be 0 when off ($slot, $angle)", 0f, tf.dy, 1e-6f)
+                assertEquals("scaleX must be 1 when off ($slot, $angle)", 1f, tf.scaleX, 1e-6f)
+                assertEquals("scaleY must be 1 when off ($slot, $angle)", 1f, tf.scaleY, 1e-6f)
+                assertEquals("brightness must be 1 when off ($slot, $angle)", 1f, tf.brightness, 1e-6f)
+                assertEquals("skewY must be 0 when off ($slot, $angle)", 0f, tf.skewY, 1e-6f)
+            }
+            val limbFx = Pseudo3DRigEngine.computeLimbDepthFX(
+                angle = angle,
+                phase = 0.25f,
+                isRun = true,
+                state = off,
+                torsoRotDeg = 12f,
+                restArmDeg = 20f
+            )
+            assertEquals(1f, limbFx.leftArm.scaleX, 1e-6f)
+            assertEquals(1f, limbFx.leftArm.brightness, 1e-6f)
+            assertEquals(1f, limbFx.rightArm.scaleX, 1e-6f)
+            assertEquals(1f, limbFx.rightArm.brightness, 1e-6f)
+            assertEquals(1f, limbFx.leftLeg.scaleX, 1e-6f)
+            assertEquals(1f, limbFx.leftLeg.scaleY, 1e-6f)
+            assertEquals(1f, limbFx.rightLeg.brightness, 1e-6f)
+            assertEquals(0f, limbFx.rootSkewY, 1e-6f)
+            assertEquals(0f, limbFx.headSkewY, 1e-6f)
+            assertFalse(limbFx.frontBackArmFxApplied)
+        }
+        val breath = Pseudo3DRigEngine.computeBreathingWave(1.5f, 1f, enabled = false)
+        assertEquals(Pseudo3DBreathingWave.NEUTRAL, breath)
+        val shadow = Pseudo3DRigEngine.computeGroundShadowParams(0.4f, 0.5f, 45f, 0.8f, enabled = false)
+        assertEquals(Pseudo3DGroundShadowParams.NEUTRAL, shadow)
+    }
+
+    // 2. Parallax directionality & Guardrail #1 (Zero skewY, Counter-Stabilized Head)
+    @Test
+    fun headYawShiftsFrontFeaturesPositiveAndBackHairNegativeWithZeroSkewY() {
+        val posYaw = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).copy(
+            headYawDeg = 28f,
+            secondarySwayAmount = 0f // isolate pure yaw parallax
+        )
+        val negYaw = posYaw.copy(headYawDeg = -28f)
+
+        val frontHairPos = Pseudo3DRigEngine.computeSlotTransform("slot_hair_front", CharacterOrientation.FRONT, posYaw, 0f)
+        val eyeballPos = Pseudo3DRigEngine.computeSlotTransform("slot_eyeball", CharacterOrientation.FRONT, posYaw, 0f)
+        val lipPos = Pseudo3DRigEngine.computeSlotTransform("slot_lip_idle", CharacterOrientation.FRONT, posYaw, 0f)
+        val backHairPos = Pseudo3DRigEngine.computeSlotTransform("slot_hair_back", CharacterOrientation.FRONT, posYaw, 0f)
+        val headPos = Pseudo3DRigEngine.computeSlotTransform("slot_head", CharacterOrientation.FRONT, posYaw, 0f)
+
+        assertTrue("front hair must shift +X on +yaw", frontHairPos.dx > 0f)
+        assertTrue("eyeball must shift +X on +yaw", eyeballPos.dx > 0f)
+        assertTrue("lip must shift +X on +yaw", lipPos.dx > 0f)
+        assertTrue("back hair must shift -X on +yaw", backHairPos.dx < 0f)
+
+        // Reverse yaw reverses directions cleanly
+        val frontHairNeg = Pseudo3DRigEngine.computeSlotTransform("slot_hair_front", CharacterOrientation.FRONT, negYaw, 0f)
+        val backHairNeg = Pseudo3DRigEngine.computeSlotTransform("slot_hair_back", CharacterOrientation.FRONT, negYaw, 0f)
+        assertTrue("front hair must shift -X on -yaw", frontHairNeg.dx < 0f)
+        assertTrue("back hair must shift +X on -yaw", backHairNeg.dx > 0f)
+
+        // Guardrail #1: Zero skewY everywhere + head counter-stabilization (-0.85x torsoRot)
+        assertEquals(0f, headPos.skewY, 1e-6f)
+        assertEquals(0f, frontHairPos.skewY, 1e-6f)
+        assertEquals(0f, eyeballPos.skewY, 1e-6f)
+        assertEquals(0f, backHairPos.skewY, 1e-6f)
+
+        for (angle in CharacterOrientation.entries) {
+            val fx = Pseudo3DRigEngine.computeLimbDepthFX(
+                angle = angle,
+                phase = 0.3f,
+                isRun = false,
+                state = posYaw,
+                torsoRotDeg = 10f
+            )
+            assertEquals("rootSkewY must strictly be 0", 0f, fx.rootSkewY, 1e-6f)
+            assertEquals("headSkewY must strictly be 0", 0f, fx.headSkewY, 1e-6f)
+            assertEquals("headCounterRot must be -0.85 * torsoRot", -8.5f, fx.headCounterRotDeg, 1e-4f)
+        }
+    }
+
+    // 3. Guardrail #3: Uniform Leg/Shoe Perspective Scaling (Never Opposing +sx / -sy)
+    @Test
+    fun frontAndBackLegsUseUniformPerspectiveScaleAndGentleLiftCompression() {
+        val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).copy(
+            depthParallaxStrength = 1.0f
+        )
+        // At phase = 0.25 -> w = PI/2 -> sin(w) = +1.0 (depthR = +1, depthL = -1), cos(w) = 0 (zero lift)
+        val walkFx = Pseudo3DRigEngine.computeLimbDepthFX(
+            angle = CharacterOrientation.FRONT,
+            phase = 0.25f,
+            isRun = false,
+            state = cfg
+        )
+        assertEquals("Walk forward leg scaleX = 1.085", 1.085f, walkFx.rightLeg.scaleX, 1e-3f)
+        assertEquals("Walk forward leg scaleY = 1.085 when lift=0", 1.085f, walkFx.rightLeg.scaleY, 1e-3f)
+        assertEquals("Walk back leg scaleX = 0.915", 0.915f, walkFx.leftLeg.scaleX, 1e-3f)
+        assertEquals("Walk back leg scaleY = 0.915 when lift=0", 0.915f, walkFx.leftLeg.scaleY, 1e-3f)
+
+        // Run peak depth at phase = 0.25 -> 1.10 / 0.90
+        val runFx = Pseudo3DRigEngine.computeLimbDepthFX(
+            angle = CharacterOrientation.FRONT,
+            phase = 0.25f,
+            isRun = true,
+            state = cfg
+        )
+        assertEquals(1.10f, runFx.rightLeg.scaleX, 1e-3f)
+        assertEquals(1.10f, runFx.rightLeg.scaleY, 1e-3f)
+
+        // At peak swing-forward lift (phase = 0.5 -> cos(w) = -1 -> swR = 1, sin(w) = 0 -> sc = 1)
+        val walkLiftFx = Pseudo3DRigEngine.computeLimbDepthFX(
+            angle = CharacterOrientation.FRONT,
+            phase = 0.5f,
+            isRun = false,
+            state = cfg
+        )
+        assertEquals("Walk peak lift sy = sc * (1 - 0.09)", 0.91f, walkLiftFx.rightLeg.scaleY, 1e-3f)
+        val runLiftFx = Pseudo3DRigEngine.computeLimbDepthFX(
+            angle = CharacterOrientation.FRONT,
+            phase = 0.5f,
+            isRun = true,
+            state = cfg
+        )
+        assertEquals("Run peak lift sy = sc * (1 - 0.13)", 0.87f, runLiftFx.rightLeg.scaleY, 1e-3f)
+
+        // Across entire stride cycle, scaleY must never exceed scaleX (only gentle lift compression)
+        for (i in 0 until 24) {
+            val p = i / 24f
+            val fx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.FRONT, p, isRun = true, state = cfg)
+            assertTrue(fx.rightLeg.scaleY <= fx.rightLeg.scaleX + 1e-5f)
+            assertTrue(fx.leftLeg.scaleY <= fx.leftLeg.scaleX + 1e-5f)
+            // Aspect ratio stays well within natural bounds (never squished/fat)
+            assertTrue(fx.rightLeg.scaleY / fx.rightLeg.scaleX >= 0.85f)
+            assertTrue(fx.leftLeg.scaleY / fx.leftLeg.scaleX >= 0.85f)
+        }
+    }
+
+    // 4. Guardrail #4: Restrained FRONT/BACK Arms & 3/4 Rest-Arm Compensation
+    @Test
+    fun frontBackArmsAreRestrainedAndScopedStrictlyWhileThreeQuarterCompensatesRestPose() {
+        val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).copy(
+            depthParallaxStrength = 1.0f,
+            depthShadingStrength = 1.0f
+        )
+
+        for (angle in listOf(CharacterOrientation.FRONT, CharacterOrientation.BACK)) {
+            for (i in 0 until 16) {
+                val fx = Pseudo3DRigEngine.computeLimbDepthFX(angle, phase = i / 16f, isRun = true, state = cfg)
+                assertTrue("FRONT/BACK arm FX flag must be true", fx.frontBackArmFxApplied)
+                assertTrue("upperArmR within ±5.5°", abs(fx.rightArm.upperArmAngleDeg) <= 5.51f)
+                assertTrue("lowerArmR within ±8°", abs(fx.rightArm.lowerArmAngleDeg) <= 8.01f)
+                assertTrue("upperArmL within ±5.5°", abs(fx.leftArm.upperArmAngleDeg) <= 5.51f)
+                assertTrue("lowerArmL within ±8°", abs(fx.leftArm.lowerArmAngleDeg) <= 8.01f)
+                assertTrue("arm scale in 0.925..1.075", fx.rightArm.scaleX in 0.925f..1.075f)
+                assertTrue("arm brightness in 0.80..1.05", fx.rightArm.brightness in 0.80f..1.05f)
+            }
+        }
+
+        // Non-FRONT/BACK views MUST NOT apply FRONT/BACK arm FX
+        for (angle in listOf(
+            CharacterOrientation.SIDE,
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            CharacterOrientation.THREE_QUARTER_BACK
+        )) {
+            val fx = Pseudo3DRigEngine.computeLimbDepthFX(
+                angle = angle,
+                phase = 0.25f,
+                isRun = false,
+                state = cfg,
+                restArmDeg = 20f
+            )
+            assertFalse("FRONT/BACK arm FX must NOT leak into $angle", fx.frontBackArmFxApplied)
+            if (angle == CharacterOrientation.THREE_QUARTER_FRONT || angle == CharacterOrientation.THREE_QUARTER_BACK) {
+                assertEquals("3/4 rest-arm compensation = -restArmDeg * 0.85", -17f, fx.armRestCompensationDeg, 1e-4f)
+            }
+        }
+    }
+
+    // 5. Guardrails #2 & #6: Exact 5-Angle Z-Order & Near/Far Shading (3/4 BACK = LEFT-near!)
+    @Test
+    fun fiveAngleZOrderAndNearFarShadingMatchExactBiomechanics() {
+        val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).copy(
+            depthParallaxStrength = 1.0f,
+            depthShadingStrength = 1.0f
+        )
+
+        // SIDE: Right near (1.03 / 1.04), Left far (0.94 / 0.78), R_ARM on top
+        val sideFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.SIDE, 0.25f, false, cfg)
+        assertEquals(1.03f, sideFx.rightArm.scaleX, 1e-4f)
+        assertEquals(1.04f, sideFx.rightArm.brightness, 1e-4f)
+        assertEquals(0.94f, sideFx.leftArm.scaleX, 1e-4f)
+        assertEquals(0.78f, sideFx.leftArm.brightness, 1e-4f)
+        assertTrue(sideFx.layerOrder.indexOf(Pseudo3DPartLayer.L_ARM) < sideFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
+        assertTrue(sideFx.layerOrder.indexOf(Pseudo3DPartLayer.R_ARM) > sideFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
+
+        // 3/4 FRONT: Right near (1.03 / 1.04), Left far (0.94 / 0.80)
+        val tqfFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.THREE_QUARTER_FRONT, 0.25f, false, cfg)
+        assertEquals(1.03f, tqfFx.rightArm.scaleX, 1e-4f)
+        assertEquals(1.04f, tqfFx.rightArm.brightness, 1e-4f)
+        assertEquals(0.94f, tqfFx.leftArm.scaleX, 1e-4f)
+        assertEquals(0.80f, tqfFx.leftArm.brightness, 1e-4f)
+        assertTrue(tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.L_ARM) < tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
+        assertTrue(tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.R_ARM) > tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
+
+        // 3/4 BACK: LEFT is camera-near (1.03 / 1.04), RIGHT is camera-far (0.94 / 0.80)!
+        val tqbFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.THREE_QUARTER_BACK, 0.25f, false, cfg)
+        assertEquals("3/4 BACK left arm must be near 1.03", 1.03f, tqbFx.leftArm.scaleX, 1e-4f)
+        assertEquals("3/4 BACK left arm brightness must be near 1.04", 1.04f, tqbFx.leftArm.brightness, 1e-4f)
+        assertEquals("3/4 BACK right arm must be far 0.94", 0.94f, tqbFx.rightArm.scaleX, 1e-4f)
+        assertEquals("3/4 BACK right arm brightness must be far 0.80", 0.80f, tqbFx.rightArm.brightness, 1e-4f)
+        assertTrue("3/4 BACK R_ARM behind torso", tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.R_ARM) < tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
+        assertTrue("3/4 BACK L_ARM in front of torso", tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.L_ARM) > tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
+
+        // Guardrail #2: FRONT & BACK layer order stays 100% invariant across entire stride (no mid-stride arm Z-popping)
+        val frontOrder0 = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.FRONT, 0.0f, false, cfg).layerOrder
+        val frontOrderQ = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.FRONT, 0.25f, false, cfg).layerOrder
+        val frontOrder3Q = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.FRONT, 0.75f, false, cfg).layerOrder
+        assertEquals(frontOrder0, frontOrderQ)
+        assertEquals(frontOrder0, frontOrder3Q)
+        assertTrue("FRONT L_ARM behind TORSO", frontOrder0.indexOf(Pseudo3DPartLayer.L_ARM) < frontOrder0.indexOf(Pseudo3DPartLayer.TORSO))
+        assertTrue("FRONT R_ARM behind TORSO", frontOrder0.indexOf(Pseudo3DPartLayer.R_ARM) < frontOrder0.indexOf(Pseudo3DPartLayer.TORSO))
+    }
+
+    // 6. Guardrail #5 & #7: Swing-Forward Knee Phase & Foot Facing Direction Integrity
+    @Test
+    fun swingForwardKneePhaseAndFootFacingSignsAreConsistentAcrossFiveAngles() {
+        val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO)
+        // Phase = 0.5 -> w = PI -> -cos(w) = +1 (right leg swinging forward), +cos(w) = -1 (left leg stance -> 0)
+        val sideSwing = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.SIDE, phase = 0.5f, isRun = false, state = cfg)
+        assertTrue("SIDE right knee bends forward (+)", sideSwing.rightLeg.kneeBendDeg > 20f)
+        assertEquals("SIDE left leg stance knee bend = 0", 0f, sideSwing.leftLeg.kneeBendDeg, 1e-4f)
+        assertEquals(1f, sideSwing.facingDir, 1e-5f)
+
+        // 3/4 BACK reverses facingDir = -1f so knee bends anatomically backward relative to facing direction
+        val backSwing = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.THREE_QUARTER_BACK, phase = 0.5f, isRun = false, state = cfg)
+        assertEquals(-1f, backSwing.facingDir, 1e-5f)
+        assertTrue("3/4 BACK right knee reverses sign (-)", backSwing.rightLeg.kneeBendDeg < -20f)
+
+        // Guardrail #7: Foot facing signs across all 5 angles
+        assertEquals(1f to 1f, Pseudo3DRigEngine.resolveFootFacingSigns(CharacterOrientation.SIDE))
+        assertEquals(1f to 1f, Pseudo3DRigEngine.resolveFootFacingSigns(CharacterOrientation.THREE_QUARTER_FRONT))
+        assertEquals(-1f to -1f, Pseudo3DRigEngine.resolveFootFacingSigns(CharacterOrientation.THREE_QUARTER_BACK))
+        assertEquals(-1f to 1f, Pseudo3DRigEngine.resolveFootFacingSigns(CharacterOrientation.FRONT))
+        assertEquals(-1f to 1f, Pseudo3DRigEngine.resolveFootFacingSigns(CharacterOrientation.BACK))
+    }
+
+    // 7. Extreme & NaN/Infinity Clamping Safety
+    @Test
+    fun extremeAndNonFiniteInputsClampSafelyWithPositiveScale() {
+        val extreme = Pseudo3DConfig(
+            enabled = true,
+            preset = Pseudo3DPreset.CINEMATIC_25D,
+            headYawDeg = 180f,
+            headPitchDeg = -90f,
+            bodyTurnDeg = Float.NaN,
+            bodyLeanDeg = Float.POSITIVE_INFINITY,
+            depthParallaxStrength = 5f,
+            breathingAmount = -3f,
+            secondarySwayAmount = Float.NEGATIVE_INFINITY,
+            depthShadingStrength = 10f,
+            rimLightIntensity = 99f,
+            rimLightAngleDeg = -750f
+        )
+        val sanitized = Pseudo3DRigEngine.sanitize(extreme)
+        assertEquals(45f, sanitized.headYawDeg, 1e-4f)
+        assertEquals(-30f, sanitized.headPitchDeg, 1e-4f)
+        assertEquals(0f, sanitized.bodyTurnDeg, 1e-4f)
+        assertEquals(0f, sanitized.bodyLeanDeg, 1e-4f)
+        assertEquals(1f, sanitized.depthParallaxStrength, 1e-4f)
+        assertEquals(0f, sanitized.breathingAmount, 1e-4f)
+        assertTrue(sanitized.rimLightAngleDeg in 0f..360f)
+
+        val tf = Pseudo3DRigEngine.computeSlotTransform("slot_head", CharacterOrientation.FRONT, extreme, timeSec = Float.NaN)
+        assertTrue("scaleX must remain > 0", tf.scaleX > 0f && tf.scaleX.isFinite())
+        assertTrue("scaleY must remain > 0", tf.scaleY > 0f && tf.scaleY.isFinite())
+        assertTrue("dx must be finite", tf.dx.isFinite())
+        assertTrue("dy must be finite", tf.dy.isFinite())
+    }
+
+    // 8. Determinism Guarantee (Live Scrubbing == MP4 Export Frame-for-Frame)
+    @Test
+    fun mathIsBitIdenticalForSameInputs() {
+        val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.CINEMATIC_25D).copy(headYawDeg = 17.5f, headPitchDeg = -8.2f)
+        val a = Pseudo3DRigEngine.computeSlotTransform("slot_hair_back", CharacterOrientation.THREE_QUARTER_FRONT, cfg, 2.375f)
+        val b = Pseudo3DRigEngine.computeSlotTransform("slot_hair_back", CharacterOrientation.THREE_QUARTER_FRONT, cfg, 2.375f)
+        assertEquals(a, b)
+
+        val fxA = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.FRONT, 0.625f, true, cfg, 4.5f)
+        val fxB = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.FRONT, 0.625f, true, cfg, 4.5f)
+        assertEquals(fxA, fxB)
+    }
+
+    // 9. 5-Angle Turnaround ±4° Anti-Flicker Hysteresis
+    @Test
+    fun turnaroundOrientationAppliesFourDegreeHysteresis() {
+        // Boundary between FRONT and THREE_QUARTER_FRONT is 22.5° (±4° -> 26.5° up, 18.5° down)
+        assertEquals(
+            CharacterOrientation.FRONT,
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.FRONT, 25.0f, true)
+        )
+        assertEquals(
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.FRONT, 27.0f, true)
+        )
+        // Once in THREE_QUARTER_FRONT, hovering at 20° stays in THREE_QUARTER_FRONT (no flicker!)
+        assertEquals(
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.THREE_QUARTER_FRONT, 20.0f, true)
+        )
+        assertEquals(
+            CharacterOrientation.FRONT,
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.THREE_QUARTER_FRONT, 18.0f, true)
+        )
+        // Disabled autoAngleSwap never changes orientation
+        assertEquals(
+            CharacterOrientation.FRONT,
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.FRONT, 175.0f, false)
+        )
+    }
+
+    // 10. Ground Shadow & 3x3 Baked-Face Head Mesh Warp (Zero Allocation)
+    @Test
+    fun groundShadowAndHeadMeshWarpBehavePredictably() {
+        val planted = Pseudo3DRigEngine.computeGroundShadowParams(0.2f, verticalLiftNorm = 0f, rimLightAngleDeg = 35f, rimLightIntensity = 0.5f, enabled = true)
+        val jumped = Pseudo3DRigEngine.computeGroundShadowParams(0.2f, verticalLiftNorm = 0.8f, rimLightAngleDeg = 35f, rimLightIntensity = 0.5f, enabled = true)
+        assertTrue("Shadow shrinks on vertical lift", jumped.scaleX < planted.scaleX)
+        assertTrue("Shadow softens on vertical lift", jumped.alphaMultiplier < planted.alphaMultiplier)
+
+        val verts = FloatArray(32)
+        val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).copy(headYawDeg = 30f, headPitchDeg = 10f)
+        Pseudo3DRigEngine.fillHeadMeshVertices(100f, 100f, cfg, verts)
+        assertTrue("All 32 mesh floats must be finite", verts.all { it.isFinite() })
+        // Top-left (iy=0, ix=0 -> idx 1) and top-right (iy=0, ix=3 -> idx 7) stay level (zero skewY)
+        assertEquals("Top corners stay level (zero skewY)", verts[1], verts[7], 1e-4f)
+        // Interior center vertex shifts in +X when headYawDeg > 0
+        val centerIdx = (1 * 4 + 1) * 2
+        assertTrue("Interior mesh vertex shifts +X on +yaw", verts[centerIdx] > 100f / 3f)
+    }
+
+    // 11. Universal Keyframe Engine + ProjectMutator Upsert/Remove
+    @Test
+    fun universalKeyframeTracksInterpolatePseudo3DAndProjectMutatorTogglesCleanly() {
+        val baseScene = AnimationScene(durationFrames = 60)
+        val clip = TimelineClip(
+            id = "clip_hero",
+            layerId = "layer_1",
+            name = "Hero",
+            characterId = "char_1",
+            pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO)
+        )
+        var scene = ProjectMutator.upsertUniversalFloatKeyframe(
+            scene = baseScene.copy(clips = listOf(clip)),
+            targetId = clip.id,
+            propertyPath = "pseudo3d.headYawDeg",
+            frame = 0,
+            value = -30f,
+            curveType = UniversalCurveType.LINEAR
+        )
+        scene = ProjectMutator.upsertUniversalFloatKeyframe(
+            scene = scene,
+            targetId = clip.id,
+            propertyPath = "pseudo3d.headYawDeg",
+            frame = 20,
+            value = 30f,
+            curveType = UniversalCurveType.LINEAR
+        )
+
+        val snapMid = UniversalKeyframeEngine.evaluateAllTracks(scene.universalKeyframeTracks, 10)
+        val resolved = UniversalKeyframeEngine.resolveCharacterOverrides(
+            snapshot = snapMid,
+            clip = clip,
+            baseTransform = EvaluatedTransform(0.5f, 0.7f, 0f, 1f, 1f, 1f),
+            baseMultiTrack = SimultaneousCharacterBlend(
+                blendedPoseOffsets = PoseKeyframeOffsets(),
+                effectiveExpression = FacialExpression.AUTO,
+                effectiveFacialPresetId = null,
+                previousFacialPresetId = null,
+                framesSinceFacialKey = 0,
+                effectiveMouthOverride = MouthShapeOverride.AUTO,
+                effectiveEyeOverride = EyeShapeOverride.AUTO,
+                effectiveEyebrowOverride = EyebrowShapeOverride.AUTO,
+                effectiveHandPose = HandPoseType.OPEN,
+                activeArmGesture = ArmGestureTrackPreset.NONE,
+                effectiveBlink = null,
+                lipSyncActive = false
+            )
+        )
+        assertTrue(resolved.pseudo3DHasKeyframedYaw)
+        assertEquals(0f, resolved.pseudo3D.headYawDeg, 0.5f)
+
+        // Removing keyframe at frame 20 leaves only frame 0
+        val afterRemove = ProjectMutator.removeUniversalKeyframeAtFrame(scene, clip.id, "pseudo3d.headYawDeg", 20)
+        assertEquals(1, afterRemove.universalKeyframeTracks.first().keyframes.size)
+    }
+
+    // 12. Moshi JSON Round-Trip & Legacy Backward Compatibility
+    @Test
+    fun moshiRoundTripAndLegacyClipJsonWithoutPseudo3DDefaultToDisabled() {
+        val adapter = moshi.adapter(TimelineClip::class.java)
+        val original = TimelineClip(
+            id = "clip_25d",
+            layerId = "layer_char",
+            name = "Hero 2.5D",
+            characterId = "char_arjun",
+            pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.CINEMATIC_25D).copy(headYawDeg = 22f)
+        )
+        val json = adapter.toJson(original)
+        val restored = adapter.fromJson(json)
+        assertNotNull(restored)
+        assertEquals(original.pseudo3D, restored!!.pseudo3D)
+
+        // Legacy saved clip JSON without any "pseudo3D" field MUST default to enabled = false (OFF)
+        val legacyJson = """{"id":"legacy_1","layerId":"layer_1","name":"Legacy Hero","startFrame":0,"durationFrames":72,"characterId":"char_arjun"}"""
+        val legacyClip = adapter.fromJson(legacyJson)
+        assertNotNull(legacyClip)
+        assertFalse("Legacy clip must default pseudo3D.enabled = false", legacyClip!!.pseudo3D.enabled)
+        assertEquals(Pseudo3DPreset.OFF, legacyClip.pseudo3D.preset)
+    }
+
+    // 13. Director Script (.fcscript.json) & Blueprint (.fcblueprint.json) Integration
+    @Test
+    fun directorScriptCompilesPseudo3DAndBlueprintExposesPresets() {
+        val project = BuiltInCatalog.sceneTemplates.first().buildProject("2.5D Script Test")
+        val chars = BuiltInCatalog.builtInCharacters
+        val heroId = chars.first().id
+
+        val blueprintJson = AIBlueprintExporter.exportToJson(
+            project = project,
+            characters = chars,
+            mediaAssets = emptyList()
+        )
+        assertTrue("Blueprint exposes LIVE2D_STUDIO preset", blueprintJson.contains("LIVE2D_STUDIO"))
+        assertTrue("Blueprint exposes pseudo3d.headYawDeg channel", blueprintJson.contains("pseudo3d.headYawDeg"))
+
+        val scriptJson = """
+            {
+              "format": "framecraft.director_script",
+              "schemaVersion": 3,
+              "fps": 24,
+              "scenes": [
+                {
+                  "name": "2.5D Test Scene",
+                  "durationSec": 2.0,
+                  "clips": [
+                    {
+                      "id": "clip_hero_25d",
+                      "characterId": "$heroId",
+                      "startSec": 0.0,
+                      "durationSec": 2.0,
+                      "animationPreset": "WALK",
+                      "pseudo3d": {
+                        "preset": "CINEMATIC_25D",
+                        "headYawDeg": 18.0,
+                        "rimLightIntensity": 0.65
+                      }
+                    }
+                  ],
+                  "keyframeTracks": [
+                    {
+                      "targetId": "clip_hero_25d",
+                      "propertyPath": "pseudo3d.headYawDeg",
+                      "keyframes": [
+                        { "tSec": 0.0, "value": -20.0, "curve": "EASE_IN_OUT" },
+                        { "tSec": 2.0, "value": 20.0, "curve": "EASE_IN_OUT" }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = DirectorScriptReceiver.compileIntoProject(
+            context = null,
+            scriptJson = scriptJson,
+            currentProject = project,
+            existingCharacters = chars,
+            existingMediaAssets = emptyList(),
+            importMode = DirectorScriptImportMode.REPLACE_TIMELINE
+        )
+        assertTrue("Director script compilation must succeed", result.isSuccess)
+        val compiledScene = result.getOrThrow().project.activeScene
+        val heroClip = compiledScene.clips.first { it.id == "clip_hero_25d" }
+        assertTrue(heroClip.pseudo3D.enabled)
+        assertEquals(Pseudo3DPreset.CINEMATIC_25D, heroClip.pseudo3D.preset)
+        assertEquals(18f, heroClip.pseudo3D.headYawDeg, 1e-4f)
+        assertEquals(0.65f, heroClip.pseudo3D.rimLightIntensity, 1e-4f)
+        assertEquals(
+            UniversalPropertyDomain.CHARACTER,
+            compiledScene.universalKeyframeTracks.first { it.propertyPath == "pseudo3d.headYawDeg" }.domain
+        )
+    }
+}

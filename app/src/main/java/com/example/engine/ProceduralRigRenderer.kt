@@ -115,9 +115,42 @@ object ProceduralRigRenderer {
         squashOverrideY: Float = 1f,
         overrideHandTrack: Boolean = false,
         overrideLegTrack: Boolean = false,
-        fullBodyAnimationId: String? = null
+        fullBodyAnimationId: String? = null,
+        pseudo3D: Pseudo3DConfig = Pseudo3DConfig(),
+        timeSec: Float = 0f,
+        pseudo3DHasKeyframedYaw: Boolean = false,
+        pseudo3DHasKeyframedPitch: Boolean = false,
+        pseudo3DHasKeyframedBodyTurn: Boolean = false
     ) {
         val p = ((phase % 1f) + 1f) % 1f
+        val isRunPreset = preset == AnimationPresetType.RUNNING ||
+            preset == AnimationPresetType.JOGGING ||
+            fullBodyAnimationId?.lowercase()?.contains("run") == true
+        val effectivePseudo3D = if (pseudo3D.isActive) {
+            Pseudo3DRigEngine.synthesizeAutoPseudo3D(
+                baseConfig = pseudo3D,
+                presetType = preset,
+                fullBodyAnimationId = fullBodyAnimationId,
+                orientation = orientation,
+                phase = p,
+                timeSec = timeSec,
+                lipSyncOpenness = organicFace?.mouthOpen ?: 0f,
+                hasKeyframedYaw = pseudo3DHasKeyframedYaw,
+                hasKeyframedPitch = pseudo3DHasKeyframedPitch,
+                hasKeyframedBodyTurn = pseudo3DHasKeyframedBodyTurn
+            )
+        } else {
+            pseudo3D
+        }
+        val effectiveOrientation = if (effectivePseudo3D.isActive && effectivePseudo3D.autoAngleSwap) {
+            Pseudo3DRigEngine.resolveTurnaroundOrientation(
+                baseOrientation = orientation,
+                currentOrientation = orientation,
+                state = effectivePseudo3D
+            )
+        } else {
+            orientation
+        }
         val swayDeg = when {
             !propSwayEnabled -> 0f
             propSwayState != null -> propSwayState.angleDeg
@@ -130,7 +163,7 @@ object ProceduralRigRenderer {
             preset = preset,
             fullBodyAnimationId = fullBodyAnimationId,
             phase = p,
-            orientation = orientation
+            orientation = effectiveOrientation
         )
         // Track isolation: when modular Hand/Leg tracks are active, clear base preset's conflicting
         // limb channels so modular actions never double-add or fight against the base AnimationPresetType!
@@ -169,7 +202,7 @@ object ProceduralRigRenderer {
 
         if (rig.spriteAtlasRig != null || rig.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO) {
             val resolvedSlices = atlasSlices ?: emptyMap()
-            val poseTemplate = rig.spriteAtlasRig?.poseTemplate ?: when (orientation) {
+            val poseTemplate = rig.spriteAtlasRig?.poseTemplate ?: when (effectiveOrientation) {
                 CharacterOrientation.FRONT -> AtlasPoseTemplate.FRONT
                 CharacterOrientation.SIDE, CharacterOrientation.BACK, CharacterOrientation.THREE_QUARTER_BACK -> AtlasPoseTemplate.BACK_SIDE
                 CharacterOrientation.THREE_QUARTER_FRONT -> AtlasPoseTemplate.THREE_QUARTER_FRONT
@@ -196,7 +229,11 @@ object ProceduralRigRenderer {
                 globalFrame = globalFrame,
                 fps = fps,
                 clipSeed = clipSeed,
-                orientation = orientation
+                orientation = effectiveOrientation,
+                pseudo3D = effectivePseudo3D,
+                phase = p,
+                isRun = isRunPreset,
+                timeSec = timeSec
             )
             canvas.restore()
             return
@@ -283,7 +320,7 @@ object ProceduralRigRenderer {
             CharacterBodyType.HUMANOID -> HumanRigDrawer.drawRealHuman(
                 canvas = canvas,
                 rig = rig,
-                orientation = orientation,
+                orientation = effectiveOrientation,
                 pose = pose,
                 s = rigScale,
                 alphaInt = alphaInt,
@@ -303,6 +340,10 @@ object ProceduralRigRenderer {
                 globalFrame = globalFrame,
                 fps = fps,
                 clipSeed = clipSeed,
+                pseudo3D = effectivePseudo3D,
+                phase = p,
+                isRun = isRunPreset,
+                timeSec = timeSec,
                 drawAccessory = { c, acc, sc, acCol, prCol, st, al ->
                     drawHeadAccessory(c, acc, sc, acCol, prCol, st, al)
                 }

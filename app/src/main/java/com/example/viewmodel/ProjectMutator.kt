@@ -1268,7 +1268,8 @@ object ProjectMutator {
                         tearsConfig = clip.tearsConfig.copy(),
                         shadowConfig = clip.shadowConfig.copy(),
                         colorAdjust = clip.colorAdjust.copy(),
-                        maskConfig = clip.maskConfig.copy()
+                        maskConfig = clip.maskConfig.copy(),
+                        pseudo3D = clip.pseudo3D.copy()
                     )
                 }
 
@@ -1346,5 +1347,83 @@ object ProjectMutator {
             }
         }
         scene.copy(clips = updatedClips)
+    }
+
+    /**
+     * Inserts or updates a float keyframe on a [UniversalKeyframeTrack] identified by
+     * `(targetId, propertyPath)` at global [frame]. Creates the track if absent.
+     */
+    fun upsertUniversalFloatKeyframe(
+        scene: AnimationScene,
+        targetId: String,
+        propertyPath: String,
+        domain: UniversalPropertyDomain = UniversalPropertyDomain.CHARACTER,
+        frame: Int,
+        value: Float,
+        curveType: UniversalCurveType = UniversalCurveType.EASE_IN_OUT
+    ): AnimationScene {
+        val clampedFrame = frame.coerceIn(0, (scene.durationFrames - 1).coerceAtLeast(0))
+        val safeValue = if (value.isFinite()) value else 0f
+        val existingIdx = scene.universalKeyframeTracks.indexOfFirst { track ->
+            track.targetId.equals(targetId, ignoreCase = true) &&
+                track.propertyPath.equals(propertyPath, ignoreCase = true)
+        }
+        val newKf = UniversalKeyframe(
+            frame = clampedFrame,
+            floatValue = safeValue,
+            curve = curveType
+        )
+        val updatedTracks = if (existingIdx >= 0) {
+            scene.universalKeyframeTracks.mapIndexed { idx, track ->
+                if (idx != existingIdx) track
+                else {
+                    val prevKf = track.keyframes.firstOrNull { it.frame == clampedFrame }
+                    val mergedKf = prevKf?.copy(floatValue = safeValue) ?: newKf
+                    val nextKfs = (track.keyframes.filterNot { it.frame == clampedFrame } + mergedKf)
+                        .sortedBy { it.frame }
+                    track.copy(enabled = true, keyframes = nextKfs)
+                }
+            }
+        } else {
+            scene.universalKeyframeTracks + UniversalKeyframeTrack(
+                id = UUID.randomUUID().toString(),
+                targetId = targetId,
+                propertyPath = propertyPath,
+                domain = domain,
+                valueType = UniversalValueType.FLOAT,
+                loopMode = UniversalLoopMode.ONCE,
+                enabled = true,
+                keyframes = listOf(newKf)
+            )
+        }
+        return scene.copy(universalKeyframeTracks = updatedTracks)
+    }
+
+    /**
+     * Removes the keyframe at global [frame] from the matching [UniversalKeyframeTrack].
+     * Drops the track cleanly if no keyframes remain.
+     */
+    fun removeUniversalKeyframeAtFrame(
+        scene: AnimationScene,
+        targetId: String,
+        propertyPath: String,
+        frame: Int
+    ): AnimationScene {
+        val clampedFrame = frame.coerceAtLeast(0)
+        var changed = false
+        val updatedTracks = scene.universalKeyframeTracks.mapNotNull { track ->
+            if (!track.targetId.equals(targetId, ignoreCase = true) ||
+                !track.propertyPath.equals(propertyPath, ignoreCase = true)
+            ) {
+                track
+            } else {
+                val filtered = track.keyframes.filterNot { it.frame == clampedFrame }
+                if (filtered.size != track.keyframes.size) {
+                    changed = true
+                }
+                if (filtered.isEmpty()) null else track.copy(keyframes = filtered)
+            }
+        }
+        return if (changed) scene.copy(universalKeyframeTracks = updatedTracks) else scene
     }
 }

@@ -34,6 +34,26 @@ object SpriteAtlasRigRenderer {
             strokeCap = Paint.Cap.ROUND
         }
         val dst = RectF()
+        val shadowRect = RectF()
+        val eyeClipPath = Path()
+        val headMeshVerts = FloatArray(32)
+        // Quantized brightness ColorMatrixColorFilter pool (0.60f..1.40f in 0.02f steps -> 41 slots, zero per-frame alloc)
+        val brightnessFilters = arrayOfNulls<ColorMatrixColorFilter>(41)
+        val brightnessMatrix = ColorMatrix()
+
+        fun brightnessFilter(brightness: Float): ColorMatrixColorFilter? {
+            if (kotlin.math.abs(brightness - 1f) < 0.01f) return null
+            val idx = (((brightness - 0.60f) / 0.02f) + 0.5f).toInt().coerceIn(0, brightnessFilters.lastIndex)
+            var cached = brightnessFilters[idx]
+            if (cached == null) {
+                val b = 0.60f + idx * 0.02f
+                brightnessMatrix.reset()
+                brightnessMatrix.setScale(b, b, b, 1f)
+                cached = ColorMatrixColorFilter(brightnessMatrix)
+                brightnessFilters[idx] = cached
+            }
+            return cached
+        }
     }
 
     private val scratchLocal = ThreadLocal.withInitial { DrawScratch() }
@@ -60,18 +80,23 @@ object SpriteAtlasRigRenderer {
         globalFrame: Int = 0,
         fps: Int = 24,
         clipSeed: Int = 0,
-        orientation: CharacterOrientation? = null
+        orientation: CharacterOrientation? = null,
+        pseudo3D: Pseudo3DConfig = Pseudo3DConfig(),
+        phase: Float = 0f,
+        isRun: Boolean = false,
+        timeSec: Float = 0f
     ) {
         val s = rigScale
         val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
         val scratch = scratchLocal.get()!!
         val paint = scratch.bmpPaint
         paint.alpha = alphaInt
-        paint.colorFilter = if (tintOverlayColor != null) {
+        val baseTintFilter = if (tintOverlayColor != null) {
             PorterDuffColorFilter(tintOverlayColor, PorterDuff.Mode.SRC_ATOP)
         } else {
             null
         }
+        paint.colorFilter = baseTintFilter
 
         val isBackSide = poseTemplate == AtlasPoseTemplate.BACK_SIDE
         val isThreeQuarter = poseTemplate == AtlasPoseTemplate.THREE_QUARTER_FRONT
@@ -91,46 +116,82 @@ object SpriteAtlasRigRenderer {
             AtlasPoseTemplate.BACK_SIDE -> 9.0f * s
         }
 
+        val effectiveOrientation = orientation ?: poseTemplate.defaultOrientation
+        val p3dActive = pseudo3D.isActive
+        val isMoving = kotlin.math.abs(pose.leftLegDeg - pose.rightLegDeg) > 4f ||
+            kotlin.math.abs(pose.leftArmDeg - pose.rightArmDeg) > 4f ||
+            isRun
+        val limbFX = Pseudo3DRigEngine.computeLimbDepthFX(
+            angle = effectiveOrientation,
+            phase = phase,
+            isRun = isRun,
+            state = pseudo3D,
+            torsoRotDeg = pose.bodyTiltDeg,
+            restArmDeg = 0f,
+            isMoving = isMoving
+        )
+        val breath = Pseudo3DRigEngine.computeBreathingWave(timeSec, pseudo3D.breathingAmount, p3dActive)
+        val headBoxW = 64f * s
+        val headBoxH = 68f * s
+        val headTx = Pseudo3DRigEngine.computeSlotTransform("head", effectiveOrientation, pseudo3D, timeSec)
+        val torsoTx = Pseudo3DRigEngine.computeSlotTransform("chest_body", effectiveOrientation, pseudo3D, timeSec)
+        val hairBackTx = Pseudo3DRigEngine.computeSlotTransform("hair_back", effectiveOrientation, pseudo3D, timeSec)
+        val hairFrontTx = Pseudo3DRigEngine.computeSlotTransform("hair_front", effectiveOrientation, pseudo3D, timeSec)
+        val accTx = Pseudo3DRigEngine.computeSlotTransform("accessory", effectiveOrientation, pseudo3D, timeSec)
+        val eyeWhiteTx = Pseudo3DRigEngine.computeSlotTransform("eye_white", effectiveOrientation, pseudo3D, timeSec)
+        val eyeballTx = Pseudo3DRigEngine.computeSlotTransform("eyeball", effectiveOrientation, pseudo3D, timeSec)
+        val eyelidTx = Pseudo3DRigEngine.computeSlotTransform("eyelid", effectiveOrientation, pseudo3D, timeSec)
+        val browTx = Pseudo3DRigEngine.computeSlotTransform("brow_idle", effectiveOrientation, pseudo3D, timeSec)
+        val lipTx = Pseudo3DRigEngine.computeSlotTransform("lip_idle", effectiveOrientation, pseudo3D, timeSec)
+
+        fun applyPartBrightness(brightness: Float) {
+            paint.colorFilter = baseTintFilter ?: if (p3dActive) scratch.brightnessFilter(brightness) else null
+        }
+
         val isBlinking = blinkOverride ?: pose.blinkClosed
-        val headNodTotal = pose.headNodDeg + (organicFace?.headMicroNodDeg ?: 0f)
+        val headNodTotal = pose.headNodDeg + (organicFace?.headMicroNodDeg ?: 0f) + limbFX.headCounterRotDeg
         val hasAnyPart = slices.isNotEmpty()
         val showGuide = drawGhostFallbackWhenEmpty && !hasAnyPart
 
-        val isBackView = orientation == CharacterOrientation.BACK || orientation == CharacterOrientation.THREE_QUARTER_BACK
+        val isBackView = effectiveOrientation == CharacterOrientation.BACK || effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK
 
-        // 1. Floor-pinned dynamic ground contact shadow (adapts horizontally when reclining)
+        // 1. Floor-pinned dynamic ground contact shadow (tracks 2.5D hip shift, light angle & vertical lift; zero alloc)
         val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
         val isReclining = kotlin.math.abs(pose.bodyTiltDeg) > 45f
         val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.12f)
-        scratch.shadowPaint.color = Color.argb(((alphaInt * 0.28f) * shadowScale).toInt().coerceIn(0, 255), 0, 0, 0)
+        val shadow3D = Pseudo3DRigEngine.computeGroundShadowParams(
+            hipShiftXNorm = torsoTx.dx,
+            verticalLiftNorm = (jumpLift / 65f).coerceIn(0f, 1f),
+            rimLightAngleDeg = pseudo3D.rimLightAngleDeg,
+            rimLightIntensity = pseudo3D.rimLightIntensity,
+            enabled = p3dActive
+        )
+        val shRx = 34f * s * shadowScale * shadow3D.scaleX
+        val shRy = 6.5f * s * shadowScale * shadow3D.scaleY
+        val shOffX = shadow3D.offsetXRatio * 34f * s
+        val shOffY = shadow3D.offsetYRatio * 14f * s
+        scratch.shadowPaint.color = Color.argb(
+            ((alphaInt * 0.28f) * shadowScale * shadow3D.alphaMultiplier).toInt().coerceIn(0, 255),
+            0, 0, 0
+        )
         if (isReclining) {
             canvas.save()
             canvas.rotate(-pose.bodyTiltDeg)
             val reclineY = (44f - pose.bodyBobY * 0.25f) * s
-            canvas.drawOval(
-                RectF(-68f * s * shadowScale, reclineY - 8f * s * shadowScale, 68f * s * shadowScale, reclineY + 8f * s * shadowScale),
-                scratch.shadowPaint
+            scratch.shadowRect.set(
+                -68f * s * shadowScale + shOffX,
+                reclineY - 8f * s * shadowScale + shOffY,
+                68f * s * shadowScale + shOffX,
+                reclineY + 8f * s * shadowScale + shOffY
             )
+            canvas.drawOval(scratch.shadowRect, scratch.shadowPaint)
             canvas.restore()
         } else {
-            val floorY = (84f - pose.bodyBobY) * s
-            canvas.drawOval(
-                RectF(-34f * s * shadowScale, floorY - 6.5f * s * shadowScale, 34f * s * shadowScale, floorY + 6.5f * s * shadowScale),
-                scratch.shadowPaint
-            )
+            val floorY = (84f - pose.bodyBobY) * s + shOffY
+            scratch.shadowRect.set(-shRx + shOffX, floorY - shRy, shRx + shOffX, floorY + shRy)
+            canvas.drawOval(scratch.shadowRect, scratch.shadowPaint)
         }
 
-        // 2. HAIR_BACK (attached to head neck pivot so hair rotates cleanly with head)
-        val hairBackBmp = slices[AtlasPartSlot.HAIR_BACK]
-        if (hairBackBmp != null && !hairBackBmp.isRecycled) {
-            canvas.save()
-            canvas.translate(0f, -36f * s)
-            canvas.rotate(headNodTotal)
-            drawBitmapAnchored(canvas, hairBackBmp, 74f * s, 74f * s, 0.50f, 0.78f, paint, scratch.dst)
-            canvas.restore()
-        }
-
-        val effectiveOrientation = orientation ?: poseTemplate.defaultOrientation
         val angleProfile = CharacterAngleSystem.profileFor(effectiveOrientation)
         val armLayering = CharacterAngleSystem.resolveArmLayering(
             profile = angleProfile,
@@ -143,13 +204,42 @@ object SpriteAtlasRigRenderer {
         val leftFollow = CharacterAngleSystem.computeShoulderFollowThrough(effectiveOrientation, pose.leftArmDeg, s)
         val rightFollow = CharacterAngleSystem.computeShoulderFollowThrough(effectiveOrientation, pose.rightArmDeg, s)
 
+        fun drawHairBack() {
+            val hairBackBmp = slices[AtlasPartSlot.HAIR_BACK]
+            if (hairBackBmp != null && !hairBackBmp.isRecycled) {
+                applyPartBrightness(hairBackTx.brightness)
+                canvas.save()
+                canvas.translate(
+                    (headTx.dx + hairBackTx.dx) * headBoxW,
+                    -36f * s + (headTx.dy + hairBackTx.dy) * headBoxH - breath.verticalLiftNorm * 14f * s
+                )
+                canvas.rotate(headNodTotal + hairBackTx.rotationDeltaDeg)
+                canvas.scale(hairBackTx.scaleX, hairBackTx.scaleY)
+                drawBitmapAnchored(canvas, hairBackBmp, 74f * s, 74f * s, 0.50f, 0.78f, paint, scratch.dst)
+                canvas.restore()
+                paint.colorFilter = baseTintFilter
+            }
+        }
+
         fun drawLeftAtlasArm() {
+            val fx = limbFX.leftArm
+            val effUpper = if (limbFX.frontBackArmFxApplied) {
+                (pose.leftArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
+            } else {
+                pose.leftArmDeg + limbFX.armRestCompensationDeg * 0.25f
+            }
+            val effLower = if (limbFX.frontBackArmFxApplied) {
+                (pose.leftForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
+            } else {
+                pose.leftForearmDeg
+            }
+            applyPartBrightness(fx.brightness)
             drawArmChain(
                 canvas = canvas,
-                originX = -shoulderSpread + leftFollow.offsetX,
-                originY = -28f * s + leftFollow.offsetY,
-                upperDeg = pose.leftArmDeg,
-                lowerDeg = pose.leftForearmDeg,
+                originX = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s,
+                originY = -28f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                upperDeg = effUpper,
+                lowerDeg = effLower,
                 upperBmp = slices[AtlasPartSlot.L_UPPER_ARM],
                 lowerBmp = slices[AtlasPartSlot.L_LOWER_ARM],
                 handBmp = resolveHandBitmap(slices, handPose, isLeft = true),
@@ -163,17 +253,32 @@ object SpriteAtlasRigRenderer {
                 propScale = propScale,
                 swayDeg = pose.propSwayDeg,
                 swayOffsetX = pose.propSwayOffsetX * s,
-                swayOffsetY = pose.propSwayOffsetY * s
+                swayOffsetY = pose.propSwayOffsetY * s,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY
             )
+            paint.colorFilter = baseTintFilter
         }
 
         fun drawRightAtlasArm() {
+            val fx = limbFX.rightArm
+            val effUpper = if (limbFX.frontBackArmFxApplied) {
+                (pose.rightArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
+            } else {
+                pose.rightArmDeg + limbFX.armRestCompensationDeg * 0.25f
+            }
+            val effLower = if (limbFX.frontBackArmFxApplied) {
+                (pose.rightForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
+            } else {
+                pose.rightForearmDeg
+            }
+            applyPartBrightness(fx.brightness)
             drawArmChain(
                 canvas = canvas,
-                originX = shoulderSpread + rightFollow.offsetX,
-                originY = -28f * s + rightFollow.offsetY,
-                upperDeg = pose.rightArmDeg,
-                lowerDeg = pose.rightForearmDeg,
+                originX = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s,
+                originY = -28f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                upperDeg = effUpper,
+                lowerDeg = effLower,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],
                 lowerBmp = slices[AtlasPartSlot.R_LOWER_ARM],
                 handBmp = resolveHandBitmap(slices, handPose, isLeft = false),
@@ -187,275 +292,373 @@ object SpriteAtlasRigRenderer {
                 propScale = propScale,
                 swayDeg = pose.propSwayDeg,
                 swayOffsetX = pose.propSwayOffsetX * s,
-                swayOffsetY = pose.propSwayOffsetY * s
+                swayOffsetY = pose.propSwayOffsetY * s,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY
             )
+            paint.colorFilter = baseTintFilter
         }
 
-        // 3. Back Limbs: Far Arm (if behind torso) + Back Leg (Left)
-        if (armLayering.leftArmBehindTorso) drawLeftAtlasArm()
-        if (armLayering.rightArmBehindTorso) drawRightAtlasArm()
-
-        drawLegChain(
-            canvas = canvas,
-            originX = -hipSpread,
-            originY = 18f * s,
-            upperDeg = pose.leftLegDeg,
-            lowerDeg = pose.leftKneeDeg,
-            upperBmp = slices[AtlasPartSlot.L_UPPER_LEG],
-            lowerBmp = slices[AtlasPartSlot.L_LOWER_LEG],
-            s = s,
-            paint = paint,
-            scratch = scratch,
-            alphaInt = alphaInt,
-            showGuide = showGuide
-        )
-
-        // 4. Front Leg (Right) - drawn behind lower hem of torso or layered smoothly
-        drawLegChain(
-            canvas = canvas,
-            originX = hipSpread,
-            originY = 18f * s,
-            upperDeg = pose.rightLegDeg,
-            lowerDeg = pose.rightKneeDeg,
-            upperBmp = slices[AtlasPartSlot.R_UPPER_LEG],
-            lowerBmp = slices[AtlasPartSlot.R_LOWER_LEG],
-            s = s,
-            paint = paint,
-            scratch = scratch,
-            alphaInt = alphaInt,
-            showGuide = showGuide
-        )
-
-        // 5. CHEST_BODY (body root)
-        val bodyBmp = slices[AtlasPartSlot.CHEST_BODY]
-        if (bodyBmp != null && !bodyBmp.isRecycled) {
-            val bodyW = if (isBackSide) 52f * s else 66f * s
-            drawBitmapAnchored(canvas, bodyBmp, bodyW, 66f * s, 0.50f, 0.56f, paint, scratch.dst)
-        } else if (showGuide) {
-            drawGhostCapsule(canvas, 0f, -6f * s, if (isBackSide) 36f * s else 50f * s, 58f * s, 0x4438BDF8, alphaInt, scratch)
-        }
-
-        // 6. HEAD + Facial Feature Stack + HAIR_FRONT + ACCESSORY
-        // Anchored directly to CHEST_BODY's top-neck pivot (-36f * s) so chin/neck never detaches from torso
-        canvas.save()
-        canvas.translate(0f, -36f * s)
-        canvas.rotate(headNodTotal)
-
-        val headBmp = slices[AtlasPartSlot.HEAD]
-        if (headBmp != null && !headBmp.isRecycled) {
-            drawBitmapAnchored(canvas, headBmp, 64f * s, 68f * s, 0.50f, 0.86f, paint, scratch.dst)
-        } else if (showGuide) {
-            drawGhostHead(canvas, s, alphaInt, scratch)
-        }
-
-        val eyeY = -27f * s
-        val eyeOffsets = if (isBackSide) {
-            listOf(faceShiftX)
-        } else if (isThreeQuarter) {
-            listOf(-8f * s + faceShiftX, 11f * s + faceShiftX)
-        } else {
-            listOf(-11f * s, 11f * s)
-        }
-
-        if (!skipFaceOverlays && !isBackView) {
-            // Eyes (Eye White -> Eyeball -> Eyelid / Organic Asymmetric Blink & Squint)
-            val eyeWhite = slices[AtlasPartSlot.EYE_WHITE]?.takeIf { !it.isRecycled }
-            val eyeball = slices[AtlasPartSlot.EYEBALL]?.takeIf { !it.isRecycled }
-            val eyelid = slices[AtlasPartSlot.EYELID]?.takeIf { !it.isRecycled }
-            val hasAnyEyeSlice = eyeWhite != null || eyeball != null || eyelid != null
-
-            if (hasAnyEyeSlice) {
-                eyeOffsets.forEachIndexed { idx, ex ->
-                    val isRightEye = idx == 1 || (isBackSide && idx == 0)
-                    val eyeClosed = when {
-                        blinkOverride != null -> blinkOverride
-                        organicFace != null -> if (isRightEye) organicFace.isBlinkingRight else organicFace.isBlinkingLeft
-                        else -> isBlinking
-                    }
-                    val lidClose = when {
-                        eyeClosed -> 1f
-                        organicFace != null -> if (isRightEye) organicFace.rightEyelidClose else organicFace.leftEyelidClose
-                        else -> 0f
-                    }
-                    val eyeOpenScaleY = when {
-                        organicFace != null -> (if (isRightEye) organicFace.rightEyeOpenness else organicFace.leftEyeOpenness).coerceIn(0.20f, 1.38f)
-                        else -> 1f
-                    }
-                    val happyArc = organicFace?.happyEyeArc ?: 0f
-
-                    canvas.save()
-                    canvas.translate(ex, eyeY)
-                    if (eyeClosed) {
-                        if (eyelid != null) {
-                            // Subtle upward curve tilt when laughing/winking vs relaxed flat blink
-                            val closedY = if (happyArc > 0.5f) -1.2f * s else 0.6f * s
-                            canvas.translate(0f, closedY)
-                            drawBitmapAnchored(canvas, eyelid, 16.5f * s, 9.2f * s, 0.50f, 0.50f, paint, scratch.dst)
-                        } else if (eyeWhite != null || eyeball != null) {
-                            scratch.guideStroke.color = Color.argb(alphaInt, 24, 24, 36)
-                            scratch.guideStroke.strokeWidth = 2.4f * s
-                            if (happyArc > 0.45f) {
-                                scratch.dst.set(-5.8f * s, -3.2f * s, 5.8f * s, 3.6f * s)
-                                canvas.drawArc(scratch.dst, 195f, 150f, false, scratch.guideStroke)
-                            } else {
-                                canvas.drawLine(-6f * s, 0f, 6f * s, 0f, scratch.guideStroke)
-                            }
-                        }
-                    } else {
-                        if (eyeWhite != null) {
-                            canvas.save()
-                            canvas.scale(1f, eyeOpenScaleY)
-                            drawBitmapAnchored(canvas, eyeWhite, 15f * s, 12f * s, 0.50f, 0.50f, paint, scratch.dst)
-                            canvas.restore()
-                        }
-                        if (eyeball != null) {
-                            val baseLookX = if (isThreeQuarter || isBackSide) 1.5f * s else 0f
-                            val lookX = baseLookX + (organicFace?.eyeLookX ?: 0f) * 2.4f * s
-                            val lookY = (organicFace?.eyeLookY ?: 0f) * 1.8f * s
-                            val pScale = (organicFace?.pupilScale ?: 1f).coerceIn(0.72f, 1.24f)
-                            canvas.save()
-                            canvas.translate(lookX, lookY)
-                            canvas.scale(pScale, pScale * eyeOpenScaleY.coerceAtMost(1.05f))
-                            drawBitmapAnchored(canvas, eyeball, 9.5f * s, 9.5f * s, 0.50f, 0.50f, paint, scratch.dst)
-                            canvas.restore()
-                        }
-                        if (eyelid != null) {
-                            // Smooth eyelid descent as lidClose increases (relaxed squint/angry/sleepy)
-                            val lidY = (-4.8f + lidClose * 4.2f) * s
-                            val lidH = (6.4f + lidClose * 3.4f) * s
-                            canvas.save()
-                            canvas.translate(0f, lidY)
-                            drawBitmapAnchored(canvas, eyelid, 16f * s, lidH, 0.50f, 0.50f, paint, scratch.dst)
-                            canvas.restore()
-                        }
-                    }
-                    canvas.restore()
-                }
-            }
-        }
-
-        // Animated Tears FX anchored beneath Sprite Atlas eye coordinates (works even when faceBakedInHead is true!)
-        if (!isBackView && tearsConfig.isActive) {
-            val tearAnchors = eyeOffsets.mapIndexed { idx, ex ->
-                val sideSign = if (isBackSide) 1f else if (idx == 0) -1f else 1f
-                ClipVisualFxEngine.TearEyeAnchor(
-                    x = ex,
-                    y = eyeY + 5.2f * s,
-                    sideSign = sideSign
-                )
-            }
-            ClipVisualFxEngine.drawTearsAtEyes(
+        fun drawLeftAtlasLeg() {
+            val fx = limbFX.leftLeg
+            applyPartBrightness(fx.brightness)
+            // Guardrail #7: Preserve consistent shoe facing direction across all 5 angles
+            val footMirror = if (p3dActive && effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK) -1f else 1f
+            drawLegChain(
                 canvas = canvas,
-                config = tearsConfig,
-                eyeAnchors = tearAnchors,
-                scale = s * 1.15f,
-                globalFrame = globalFrame,
-                fps = fps,
+                originX = -hipSpread,
+                originY = 18f * s,
+                upperDeg = pose.leftLegDeg,
+                lowerDeg = pose.leftKneeDeg,
+                upperBmp = slices[AtlasPartSlot.L_UPPER_LEG],
+                lowerBmp = slices[AtlasPartSlot.L_LOWER_LEG],
+                s = s,
+                paint = paint,
+                scratch = scratch,
                 alphaInt = alphaInt,
-                seed = clipSeed
+                showGuide = showGuide,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY,
+                lowerMirrorX = footMirror
             )
+            paint.colorFilter = baseTintFilter
         }
 
-        if (!skipFaceOverlays && !isBackView) {
-
-            // Eyebrow Expression Swap (automatic slot selection + organic asymmetric lift & tilt)
-            val browBmp = resolveEyebrowBitmap(
-                slices = slices,
-                expression = organicFace?.resolvedExpression ?: pose.facialExpression,
-                happySmile = pose.happySmile,
-                browSlotOverride = organicFace?.resolvedBrowSlot
+        fun drawRightAtlasLeg() {
+            val fx = limbFX.rightLeg
+            applyPartBrightness(fx.brightness)
+            val footMirror = if (p3dActive && effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK) -1f else 1f
+            drawLegChain(
+                canvas = canvas,
+                originX = hipSpread,
+                originY = 18f * s,
+                upperDeg = pose.rightLegDeg,
+                lowerDeg = pose.rightKneeDeg,
+                upperBmp = slices[AtlasPartSlot.R_UPPER_LEG],
+                lowerBmp = slices[AtlasPartSlot.R_LOWER_LEG],
+                s = s,
+                paint = paint,
+                scratch = scratch,
+                alphaInt = alphaInt,
+                showGuide = showGuide,
+                limbScaleX = fx.scaleX,
+                limbScaleY = fx.scaleY,
+                lowerMirrorX = footMirror
             )
-            if (browBmp != null && !browBmp.isRecycled) {
-                val baseBrowY = -37f * s
-                val leftLiftY = -(organicFace?.leftBrowLift ?: 0f) * 3.2f * s
-                val rightLiftY = -(organicFace?.rightBrowLift ?: 0f) * 3.2f * s
-                val leftTilt = (organicFace?.leftBrowTiltDeg ?: 0f) * 0.55f
-                val rightTilt = -(organicFace?.rightBrowTiltDeg ?: 0f) * 0.55f
-                if (isBackSide) {
-                    canvas.save()
-                    canvas.translate(faceShiftX, baseBrowY + rightLiftY)
-                    canvas.rotate(rightTilt)
-                    drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
-                    canvas.restore()
+            paint.colorFilter = baseTintFilter
+        }
+
+        fun drawTorsoPart() {
+            val bodyBmp = slices[AtlasPartSlot.CHEST_BODY]
+            canvas.save()
+            if (p3dActive) {
+                canvas.translate(torsoTx.dx * 48f * s, torsoTx.dy * 48f * s)
+                canvas.rotate(torsoTx.rotationDeltaDeg)
+                canvas.scale(torsoTx.scaleX, torsoTx.scaleY)
+            }
+            if (bodyBmp != null && !bodyBmp.isRecycled) {
+                val bodyW = if (isBackSide) 52f * s else 66f * s
+                drawBitmapAnchored(canvas, bodyBmp, bodyW, 66f * s, 0.50f, 0.56f, paint, scratch.dst)
+            } else if (showGuide) {
+                drawGhostCapsule(canvas, 0f, -6f * s, if (isBackSide) 36f * s else 50f * s, 58f * s, 0x4438BDF8, alphaInt, scratch)
+            }
+            canvas.restore()
+        }
+
+        fun drawHeadGroup() {
+            // Anchored directly to CHEST_BODY's top-neck pivot (-36f * s) so chin/neck never detaches from torso
+            canvas.save()
+            canvas.translate(
+                headTx.dx * headBoxW,
+                -36f * s + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
+            )
+            canvas.rotate(headNodTotal)
+
+            val headBmp = slices[AtlasPartSlot.HEAD]
+            if (headBmp != null && !headBmp.isRecycled) {
+                val useBakedMeshWarp = skipFaceOverlays && p3dActive &&
+                    (kotlin.math.abs(pseudo3D.headYawDeg) > 0.25f || kotlin.math.abs(pseudo3D.headPitchDeg) > 0.25f)
+                if (useBakedMeshWarp) {
+                    drawHeadBitmapMeshWarped(
+                        canvas = canvas,
+                        bmp = headBmp,
+                        boxW = headBoxW,
+                        boxH = headBoxH,
+                        pivotU = 0.50f,
+                        pivotV = 0.86f,
+                        pseudo3D = pseudo3D,
+                        paint = paint,
+                        verts = scratch.headMeshVerts
+                    )
                 } else {
                     canvas.save()
-                    canvas.translate(eyeOffsets.first(), baseBrowY + leftLiftY)
-                    canvas.rotate(leftTilt)
-                    drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                    if (p3dActive) {
+                        canvas.scale(headTx.scaleX, headTx.scaleY)
+                    }
+                    drawBitmapAnchored(canvas, headBmp, headBoxW, headBoxH, 0.50f, 0.86f, paint, scratch.dst)
                     canvas.restore()
+                }
+            } else if (showGuide) {
+                drawGhostHead(canvas, s, alphaInt, scratch)
+            }
 
+            val eyeY = -27f * s + eyeWhiteTx.dy * headBoxH
+            val eyeParallaxX = eyeWhiteTx.dx * headBoxW
+            val eyeOffsets = if (isBackSide) {
+                listOf(faceShiftX + eyeParallaxX)
+            } else if (isThreeQuarter) {
+                listOf(-8f * s + faceShiftX + eyeParallaxX, 11f * s + faceShiftX + eyeParallaxX)
+            } else {
+                listOf(-11f * s + eyeParallaxX, 11f * s + eyeParallaxX)
+            }
+
+            if (!skipFaceOverlays && !isBackView) {
+                // Eyes (Eye White -> Clipped Eyeball -> Eyelid / Organic Asymmetric Blink & Squint)
+                val eyeWhite = slices[AtlasPartSlot.EYE_WHITE]?.takeIf { !it.isRecycled }
+                val eyeball = slices[AtlasPartSlot.EYEBALL]?.takeIf { !it.isRecycled }
+                val eyelid = slices[AtlasPartSlot.EYELID]?.takeIf { !it.isRecycled }
+                val hasAnyEyeSlice = eyeWhite != null || eyeball != null || eyelid != null
+
+                if (hasAnyEyeSlice) {
+                    eyeOffsets.forEachIndexed { idx, ex ->
+                        val isRightEye = idx == 1 || (isBackSide && idx == 0)
+                        val eyeClosed = when {
+                            blinkOverride != null -> blinkOverride
+                            organicFace != null -> if (isRightEye) organicFace.isBlinkingRight else organicFace.isBlinkingLeft
+                            else -> isBlinking
+                        }
+                        val lidClose = when {
+                            eyeClosed -> 1f
+                            organicFace != null -> if (isRightEye) organicFace.rightEyelidClose else organicFace.leftEyelidClose
+                            else -> 0f
+                        }
+                        val eyeOpenScaleY = when {
+                            organicFace != null -> (if (isRightEye) organicFace.rightEyeOpenness else organicFace.leftEyeOpenness).coerceIn(0.20f, 1.38f)
+                            else -> 1f
+                        }
+                        val happyArc = organicFace?.happyEyeArc ?: 0f
+
+                        canvas.save()
+                        canvas.translate(ex, eyeY)
+                        if (p3dActive) {
+                            canvas.scale(eyeWhiteTx.scaleX, eyeWhiteTx.scaleY)
+                        }
+                        if (eyeClosed) {
+                            if (eyelid != null) {
+                                val closedY = if (happyArc > 0.5f) -1.2f * s else 0.6f * s
+                                canvas.translate(0f, closedY)
+                                drawBitmapAnchored(canvas, eyelid, 16.5f * s, 9.2f * s, 0.50f, 0.50f, paint, scratch.dst)
+                            } else if (eyeWhite != null || eyeball != null) {
+                                scratch.guideStroke.color = Color.argb(alphaInt, 24, 24, 36)
+                                scratch.guideStroke.strokeWidth = 2.4f * s
+                                if (happyArc > 0.45f) {
+                                    scratch.dst.set(-5.8f * s, -3.2f * s, 5.8f * s, 3.6f * s)
+                                    canvas.drawArc(scratch.dst, 195f, 150f, false, scratch.guideStroke)
+                                } else {
+                                    canvas.drawLine(-6f * s, 0f, 6f * s, 0f, scratch.guideStroke)
+                                }
+                            }
+                        } else {
+                            if (eyeWhite != null) {
+                                canvas.save()
+                                canvas.scale(1f, eyeOpenScaleY)
+                                drawBitmapAnchored(canvas, eyeWhite, 15f * s, 12f * s, 0.50f, 0.50f, paint, scratch.dst)
+                                canvas.restore()
+                            }
+                            if (eyeball != null) {
+                                val baseLookX = if (isThreeQuarter || isBackSide) 1.5f * s else 0f
+                                val extraP3dLookX = if (p3dActive) (eyeballTx.dx - eyeWhiteTx.dx) * headBoxW else 0f
+                                val extraP3dLookY = if (p3dActive) (eyeballTx.dy - eyeWhiteTx.dy) * headBoxH else 0f
+                                val lookX = baseLookX + (organicFace?.eyeLookX ?: 0f) * 2.4f * s + extraP3dLookX
+                                val lookY = (organicFace?.eyeLookY ?: 0f) * 1.8f * s + extraP3dLookY
+                                val pScale = (organicFace?.pupilScale ?: 1f).coerceIn(0.72f, 1.24f)
+                                canvas.save()
+                                // Clip eyeball cleanly inside eye_white oval when 2.5D parallax shifts gaze
+                                if (p3dActive && eyeWhite != null) {
+                                    scratch.dst.set(-7.5f * s, -6f * s * eyeOpenScaleY, 7.5f * s, 6f * s * eyeOpenScaleY)
+                                    scratch.eyeClipPath.reset()
+                                    scratch.eyeClipPath.addOval(scratch.dst, Path.Direction.CW)
+                                    canvas.clipPath(scratch.eyeClipPath)
+                                }
+                                canvas.translate(lookX, lookY)
+                                canvas.scale(pScale, pScale * eyeOpenScaleY.coerceAtMost(1.05f))
+                                drawBitmapAnchored(canvas, eyeball, 9.5f * s, 9.5f * s, 0.50f, 0.50f, paint, scratch.dst)
+                                canvas.restore()
+                            }
+                            if (eyelid != null) {
+                                val lidY = (-4.8f + lidClose * 4.2f) * s + (eyelidTx.dy - eyeWhiteTx.dy) * headBoxH
+                                val lidH = (6.4f + lidClose * 3.4f) * s
+                                canvas.save()
+                                canvas.translate(0f, lidY)
+                                drawBitmapAnchored(canvas, eyelid, 16f * s, lidH, 0.50f, 0.50f, paint, scratch.dst)
+                                canvas.restore()
+                            }
+                        }
+                        canvas.restore()
+                    }
+                }
+            }
+
+            // Animated Tears FX anchored beneath 2.5D-shifted Sprite Atlas eye coordinates (works even when faceBakedInHead is true!)
+            if (!isBackView && tearsConfig.isActive) {
+                val tearAnchors = eyeOffsets.mapIndexed { idx, ex ->
+                    val sideSign = if (isBackSide) 1f else if (idx == 0) -1f else 1f
+                    ClipVisualFxEngine.TearEyeAnchor(
+                        x = ex,
+                        y = eyeY + 5.2f * s,
+                        sideSign = sideSign
+                    )
+                }
+                ClipVisualFxEngine.drawTearsAtEyes(
+                    canvas = canvas,
+                    config = tearsConfig,
+                    eyeAnchors = tearAnchors,
+                    scale = s * 1.15f,
+                    globalFrame = globalFrame,
+                    fps = fps,
+                    alphaInt = alphaInt,
+                    seed = clipSeed
+                )
+            }
+
+            if (!skipFaceOverlays && !isBackView) {
+                // Eyebrow Expression Swap (automatic slot selection + organic asymmetric lift & tilt + 2.5D parallax)
+                val browBmp = resolveEyebrowBitmap(
+                    slices = slices,
+                    expression = organicFace?.resolvedExpression ?: pose.facialExpression,
+                    happySmile = pose.happySmile,
+                    browSlotOverride = organicFace?.resolvedBrowSlot
+                )
+                if (browBmp != null && !browBmp.isRecycled) {
+                    val baseBrowY = -37f * s + browTx.dy * headBoxH
+                    val browExtraX = (browTx.dx - eyeWhiteTx.dx) * headBoxW
+                    val leftLiftY = -(organicFace?.leftBrowLift ?: 0f) * 3.2f * s
+                    val rightLiftY = -(organicFace?.rightBrowLift ?: 0f) * 3.2f * s
+                    val leftTilt = (organicFace?.leftBrowTiltDeg ?: 0f) * 0.55f
+                    val rightTilt = -(organicFace?.rightBrowTiltDeg ?: 0f) * 0.55f
+                    if (isBackSide) {
+                        canvas.save()
+                        canvas.translate(faceShiftX + browTx.dx * headBoxW, baseBrowY + rightLiftY)
+                        canvas.rotate(rightTilt)
+                        canvas.scale(browTx.scaleX, browTx.scaleY)
+                        drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                        canvas.restore()
+                    } else {
+                        canvas.save()
+                        canvas.translate(eyeOffsets.first() + browExtraX, baseBrowY + leftLiftY)
+                        canvas.rotate(leftTilt)
+                        canvas.scale(browTx.scaleX, browTx.scaleY)
+                        drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                        canvas.restore()
+
+                        canvas.save()
+                        canvas.translate(eyeOffsets.last() + browExtraX, baseBrowY + rightLiftY)
+                        canvas.rotate(rightTilt)
+                        canvas.scale(-browTx.scaleX, browTx.scaleY)
+                        drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                        canvas.restore()
+                    }
+                }
+
+                // Mouth / Lips Expression & Talking Lip-Sync + 2.5D forward-Z parallax
+                val effectiveMouthSlot = mouthSlotOverride ?: organicFace?.resolvedMouthSlot
+                val effectiveMouthOpen = organicFace?.mouthOpen ?: pose.mouthOpen
+                val mouthBmp = resolveMouthBitmap(
+                    slices = slices,
+                    expression = organicFace?.resolvedExpression ?: pose.facialExpression,
+                    mouthOpen = effectiveMouthOpen,
+                    happySmile = pose.happySmile,
+                    mouthSlotOverride = effectiveMouthSlot
+                )
+                if (mouthBmp != null && !mouthBmp.isRecycled) {
                     canvas.save()
-                    canvas.translate(eyeOffsets.last(), baseBrowY + rightLiftY)
-                    canvas.rotate(rightTilt)
-                    canvas.scale(-1f, 1f)
-                    drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                    val cheekLiftY = -(organicFace?.cheekSquint ?: 0f) * 0.9f * s
+                    canvas.translate(
+                        faceShiftX * 0.85f + lipTx.dx * headBoxW,
+                        -11.5f * s + cheekLiftY + lipTx.dy * headBoxH
+                    )
+                    val sxMouth = (organicFace?.mouthScaleX ?: 1f) * lipTx.scaleX
+                    val syMouth = (organicFace?.mouthScaleY ?: if (mouthSlotOverride == null && pose.mouthOpen > 0.15f) {
+                        1f + pose.mouthOpen * 0.35f
+                    } else 1f) * lipTx.scaleY
+                    canvas.scale(sxMouth, syMouth)
+                    drawBitmapAnchored(canvas, mouthBmp, 20f * s, 13f * s, 0.50f, 0.50f, paint, scratch.dst)
                     canvas.restore()
                 }
             }
 
-            // Mouth / Lips Expression & Talking Lip-Sync (automatic slot selection + volume-preserving squash/stretch)
-            val effectiveMouthSlot = mouthSlotOverride ?: organicFace?.resolvedMouthSlot
-            val effectiveMouthOpen = organicFace?.mouthOpen ?: pose.mouthOpen
-            val mouthBmp = resolveMouthBitmap(
-                slices = slices,
-                expression = organicFace?.resolvedExpression ?: pose.facialExpression,
-                mouthOpen = effectiveMouthOpen,
-                happySmile = pose.happySmile,
-                mouthSlotOverride = effectiveMouthSlot
-            )
-            if (mouthBmp != null && !mouthBmp.isRecycled) {
+            // HAIR_FRONT & ACCESSORY (on top of head & face with 0.08s phase-lagged secondary sway)
+            val hairFrontBmp = slices[AtlasPartSlot.HAIR_FRONT]
+            if (hairFrontBmp != null && !hairFrontBmp.isRecycled) {
                 canvas.save()
-                val cheekLiftY = -(organicFace?.cheekSquint ?: 0f) * 0.9f * s
-                canvas.translate(faceShiftX * 0.85f, -11.5f * s + cheekLiftY)
-                val sxMouth = organicFace?.mouthScaleX ?: 1f
-                val syMouth = organicFace?.mouthScaleY ?: if (mouthSlotOverride == null && pose.mouthOpen > 0.15f) {
-                    1f + pose.mouthOpen * 0.35f
-                } else 1f
-                canvas.scale(sxMouth, syMouth)
-                drawBitmapAnchored(canvas, mouthBmp, 20f * s, 13f * s, 0.50f, 0.50f, paint, scratch.dst)
+                canvas.translate(hairFrontTx.dx * headBoxW, -37f * s + hairFrontTx.dy * headBoxH)
+                if (hairFrontTx.rotationDeltaDeg != 0f) {
+                    canvas.rotate(hairFrontTx.rotationDeltaDeg)
+                }
+                canvas.scale(hairFrontTx.scaleX, hairFrontTx.scaleY)
+                drawBitmapAnchored(canvas, hairFrontBmp, 72f * s, 54f * s, 0.50f, 0.50f, paint, scratch.dst)
                 canvas.restore()
             }
-        }
 
-        // 7. HAIR_FRONT & ACCESSORY (on top of head & face)
-        val hairFrontBmp = slices[AtlasPartSlot.HAIR_FRONT]
-        if (hairFrontBmp != null && !hairFrontBmp.isRecycled) {
-            canvas.save()
-            canvas.translate(0f, -37f * s)
-            drawBitmapAnchored(canvas, hairFrontBmp, 72f * s, 54f * s, 0.50f, 0.50f, paint, scratch.dst)
-            canvas.restore()
-        }
-
-        val accBmp = slices[AtlasPartSlot.ACCESSORY]
-        if (accBmp != null && !accBmp.isRecycled) {
-            canvas.save()
-            canvas.translate(0f, -49f * s)
-            if (pose.accessoryFlutterDeg != 0f) {
-                canvas.rotate(pose.accessoryFlutterDeg * 0.25f)
+            val accBmp = slices[AtlasPartSlot.ACCESSORY]
+            if (accBmp != null && !accBmp.isRecycled) {
+                canvas.save()
+                canvas.translate(accTx.dx * headBoxW, -49f * s + accTx.dy * headBoxH)
+                val accRot = pose.accessoryFlutterDeg * 0.25f + accTx.rotationDeltaDeg
+                if (accRot != 0f) {
+                    canvas.rotate(accRot)
+                }
+                canvas.scale(accTx.scaleX, accTx.scaleY)
+                drawBitmapAnchored(canvas, accBmp, 64f * s, 44f * s, 0.50f, 0.72f, paint, scratch.dst)
+                canvas.restore()
             }
-            drawBitmapAnchored(canvas, accBmp, 64f * s, 44f * s, 0.50f, 0.72f, paint, scratch.dst)
-            canvas.restore()
+
+            // Head-socket Stage Prop
+            if (propType != CharacterPropType.NONE && propAttachment == PropAttachmentPoint.HEAD) {
+                canvas.save()
+                canvas.translate(accTx.dx * headBoxW, -51f * s + accTx.dy * headBoxH)
+                PropAndModularChartRenderer.drawPropAtSocket(
+                    canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg * 0.78f, alphaInt,
+                    pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
+                )
+                canvas.restore()
+            }
+
+            canvas.restore() // restore head bone
         }
 
-        // Head-socket Stage Prop
-        if (propType != CharacterPropType.NONE && propAttachment == PropAttachmentPoint.HEAD) {
-            canvas.save()
-            canvas.translate(0f, -51f * s)
-            PropAndModularChartRenderer.drawPropAtSocket(
-                canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg * 0.78f, alphaInt,
-                pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
-            )
-            canvas.restore()
+        if (p3dActive) {
+            // Exact 5-angle 2.5D Z-order (Guardrails #2 & #6 — zero mid-stride arm popping, LEFT-near 3/4 BACK)
+            drawHairBack()
+            for (layer in limbFX.layerOrder) {
+                when (layer) {
+                    Pseudo3DPartLayer.L_LEG -> drawLeftAtlasLeg()
+                    Pseudo3DPartLayer.R_LEG -> drawRightAtlasLeg()
+                    Pseudo3DPartLayer.L_ARM -> drawLeftAtlasArm()
+                    Pseudo3DPartLayer.R_ARM -> drawRightAtlasArm()
+                    Pseudo3DPartLayer.NECK -> Unit
+                    Pseudo3DPartLayer.TORSO -> drawTorsoPart()
+                    Pseudo3DPartLayer.BODY_ACC -> Unit
+                    Pseudo3DPartLayer.HEAD -> drawHeadGroup()
+                }
+            }
+        } else {
+            // 100% Backward-compatible legacy Z-order when Pseudo-3D is disabled (Guardrail #8)
+            drawHairBack()
+            if (armLayering.leftArmBehindTorso) drawLeftAtlasArm()
+            if (armLayering.rightArmBehindTorso) drawRightAtlasArm()
+            drawLeftAtlasLeg()
+            drawRightAtlasLeg()
+            drawTorsoPart()
+            drawHeadGroup()
+            if (!armLayering.leftArmBehindTorso) drawLeftAtlasArm()
+            if (!armLayering.rightArmBehindTorso) drawRightAtlasArm()
         }
-
-        canvas.restore() // restore head bone
-
-        // 8. Front / Forward-Swinging Arms drawn cleanly in front of chest_body
-        if (!armLayering.leftArmBehindTorso) drawLeftAtlasArm()
-        if (!armLayering.rightArmBehindTorso) drawRightAtlasArm()
 
         paint.colorFilter = null
     }
+
+        // (Legacy lines 260..458 moved cleanly into drawHeadGroup() above)
 
     private fun drawArmChain(
         canvas: Canvas,
@@ -476,13 +679,18 @@ object SpriteAtlasRigRenderer {
         propScale: Float,
         swayDeg: Float,
         swayOffsetX: Float = 0f,
-        swayOffsetY: Float = 0f
+        swayOffsetY: Float = 0f,
+        limbScaleX: Float = 1f,
+        limbScaleY: Float = 1f
     ) {
         val upperLen = 28f * s
         val lowerLen = 25f * s
 
         canvas.save()
         canvas.translate(originX, originY)
+        if (limbScaleX != 1f || limbScaleY != 1f) {
+            canvas.scale(limbScaleX, limbScaleY)
+        }
         canvas.rotate(upperDeg)
 
         if (upperBmp != null && !upperBmp.isRecycled) {
@@ -529,13 +737,19 @@ object SpriteAtlasRigRenderer {
         paint: Paint,
         scratch: DrawScratch,
         alphaInt: Int,
-        showGuide: Boolean
+        showGuide: Boolean,
+        limbScaleX: Float = 1f,
+        limbScaleY: Float = 1f,
+        lowerMirrorX: Float = 1f
     ) {
         val upperLen = 33f * s
         val lowerLen = 34f * s
 
         canvas.save()
         canvas.translate(originX, originY)
+        if (limbScaleX != 1f || limbScaleY != 1f) {
+            canvas.scale(limbScaleX, limbScaleY)
+        }
         canvas.rotate(upperDeg)
 
         if (upperBmp != null && !upperBmp.isRecycled) {
@@ -548,7 +762,14 @@ object SpriteAtlasRigRenderer {
         canvas.rotate(lowerDeg)
 
         if (lowerBmp != null && !lowerBmp.isRecycled) {
-            drawBitmapAnchored(canvas, lowerBmp, 24f * s, lowerLen * 1.25f, 0.50f, 0.14f, paint, scratch.dst)
+            if (lowerMirrorX < 0f) {
+                canvas.save()
+                canvas.scale(-1f, 1f)
+                drawBitmapAnchored(canvas, lowerBmp, 24f * s, lowerLen * 1.25f, 0.50f, 0.14f, paint, scratch.dst)
+                canvas.restore()
+            } else {
+                drawBitmapAnchored(canvas, lowerBmp, 24f * s, lowerLen * 1.25f, 0.50f, 0.14f, paint, scratch.dst)
+            }
         } else if (showGuide) {
             drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 13f * s, lowerLen, 0x35A78BFA, alphaInt, scratch)
         }
@@ -648,6 +869,41 @@ object SpriteAtlasRigRenderer {
         val top = -drawH * pivotV
         dst.set(left, top, left + drawW, top + drawH)
         canvas.drawBitmap(bmp, null, dst, paint)
+    }
+
+    /**
+     * Zero-allocation 3×3 Canvas.drawBitmapMesh spherical head warp for `faceBakedInHead == true`
+     * atlas characters. Preserves crisp head edges with zero vertical skewY shear.
+     */
+    private fun drawHeadBitmapMeshWarped(
+        canvas: Canvas,
+        bmp: Bitmap,
+        boxW: Float,
+        boxH: Float,
+        pivotU: Float,
+        pivotV: Float,
+        pseudo3D: Pseudo3DConfig,
+        paint: Paint,
+        verts: FloatArray
+    ) {
+        val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+        val boxAspect = boxW / boxH.coerceAtLeast(1f)
+        val drawW: Float
+        val drawH: Float
+        if (aspect > boxAspect) {
+            drawW = boxW
+            drawH = boxW / aspect
+        } else {
+            drawH = boxH
+            drawW = boxH * aspect
+        }
+        val left = -drawW * pivotU
+        val top = -drawH * pivotV
+        Pseudo3DRigEngine.fillHeadMeshVertices(drawW, drawH, pseudo3D, verts)
+        canvas.save()
+        canvas.translate(left, top)
+        canvas.drawBitmapMesh(bmp, 3, 3, verts, 0, null, 0, paint)
+        canvas.restore()
     }
 
     private fun drawGhostCapsule(

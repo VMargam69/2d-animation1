@@ -1,0 +1,1010 @@
+package com.example.engine
+
+import com.example.model.AnimationPresetType
+import com.example.model.CharacterOrientation
+import com.example.model.Pseudo3DConfig
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+
+/**
+ * Canonical skeletal layer buckets for 5-angle 2.5D depth sorting.
+ */
+enum class Pseudo3DPartLayer {
+    L_LEG,
+    L_ARM,
+    R_LEG,
+    R_ARM,
+    NECK,
+    TORSO,
+    BODY_ACC,
+    HEAD
+}
+
+/**
+ * Deterministic per-slot 2.5D transform output.
+ * [skewY] is strictly kept at `0f` (Guardrail #1: Zero whole-body or head skewY shear).
+ */
+data class Pseudo3DSlotTransform(
+    val dx: Float = 0f,
+    val dy: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val rotationDeltaDeg: Float = 0f,
+    val skewY: Float = 0f,
+    val brightness: Float = 1f,
+    val zDepthBias: Float = 0f
+) {
+    companion object {
+        val IDENTITY = Pseudo3DSlotTransform()
+    }
+}
+
+/**
+ * Smooth 3.2-second breathing oscillator output for chest expansion and shoulder lift.
+ */
+data class Pseudo3DBreathingWave(
+    val chestScaleY: Float = 1f,
+    val verticalLiftNorm: Float = 0f,
+    val shoulderLiftNorm: Float = 0f
+) {
+    companion object {
+        val NEUTRAL = Pseudo3DBreathingWave()
+    }
+}
+
+/**
+ * Per-limb 2.5D perspective, brightness, and biomechanics transform.
+ */
+data class Pseudo3DLimbDepthState(
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val brightness: Float = 1f,
+    val upperArmAngleDeg: Float = 0f,
+    val lowerArmAngleDeg: Float = 0f,
+    val kneeBendDeg: Float = 0f,
+    val depthSign: Float = 0f
+) {
+    companion object {
+        val NEUTRAL = Pseudo3DLimbDepthState()
+    }
+}
+
+/**
+ * Complete 5-angle biomechanics and depth-shading snapshot for a single animation frame.
+ * Enforces all 8 Anti-Bug Guardrails deterministically.
+ */
+data class Pseudo3DLimbFX(
+    val leftArm: Pseudo3DLimbDepthState = Pseudo3DLimbDepthState.NEUTRAL,
+    val rightArm: Pseudo3DLimbDepthState = Pseudo3DLimbDepthState.NEUTRAL,
+    val leftLeg: Pseudo3DLimbDepthState = Pseudo3DLimbDepthState.NEUTRAL,
+    val rightLeg: Pseudo3DLimbDepthState = Pseudo3DLimbDepthState.NEUTRAL,
+    val facingDir: Float = 1f,
+    val layerOrder: List<Pseudo3DPartLayer> = Pseudo3DRigEngine.layerOrderFor(CharacterOrientation.FRONT),
+    val headCounterRotDeg: Float = 0f,
+    val rootSkewY: Float = 0f,
+    val headSkewY: Float = 0f,
+    val armRestCompensationDeg: Float = 0f,
+    val frontBackArmFxApplied: Boolean = false,
+    val leftFootFacingSign: Float = -1f,
+    val rightFootFacingSign: Float = 1f
+)
+
+/**
+ * Dynamic 3D ground contact shadow parameters derived from hip shift, vertical lift, and light angle.
+ */
+data class Pseudo3DGroundShadowParams(
+    val offsetXRatio: Float = 0f,
+    val offsetYRatio: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val alphaMultiplier: Float = 1f
+) {
+    companion object {
+        val NEUTRAL = Pseudo3DGroundShadowParams()
+    }
+}
+
+/**
+ * 100% Pure-Kotlin Live2D-Style 2.5D Pseudo-3D Character Rigging & Biomechanics Engine.
+ *
+ * ZERO `android.*` imports — safe on JVM unit tests, Compose preview, Canvas draw threads, and MP4 export.
+ * All outputs are 100% deterministic functions of `(config, orientation, phase, timeSec)`.
+ */
+object Pseudo3DRigEngine {
+
+    private const val TWO_PI = (PI * 2.0).toFloat()
+    private const val BREATH_PERIOD_SEC = 3.2f
+    private const val HYSTERESIS_DEG = 4.0f
+
+    // Exact 5-angle layer ordering (Guardrails #2 & #6 — never swaps arms over torso mid-stride in FRONT/BACK,
+    // and enforces LEFT-near ordering in THREE_QUARTER_BACK).
+    private val ORDER_SIDE = listOf(
+        Pseudo3DPartLayer.L_LEG,
+        Pseudo3DPartLayer.L_ARM,
+        Pseudo3DPartLayer.R_LEG,
+        Pseudo3DPartLayer.NECK,
+        Pseudo3DPartLayer.TORSO,
+        Pseudo3DPartLayer.BODY_ACC,
+        Pseudo3DPartLayer.HEAD,
+        Pseudo3DPartLayer.R_ARM
+    )
+
+    private val ORDER_THREE_QUARTER_FRONT = listOf(
+        Pseudo3DPartLayer.L_ARM,
+        Pseudo3DPartLayer.L_LEG,
+        Pseudo3DPartLayer.R_LEG,
+        Pseudo3DPartLayer.NECK,
+        Pseudo3DPartLayer.TORSO,
+        Pseudo3DPartLayer.BODY_ACC,
+        Pseudo3DPartLayer.R_ARM,
+        Pseudo3DPartLayer.HEAD
+    )
+
+    private val ORDER_THREE_QUARTER_BACK = listOf(
+        Pseudo3DPartLayer.R_ARM,
+        Pseudo3DPartLayer.R_LEG,
+        Pseudo3DPartLayer.L_LEG,
+        Pseudo3DPartLayer.NECK,
+        Pseudo3DPartLayer.TORSO,
+        Pseudo3DPartLayer.BODY_ACC,
+        Pseudo3DPartLayer.L_ARM,
+        Pseudo3DPartLayer.HEAD
+    )
+
+    private val ORDER_FRONT = listOf(
+        Pseudo3DPartLayer.L_LEG,
+        Pseudo3DPartLayer.R_LEG,
+        Pseudo3DPartLayer.L_ARM,
+        Pseudo3DPartLayer.R_ARM,
+        Pseudo3DPartLayer.NECK,
+        Pseudo3DPartLayer.TORSO,
+        Pseudo3DPartLayer.BODY_ACC,
+        Pseudo3DPartLayer.HEAD
+    )
+
+    private val ORDER_BACK = listOf(
+        Pseudo3DPartLayer.HEAD,
+        Pseudo3DPartLayer.L_LEG,
+        Pseudo3DPartLayer.R_LEG,
+        Pseudo3DPartLayer.L_ARM,
+        Pseudo3DPartLayer.R_ARM,
+        Pseudo3DPartLayer.NECK,
+        Pseudo3DPartLayer.TORSO,
+        Pseudo3DPartLayer.BODY_ACC
+    )
+
+    /** Returns the canonical stable layer Z-order for any of the 5 viewing angles. */
+    fun layerOrderFor(orientation: CharacterOrientation): List<Pseudo3DPartLayer> = when (orientation) {
+        CharacterOrientation.SIDE -> ORDER_SIDE
+        CharacterOrientation.THREE_QUARTER_FRONT -> ORDER_THREE_QUARTER_FRONT
+        CharacterOrientation.THREE_QUARTER_BACK -> ORDER_THREE_QUARTER_BACK
+        CharacterOrientation.FRONT -> ORDER_FRONT
+        CharacterOrientation.BACK -> ORDER_BACK
+    }
+
+    /** Clamps all angles and strengths into safe physiological and rendering ranges. */
+    fun sanitize(config: Pseudo3DConfig): Pseudo3DConfig {
+        val rawAngle = config.rimLightAngleDeg
+        val wrappedAngle = if (rawAngle.isFinite()) {
+            ((rawAngle % 360f) + 360f) % 360f
+        } else {
+            35f
+        }
+        return config.copy(
+            headYawDeg = safeClamp(config.headYawDeg, -45f, 45f),
+            headPitchDeg = safeClamp(config.headPitchDeg, -30f, 30f),
+            bodyTurnDeg = safeClamp(config.bodyTurnDeg, -35f, 35f),
+            bodyLeanDeg = safeClamp(config.bodyLeanDeg, -20f, 20f),
+            depthParallaxStrength = safeClamp(config.depthParallaxStrength, 0f, 1f),
+            breathingAmount = safeClamp(config.breathingAmount, 0f, 1f),
+            secondarySwayAmount = safeClamp(config.secondarySwayAmount, 0f, 1f),
+            depthShadingStrength = safeClamp(config.depthShadingStrength, 0f, 1f),
+            rimLightIntensity = safeClamp(config.rimLightIntensity, 0f, 1f),
+            rimLightAngleDeg = wrappedAngle
+        )
+    }
+
+    /**
+     * Smooth 3.2-second cosine breathing wave (`±1.5%` chest scaleY and gentle vertical shoulder lift).
+     */
+    fun computeBreathingWave(
+        timeSec: Float,
+        breathingAmount: Float,
+        enabled: Boolean = true
+    ): Pseudo3DBreathingWave {
+        if (!enabled) return Pseudo3DBreathingWave.NEUTRAL
+        val amount = safeClamp(breathingAmount, 0f, 1f)
+        if (amount <= 0.001f) return Pseudo3DBreathingWave.NEUTRAL
+        val t = if (timeSec.isFinite()) timeSec else 0f
+        val wave = -cos(t * TWO_PI / BREATH_PERIOD_SEC) // -1..+1 smooth inhale/exhale
+        return Pseudo3DBreathingWave(
+            chestScaleY = 1f + 0.015f * amount * wave,
+            verticalLiftNorm = 0.012f * amount * wave,
+            shoulderLiftNorm = 0.010f * amount * wave
+        )
+    }
+
+    /**
+     * Normalizes both `"slot_eyeball"` and `"eyeball"` style identifiers to a canonical lowercase ID.
+     */
+    fun normalizeSlotId(slotId: String): String =
+        slotId.trim().lowercase().removePrefix("slot_")
+
+    /**
+     * Computes deterministic Live2D-style per-slot 2.5D parallax, width foreshortening,
+     * and phase-delayed secondary sway (0.08s front hair/acc, 0.14s back hair).
+     *
+     * Outputs `dx`/`dy` in head-width-normalized units (e.g., `dx = +0.10f` means +10% of head width).
+     * Enforces Guardrail #1 (`skewY == 0f` strictly) and Guardrail #8 (exact identity when disabled).
+     */
+    fun computeSlotTransform(
+        slotId: String,
+        angle: CharacterOrientation,
+        state: Pseudo3DConfig,
+        timeSec: Float
+    ): Pseudo3DSlotTransform {
+        if (!state.enabled) return Pseudo3DSlotTransform.IDENTITY
+        val cfg = sanitize(state)
+        val normSlot = normalizeSlotId(slotId)
+        val t = if (timeSec.isFinite()) timeSec else 0f
+
+        val normYaw = cfg.headYawDeg / 45f      // -1..+1
+        val normPitch = cfg.headPitchDeg / 30f  // -1..+1
+        val normBody = cfg.bodyTurnDeg / 35f    // -1..+1
+        val strength = cfg.depthParallaxStrength
+        val swayAmt = cfg.secondarySwayAmount
+        val shadeAmt = cfg.depthShadingStrength
+
+        val angleDepthScale = when (angle) {
+            CharacterOrientation.FRONT -> 1.0f
+            CharacterOrientation.THREE_QUARTER_FRONT -> 0.85f
+            CharacterOrientation.SIDE -> 0.55f
+            CharacterOrientation.THREE_QUARTER_BACK -> 0.75f
+            CharacterOrientation.BACK -> 0.65f
+        }
+
+        // Secondary sway oscillators with deterministic phase lags (0.08s front hair, 0.14s back hair)
+        val frontSway = sin((t - 0.08f) * 3.1f) * swayAmt
+        val backSway = sin((t - 0.14f) * 2.7f) * swayAmt
+        val breath = computeBreathingWave(t, cfg.breathingAmount, enabled = true)
+
+        // Base parallax travel magnitude (normalized to part/head reference size)
+        val maxShiftX = 0.24f * strength * angleDepthScale
+        val maxShiftY = 0.14f * strength * angleDepthScale
+
+        return when (normSlot) {
+            // Head base: subtle horizontal volume foreshortening, STRICTLY zero skewY
+            "head" -> {
+                val headScaleX = (1f - 0.12f * abs(normYaw) * strength).coerceIn(0.75f, 1.0f)
+                Pseudo3DSlotTransform(
+                    dx = normBody * 0.03f * strength,
+                    dy = normPitch * 0.025f * strength - breath.verticalLiftNorm * 0.4f,
+                    scaleX = headScaleX,
+                    scaleY = 1f,
+                    rotationDeltaDeg = 0f,
+                    skewY = 0f,
+                    brightness = 1f,
+                    zDepthBias = 0f
+                )
+            }
+
+            // Facial features (positive Z depth: +0.35..+0.60 -> move in +X when headYawDeg > 0)
+            "eyeball", "eye_white", "eyelid", "eye_closed", "brow_idle", "brow_angry", "brow_sad" -> {
+                val zDepth = when (normSlot) {
+                    "eyeball" -> 0.52f
+                    "eye_white", "eyelid", "eye_closed" -> 0.45f
+                    else -> 0.48f
+                }
+                val featScaleX = (1f - 0.10f * abs(normYaw) * strength).coerceIn(0.78f, 1.0f)
+                Pseudo3DSlotTransform(
+                    dx = normYaw * maxShiftX * zDepth,
+                    dy = normPitch * maxShiftY * zDepth,
+                    scaleX = featScaleX,
+                    scaleY = 1f,
+                    rotationDeltaDeg = 0f,
+                    skewY = 0f,
+                    brightness = 1f,
+                    zDepthBias = zDepth
+                )
+            }
+
+            // Nose / mouth / lips (most forward facial volume: +0.58..+0.65)
+            "lip_idle", "lip_happy", "lip_sad", "lip_talk_aa", "lip_talk_oo", "nose" -> {
+                val zDepth = if (normSlot == "nose") 0.65f else 0.58f
+                val featScaleX = (1f - 0.11f * abs(normYaw) * strength).coerceIn(0.76f, 1.0f)
+                Pseudo3DSlotTransform(
+                    dx = normYaw * maxShiftX * zDepth,
+                    dy = normPitch * maxShiftY * zDepth,
+                    scaleX = featScaleX,
+                    scaleY = 1f,
+                    rotationDeltaDeg = 0f,
+                    skewY = 0f,
+                    brightness = 1f,
+                    zDepthBias = zDepth
+                )
+            }
+
+            // Front hair & head accessories (positive Z depth + 0.08s delayed secondary sway)
+            "hair_front", "accessory" -> {
+                val zDepth = if (normSlot == "hair_front") 0.42f else 0.50f
+                val swayDx = (frontSway * 0.018f) + (normYaw * 0.015f * swayAmt)
+                val swayRot = frontSway * 2.4f + (-normYaw * 1.8f * swayAmt)
+                Pseudo3DSlotTransform(
+                    dx = normYaw * maxShiftX * zDepth + swayDx,
+                    dy = normPitch * maxShiftY * zDepth,
+                    scaleX = (1f - 0.08f * abs(normYaw) * strength).coerceIn(0.80f, 1.0f),
+                    scaleY = 1f,
+                    rotationDeltaDeg = swayRot,
+                    skewY = 0f,
+                    brightness = 1f,
+                    zDepthBias = zDepth
+                )
+            }
+
+            // Back hair (negative Z depth: -0.45 -> moves in -X when headYawDeg > 0 + 0.14s lag sway)
+            "hair_back" -> {
+                val zDepth = -0.45f
+                val swayDx = backSway * 0.026f
+                val swayRot = backSway * 3.8f + (-normYaw * 2.5f * swayAmt)
+                val backShade = 1f - 0.12f * shadeAmt
+                Pseudo3DSlotTransform(
+                    dx = normYaw * maxShiftX * zDepth + swayDx,
+                    dy = normPitch * maxShiftY * zDepth,
+                    scaleX = (1f - 0.06f * abs(normYaw) * strength).coerceIn(0.82f, 1.0f),
+                    scaleY = 1f,
+                    rotationDeltaDeg = swayRot,
+                    skewY = 0f,
+                    brightness = backShade.coerceIn(0.75f, 1.0f),
+                    zDepthBias = zDepth
+                )
+            }
+
+            // Ears (opposite sides of skull; slight negative/lateral parallax)
+            "ear_left", "l_ear" -> {
+                val zDepth = -0.22f
+                val visScale = (1f - 0.18f * max(0f, -normYaw) * strength).coerceIn(0.68f, 1.05f)
+                Pseudo3DSlotTransform(
+                    dx = normYaw * maxShiftX * zDepth,
+                    dy = normPitch * maxShiftY * 0.15f,
+                    scaleX = visScale,
+                    scaleY = 1f,
+                    skewY = 0f,
+                    brightness = (1f - 0.08f * max(0f, -normYaw) * shadeAmt).coerceIn(0.78f, 1.0f),
+                    zDepthBias = zDepth
+                )
+            }
+
+            "ear_right", "r_ear" -> {
+                val zDepth = -0.22f
+                val visScale = (1f - 0.18f * max(0f, normYaw) * strength).coerceIn(0.68f, 1.05f)
+                Pseudo3DSlotTransform(
+                    dx = normYaw * maxShiftX * zDepth,
+                    dy = normPitch * maxShiftY * 0.15f,
+                    scaleX = visScale,
+                    scaleY = 1f,
+                    skewY = 0f,
+                    brightness = (1f - 0.08f * max(0f, normYaw) * shadeAmt).coerceIn(0.78f, 1.0f),
+                    zDepthBias = zDepth
+                )
+            }
+
+            // Torso / chest / neck / hip: subtle breathing expansion + body turn compression
+            "chest_body", "torso" -> {
+                val torsoScaleX = (1f - 0.09f * abs(normBody) * strength).coerceIn(0.80f, 1.0f)
+                Pseudo3DSlotTransform(
+                    dx = normBody * 0.025f * strength,
+                    dy = -breath.verticalLiftNorm * 0.35f,
+                    scaleX = torsoScaleX,
+                    scaleY = breath.chestScaleY,
+                    rotationDeltaDeg = cfg.bodyLeanDeg * 0.35f,
+                    skewY = 0f,
+                    brightness = 1f,
+                    zDepthBias = 0f
+                )
+            }
+
+            "neck" -> Pseudo3DSlotTransform(
+                dx = normBody * 0.015f * strength,
+                dy = -breath.verticalLiftNorm * 0.3f,
+                scaleX = 1f,
+                scaleY = 1f,
+                skewY = 0f,
+                brightness = (1f - 0.05f * shadeAmt).coerceIn(0.85f, 1.0f),
+                zDepthBias = -0.10f
+            )
+
+            "hip_pelvis" -> Pseudo3DSlotTransform(
+                dx = normBody * 0.015f * strength,
+                dy = 0f,
+                scaleX = (1f - 0.06f * abs(normBody) * strength).coerceIn(0.84f, 1.0f),
+                scaleY = 1f,
+                skewY = 0f,
+                brightness = 1f,
+                zDepthBias = 0f
+            )
+
+            else -> Pseudo3DSlotTransform.IDENTITY
+        }
+    }
+
+    /**
+     * Smooth depth brightness curve for `FRONT`/`BACK` limb depth `v in -1..1`:
+     * `+1 -> 1.05f`, `0 -> 1.00f`, `-1 -> 0.80f`.
+     */
+    fun computeDepthBrightness(depthValue: Float, depthShadingStrength: Float = 1f): Float {
+        val v = safeClamp(depthValue, -1f, 1f)
+        val shade = safeClamp(depthShadingStrength, 0f, 1f)
+        val raw = 1f + if (v >= 0f) v * 0.05f else v * 0.20f
+        return (1f + (raw - 1f) * shade).coerceIn(0.75f, 1.08f)
+    }
+
+    /**
+     * Resolves shoe/foot horizontal facing sign (`+1f` = toe right, `-1f` = toe left) across all 5 angles
+     * so a pre-mirrored left shoe NEVER points backward in `SIDE`, `3/4 FRONT`, or `3/4 BACK` (Guardrail #7).
+     */
+    fun resolveFootFacingSigns(angle: CharacterOrientation): Pair<Float, Float> = when (angle) {
+        CharacterOrientation.SIDE -> 1f to 1f
+        CharacterOrientation.THREE_QUARTER_FRONT -> 1f to 1f
+        CharacterOrientation.THREE_QUARTER_BACK -> -1f to -1f
+        CharacterOrientation.FRONT -> -1f to 1f
+        CharacterOrientation.BACK -> -1f to 1f
+    }
+
+    /**
+     * Computes full 5-angle biomechanics, uniform perspective scaling, depth brightness,
+     * swing-forward knee phase, restrained FRONT/BACK arm FX, and 3/4 rest-arm compensation.
+     *
+     * Enforces ALL 8 Anti-Bug Guardrails:
+     * - #1: `rootSkewY = 0f`, `headSkewY = 0f`, `headCounterRotDeg = -torsoRotDeg * 0.85f`
+     * - #2: Stable per-angle `layerOrder` (never pops arms over torso mid-stride in `FRONT`/`BACK`)
+     * - #3: Uniform leg/shoe scaling (`sc = 1f + depth * 0.085f` walk / `0.10f` run; `sy = sc * (1f - lift * 0.09f / 0.13f)`)
+     * - #4: Restrained `FRONT`/`BACK` arms (`±5.5°` upper, `±8°` lower, scale `0.925..1.075`) scoped strictly to `FRONT`/`BACK`;
+     *       `3/4` rest-arm compensation `-restArmDeg * 0.85f`
+     * - #5: Swing-forward knee phase `swR = max(0f, -cos(w))`, `swL = max(0f, +cos(w))`,
+     *       with `facingDir = +1f` (`SIDE`/`3/4 FRONT`) and `-1f` (`3/4 BACK`)
+     * - #6: Exact camera-near brightness & scale (`SIDE` Near `R` 1.03/1.04, Far `L` 0.94/0.78;
+     *       `3/4 FRONT` Near `R` 1.03/1.04, Far `L` 0.94/0.80;
+     *       `3/4 BACK` Near `L` 1.03/1.04, Far `R` 0.94/0.80)
+     * - #7: Consistent shoe/foot facing signs across all 5 angles
+     * - #8: Neutral reset (`brightness = 1f`, `scale = 1f`, `skewY = 0f`) when `!state.enabled`
+     */
+    fun computeLimbDepthFX(
+        angle: CharacterOrientation,
+        phase: Float,
+        isRun: Boolean,
+        state: Pseudo3DConfig,
+        torsoRotDeg: Float = 0f,
+        restArmDeg: Float = 0f,
+        isMoving: Boolean = true
+    ): Pseudo3DLimbFX {
+        val order = layerOrderFor(angle)
+        val (leftFootSign, rightFootSign) = resolveFootFacingSigns(angle)
+        val facingDir = when (angle) {
+            CharacterOrientation.THREE_QUARTER_BACK -> -1f
+            CharacterOrientation.SIDE, CharacterOrientation.THREE_QUARTER_FRONT -> 1f
+            CharacterOrientation.FRONT, CharacterOrientation.BACK -> 0f
+        }
+
+        // Guardrail #8: Clean reset when disabled
+        if (!state.enabled) {
+            return Pseudo3DLimbFX(
+                leftArm = Pseudo3DLimbDepthState.NEUTRAL,
+                rightArm = Pseudo3DLimbDepthState.NEUTRAL,
+                leftLeg = Pseudo3DLimbDepthState.NEUTRAL,
+                rightLeg = Pseudo3DLimbDepthState.NEUTRAL,
+                facingDir = facingDir,
+                layerOrder = order,
+                headCounterRotDeg = 0f,
+                rootSkewY = 0f,
+                headSkewY = 0f,
+                armRestCompensationDeg = 0f,
+                frontBackArmFxApplied = false,
+                leftFootFacingSign = leftFootSign,
+                rightFootFacingSign = rightFootSign
+            )
+        }
+
+        val cfg = sanitize(state)
+        val p = cfg.depthParallaxStrength
+        val shade = cfg.depthShadingStrength
+        val w = (if (phase.isFinite()) phase else 0f) * TWO_PI
+        val motionScale = if (isMoving) 1f else 0f
+
+        // Guardrail #1: Level, counter-stabilized head (`headRot = -torsoRot * 0.85f`), zero skewY
+        val headCounterRot = -torsoRotDeg * 0.85f
+
+        // Guardrail #5: Swing-forward knee phase (active when leg swings forward & lifts)
+        val swR = max(0f, -cos(w)) * motionScale
+        val swL = max(0f, cos(w)) * motionScale
+        val maxKneeDeg = if (isRun) 52f else 34f
+
+        return when (angle) {
+            CharacterOrientation.SIDE -> {
+                val nearScale = lerp(1f, 1.03f, p)
+                val farScale = lerp(1f, 0.94f, p)
+                val nearBr = lerp(1f, 1.04f, shade)
+                val farBr = lerp(1f, 0.78f, shade)
+                Pseudo3DLimbFX(
+                    leftArm = Pseudo3DLimbDepthState(
+                        scaleX = farScale,
+                        scaleY = farScale,
+                        brightness = farBr,
+                        depthSign = -1f
+                    ),
+                    rightArm = Pseudo3DLimbDepthState(
+                        scaleX = nearScale,
+                        scaleY = nearScale,
+                        brightness = nearBr,
+                        depthSign = 1f
+                    ),
+                    leftLeg = Pseudo3DLimbDepthState(
+                        scaleX = farScale,
+                        scaleY = farScale,
+                        brightness = farBr,
+                        kneeBendDeg = facingDir * swL * maxKneeDeg,
+                        depthSign = -1f
+                    ),
+                    rightLeg = Pseudo3DLimbDepthState(
+                        scaleX = nearScale,
+                        scaleY = nearScale,
+                        brightness = nearBr,
+                        kneeBendDeg = facingDir * swR * maxKneeDeg,
+                        depthSign = 1f
+                    ),
+                    facingDir = 1f,
+                    layerOrder = order,
+                    headCounterRotDeg = headCounterRot,
+                    rootSkewY = 0f,
+                    headSkewY = 0f,
+                    armRestCompensationDeg = 0f,
+                    frontBackArmFxApplied = false,
+                    leftFootFacingSign = leftFootSign,
+                    rightFootFacingSign = rightFootSign
+                )
+            }
+
+            CharacterOrientation.THREE_QUARTER_FRONT -> {
+                val nearScale = lerp(1f, 1.03f, p)
+                val farScale = lerp(1f, 0.94f, p)
+                val nearBr = lerp(1f, 1.04f, shade)
+                val farBr = lerp(1f, 0.80f, shade)
+                Pseudo3DLimbFX(
+                    leftArm = Pseudo3DLimbDepthState(
+                        scaleX = farScale,
+                        scaleY = farScale,
+                        brightness = farBr,
+                        depthSign = -1f
+                    ),
+                    rightArm = Pseudo3DLimbDepthState(
+                        scaleX = nearScale,
+                        scaleY = nearScale,
+                        brightness = nearBr,
+                        depthSign = 1f
+                    ),
+                    leftLeg = Pseudo3DLimbDepthState(
+                        scaleX = farScale,
+                        scaleY = farScale,
+                        brightness = farBr,
+                        kneeBendDeg = facingDir * swL * maxKneeDeg,
+                        depthSign = -1f
+                    ),
+                    rightLeg = Pseudo3DLimbDepthState(
+                        scaleX = nearScale,
+                        scaleY = nearScale,
+                        brightness = nearBr,
+                        kneeBendDeg = facingDir * swR * maxKneeDeg,
+                        depthSign = 1f
+                    ),
+                    facingDir = 1f,
+                    layerOrder = order,
+                    headCounterRotDeg = headCounterRot,
+                    rootSkewY = 0f,
+                    headSkewY = 0f,
+                    // Guardrail #4: Rest-arm offset compensation in 3/4 view (zero penguin flap)
+                    armRestCompensationDeg = -restArmDeg * 0.85f,
+                    frontBackArmFxApplied = false,
+                    leftFootFacingSign = leftFootSign,
+                    rightFootFacingSign = rightFootSign
+                )
+            }
+
+            CharacterOrientation.THREE_QUARTER_BACK -> {
+                // Guardrail #6: Camera-near side in 3/4 BACK is LEFT (`L_Arm`, `L_Leg`)!
+                val nearScale = lerp(1f, 1.03f, p)
+                val farScale = lerp(1f, 0.94f, p)
+                val nearBr = lerp(1f, 1.04f, shade)
+                val farBr = lerp(1f, 0.80f, shade)
+                Pseudo3DLimbFX(
+                    leftArm = Pseudo3DLimbDepthState(
+                        scaleX = nearScale,
+                        scaleY = nearScale,
+                        brightness = nearBr,
+                        depthSign = 1f
+                    ),
+                    rightArm = Pseudo3DLimbDepthState(
+                        scaleX = farScale,
+                        scaleY = farScale,
+                        brightness = farBr,
+                        depthSign = -1f
+                    ),
+                    leftLeg = Pseudo3DLimbDepthState(
+                        scaleX = nearScale,
+                        scaleY = nearScale,
+                        brightness = nearBr,
+                        kneeBendDeg = facingDir * swL * maxKneeDeg,
+                        depthSign = 1f
+                    ),
+                    rightLeg = Pseudo3DLimbDepthState(
+                        scaleX = farScale,
+                        scaleY = farScale,
+                        brightness = farBr,
+                        kneeBendDeg = facingDir * swR * maxKneeDeg,
+                        depthSign = -1f
+                    ),
+                    facingDir = -1f,
+                    layerOrder = order,
+                    headCounterRotDeg = headCounterRot,
+                    rootSkewY = 0f,
+                    headSkewY = 0f,
+                    armRestCompensationDeg = -restArmDeg * 0.85f,
+                    frontBackArmFxApplied = false,
+                    leftFootFacingSign = leftFootSign,
+                    rightFootFacingSign = rightFootSign
+                )
+            }
+
+            CharacterOrientation.FRONT, CharacterOrientation.BACK -> {
+                val viewSign = if (angle == CharacterOrientation.FRONT) 1f else -1f
+                val depthR = sin(w) * viewSign * motionScale
+                val depthL = -depthR
+
+                // Guardrail #3: UNIFORM 3D perspective scaling on legs/shoes first, then gentle lift compression
+                val legDepthCoef = (if (isRun) 0.10f else 0.085f) * p
+                val liftCoef = (if (isRun) 0.13f else 0.09f) * p
+
+                val scLegR = (1f + depthR * legDepthCoef).coerceIn(0.86f, 1.14f)
+                val syLegR = (scLegR * (1f - swR * liftCoef)).coerceIn(0.78f, 1.14f)
+                val scLegL = (1f + depthL * legDepthCoef).coerceIn(0.86f, 1.14f)
+                val syLegL = (scLegL * (1f - swL * liftCoef)).coerceIn(0.78f, 1.14f)
+
+                // Guardrail #4: Restrained FRONT/BACK lateral arm angles (upper ±5.5°, lower ±8°),
+                // uniform perspective scale (0.925..1.075), and smooth depth shading (0.80..1.05).
+                // Opposite-arm natural stride counter-phase:
+                val armDepthR = -depthR
+                val armDepthL = -depthL
+                val armScaleCoef = 0.075f * p
+                val scArmR = (1f + armDepthR * armScaleCoef).coerceIn(0.925f, 1.075f)
+                val scArmL = (1f + armDepthL * armScaleCoef).coerceIn(0.925f, 1.075f)
+
+                val upperArmR = (armDepthR * 5.5f * p).coerceIn(-5.5f, 5.5f)
+                val lowerArmR = (armDepthR * 8.0f * p).coerceIn(-8.0f, 8.0f)
+                val upperArmL = (armDepthL * 5.5f * p).coerceIn(-5.5f, 5.5f)
+                val lowerArmL = (armDepthL * 8.0f * p).coerceIn(-8.0f, 8.0f)
+
+                Pseudo3DLimbFX(
+                    leftArm = Pseudo3DLimbDepthState(
+                        scaleX = scArmL,
+                        scaleY = scArmL,
+                        brightness = computeDepthBrightness(armDepthL, shade),
+                        upperArmAngleDeg = upperArmL,
+                        lowerArmAngleDeg = lowerArmL,
+                        depthSign = armDepthL
+                    ),
+                    rightArm = Pseudo3DLimbDepthState(
+                        scaleX = scArmR,
+                        scaleY = scArmR,
+                        brightness = computeDepthBrightness(armDepthR, shade),
+                        upperArmAngleDeg = upperArmR,
+                        lowerArmAngleDeg = lowerArmR,
+                        depthSign = armDepthR
+                    ),
+                    leftLeg = Pseudo3DLimbDepthState(
+                        scaleX = scLegL,
+                        scaleY = syLegL,
+                        brightness = computeDepthBrightness(depthL, shade),
+                        kneeBendDeg = swL * (if (isRun) 18f else 12f),
+                        depthSign = depthL
+                    ),
+                    rightLeg = Pseudo3DLimbDepthState(
+                        scaleX = scLegR,
+                        scaleY = syLegR,
+                        brightness = computeDepthBrightness(depthR, shade),
+                        kneeBendDeg = swR * (if (isRun) 18f else 12f),
+                        depthSign = depthR
+                    ),
+                    facingDir = 0f,
+                    layerOrder = order,
+                    headCounterRotDeg = headCounterRot,
+                    rootSkewY = 0f,
+                    headSkewY = 0f,
+                    armRestCompensationDeg = 0f,
+                    frontBackArmFxApplied = true,
+                    leftFootFacingSign = leftFootSign,
+                    rightFootFacingSign = rightFootSign
+                )
+            }
+        }
+    }
+
+    /**
+     * Zero-allocation 3×3 mesh grid (4×4 vertices = 32 floats) spherical head warp for
+     * `faceBakedInHead == true` atlas characters.
+     *
+     * Bulges/shifts interior face vertices smoothly in the yaw/pitch direction while keeping
+     * outer corners horizontally level (ZERO vertical `skewY` shear).
+     */
+    fun fillHeadMeshVertices(
+        width: Float,
+        height: Float,
+        state: Pseudo3DConfig,
+        outVerts: FloatArray
+    ) {
+        require(outVerts.size >= 32) { "outVerts must hold at least 32 floats (4x4 mesh)" }
+        val safeW = if (width.isFinite() && width > 0f) width else 1f
+        val safeH = if (height.isFinite() && height > 0f) height else 1f
+
+        if (!state.enabled) {
+            var idx = 0
+            for (iy in 0..3) {
+                val y = safeH * (iy / 3f)
+                for (ix in 0..3) {
+                    outVerts[idx++] = safeW * (ix / 3f)
+                    outVerts[idx++] = y
+                }
+            }
+            return
+        }
+
+        val cfg = sanitize(state)
+        val ny = cfg.headYawDeg / 45f
+        val np = cfg.headPitchDeg / 30f
+        val p = cfg.depthParallaxStrength
+        val rimCompress = 1f - 0.10f * abs(ny) * p
+
+        var idx = 0
+        for (iy in 0..3) {
+            val v = iy / 3f
+            val cy = (v - 0.5f) * 2f
+            for (ix in 0..3) {
+                val u = ix / 3f
+                val cx = (u - 0.5f) * 2f
+                // Smooth spherical dome weight: peaks 1.0 at nose/eyes center, 0.0 on outer corners
+                val dome = max(0f, 1f - (cx * cx * 0.55f + cy * cy * 0.55f))
+                val shiftX = ny * safeW * 0.09f * p * dome
+                val shiftY = np * safeH * 0.07f * p * dome
+                val x = safeW * 0.5f + (u - 0.5f) * safeW * rimCompress + shiftX
+                val y = v * safeH + shiftY
+                outVerts[idx++] = x
+                outVerts[idx++] = y
+            }
+        }
+    }
+
+    /**
+     * Synthesizes lively, deterministic micro-yaw, pitch, body-turn, and head-nod accents
+     * automatically from the active animation preset when `autoDriveFromAnimation == true`,
+     * while honoring any explicitly keyframed channels.
+     */
+    fun synthesizeAutoPseudo3D(
+        baseConfig: Pseudo3DConfig,
+        presetType: AnimationPresetType,
+        fullBodyAnimationId: String?,
+        orientation: CharacterOrientation,
+        phase: Float,
+        timeSec: Float,
+        lipSyncOpenness: Float = 0f,
+        hasKeyframedYaw: Boolean = false,
+        hasKeyframedPitch: Boolean = false,
+        hasKeyframedBodyTurn: Boolean = false
+    ): Pseudo3DConfig {
+        if (!baseConfig.enabled) return baseConfig
+        val cfg = sanitize(baseConfig)
+        if (!cfg.autoDriveFromAnimation) return cfg
+
+        val t = if (timeSec.isFinite()) timeSec else 0f
+        val w = (if (phase.isFinite()) phase else 0f) * TWO_PI
+        val lip = safeClamp(lipSyncOpenness, 0f, 1f)
+        val angleScale = when (orientation) {
+            CharacterOrientation.FRONT -> 1.0f
+            CharacterOrientation.THREE_QUARTER_FRONT -> 0.85f
+            CharacterOrientation.THREE_QUARTER_BACK -> 0.75f
+            CharacterOrientation.SIDE -> 0.60f
+            CharacterOrientation.BACK -> 0.55f
+        }
+
+        val idLower = fullBodyAnimationId?.lowercase().orEmpty()
+        var autoYaw = 0f
+        var autoPitch = 0f
+        var autoBody = 0f
+
+        when {
+            idLower.contains("run") || presetType == AnimationPresetType.RUNNING || presetType == AnimationPresetType.JOGGING -> {
+                autoYaw = sin(w) * 4.5f * angleScale
+                autoPitch = -3.5f + abs(sin(w)) * 3.0f
+                autoBody = sin(w) * 7.5f * angleScale
+            }
+            idLower.contains("walk") || presetType == AnimationPresetType.WALK -> {
+                autoYaw = sin(w) * 3.2f * angleScale
+                autoPitch = abs(sin(w)) * 1.8f
+                autoBody = sin(w) * 5.2f * angleScale
+            }
+            idLower.contains("talk") || presetType == AnimationPresetType.TALKING || lip > 0.08f -> {
+                autoYaw = sin(t * 2.1f) * 5.5f * angleScale
+                autoPitch = sin(t * 3.4f) * 2.5f + lip * 4.2f
+                autoBody = sin(t * 1.4f) * 3.0f * angleScale
+            }
+            idLower.contains("dance") || presetType == AnimationPresetType.DANCING -> {
+                autoYaw = sin(w) * 9.0f * angleScale
+                autoPitch = cos(w * 2f) * 4.5f
+                autoBody = sin(w) * 11.0f * angleScale
+            }
+            idLower.contains("fight") || idLower.contains("punch") || presetType == AnimationPresetType.FIGHTING -> {
+                autoYaw = sin(w) * 7.5f * angleScale
+                autoPitch = -2.5f + sin(w) * 3.0f
+                autoBody = sin(w) * 12.0f * angleScale
+            }
+            idLower.contains("wave") || presetType == AnimationPresetType.WAVING || presetType == AnimationPresetType.IDLE_HAPPY -> {
+                autoYaw = sin(t * 1.8f) * 5.0f * angleScale
+                autoPitch = sin(t * 2.4f) * 2.5f
+                autoBody = sin(t * 1.3f) * 3.5f * angleScale
+            }
+            idLower.contains("think") || presetType == AnimationPresetType.THINKING -> {
+                autoYaw = (6.5f + sin(t * 1.1f) * 2.5f) * angleScale
+                autoPitch = -4.0f + sin(t * 0.9f) * 1.5f
+                autoBody = 3.0f * angleScale
+            }
+            idLower.contains("sleep") || presetType == AnimationPresetType.SLEEPING -> {
+                autoYaw = sin(t * 0.7f) * 2.0f
+                autoPitch = 6.5f + sin(t * 1.2f) * 1.2f
+                autoBody = 0f
+            }
+            else -> {
+                // Gentle living idle micro-motion
+                autoYaw = sin(t * 1.15f) * 3.2f * angleScale
+                autoPitch = sin(t * 0.85f) * 1.8f
+                autoBody = sin(t * 0.75f) * 1.8f * angleScale
+            }
+        }
+
+        return sanitize(
+            cfg.copy(
+                headYawDeg = if (hasKeyframedYaw) cfg.headYawDeg else cfg.headYawDeg + autoYaw,
+                headPitchDeg = if (hasKeyframedPitch) cfg.headPitchDeg else cfg.headPitchDeg + autoPitch,
+                bodyTurnDeg = if (hasKeyframedBodyTurn) cfg.bodyTurnDeg else cfg.bodyTurnDeg + autoBody
+            )
+        )
+    }
+
+    /**
+     * Canonical anchor angle (in degrees `0..180`) for each of the 5 viewing angles.
+     */
+    fun orientationAnchorAngleDeg(orientation: CharacterOrientation): Float = when (orientation) {
+        CharacterOrientation.FRONT -> 0f
+        CharacterOrientation.THREE_QUARTER_FRONT -> 45f
+        CharacterOrientation.SIDE -> 90f
+        CharacterOrientation.THREE_QUARTER_BACK -> 135f
+        CharacterOrientation.BACK -> 180f
+    }
+
+    /**
+     * Resolves 5-angle turnaround orientation from an absolute turnaround angle (`0°..180°`)
+     * with `±4°` anti-flicker hysteresis around every boundary (`22.5°`, `67.5°`, `112.5°`, `157.5°`).
+     */
+    fun resolveTurnaroundOrientationFromAngle(
+        currentOrientation: CharacterOrientation,
+        turnAngleDeg: Float,
+        autoAngleSwap: Boolean
+    ): CharacterOrientation {
+        if (!autoAngleSwap) return currentOrientation
+        val a = abs(if (turnAngleDeg.isFinite()) turnAngleDeg else 0f).coerceIn(0f, 180f)
+        val b1 = 22.5f
+        val b2 = 67.5f
+        val b3 = 112.5f
+        val b4 = 157.5f
+
+        return when (currentOrientation) {
+            CharacterOrientation.FRONT -> when {
+                a >= b4 + HYSTERESIS_DEG -> CharacterOrientation.BACK
+                a >= b3 + HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_BACK
+                a >= b2 + HYSTERESIS_DEG -> CharacterOrientation.SIDE
+                a >= b1 + HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_FRONT
+                else -> CharacterOrientation.FRONT
+            }
+            CharacterOrientation.THREE_QUARTER_FRONT -> when {
+                a <= b1 - HYSTERESIS_DEG -> CharacterOrientation.FRONT
+                a >= b4 + HYSTERESIS_DEG -> CharacterOrientation.BACK
+                a >= b3 + HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_BACK
+                a >= b2 + HYSTERESIS_DEG -> CharacterOrientation.SIDE
+                else -> CharacterOrientation.THREE_QUARTER_FRONT
+            }
+            CharacterOrientation.SIDE -> when {
+                a <= b1 - HYSTERESIS_DEG -> CharacterOrientation.FRONT
+                a <= b2 - HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_FRONT
+                a >= b4 + HYSTERESIS_DEG -> CharacterOrientation.BACK
+                a >= b3 + HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_BACK
+                else -> CharacterOrientation.SIDE
+            }
+            CharacterOrientation.THREE_QUARTER_BACK -> when {
+                a <= b1 - HYSTERESIS_DEG -> CharacterOrientation.FRONT
+                a <= b2 - HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_FRONT
+                a <= b3 - HYSTERESIS_DEG -> CharacterOrientation.SIDE
+                a >= b4 + HYSTERESIS_DEG -> CharacterOrientation.BACK
+                else -> CharacterOrientation.THREE_QUARTER_BACK
+            }
+            CharacterOrientation.BACK -> when {
+                a <= b1 - HYSTERESIS_DEG -> CharacterOrientation.FRONT
+                a <= b2 - HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_FRONT
+                a <= b3 - HYSTERESIS_DEG -> CharacterOrientation.SIDE
+                a <= b4 - HYSTERESIS_DEG -> CharacterOrientation.THREE_QUARTER_BACK
+                else -> CharacterOrientation.BACK
+            }
+        }
+    }
+
+    /**
+     * Resolves 5-angle turnaround orientation from clip base orientation + Pseudo-3D yaw/bodyTurn.
+     */
+    fun resolveTurnaroundOrientation(
+        baseOrientation: CharacterOrientation,
+        currentOrientation: CharacterOrientation,
+        state: Pseudo3DConfig
+    ): CharacterOrientation {
+        if (!state.enabled || !state.autoAngleSwap) return baseOrientation
+        val cfg = sanitize(state)
+        val baseAngle = orientationAnchorAngleDeg(baseOrientation)
+        val delta = cfg.bodyTurnDeg + cfg.headYawDeg * 0.65f
+        val effectiveAngle = when (baseOrientation) {
+            CharacterOrientation.FRONT -> abs(delta)
+            CharacterOrientation.BACK -> (180f - abs(delta)).coerceIn(0f, 180f)
+            else -> (baseAngle + delta).coerceIn(0f, 180f)
+        }
+        return resolveTurnaroundOrientationFromAngle(
+            currentOrientation = currentOrientation,
+            turnAngleDeg = effectiveAngle,
+            autoAngleSwap = true
+        )
+    }
+
+    /**
+     * Computes live, breathing 3D ground contact shadow parameters that track character hip shift
+     * (`cx += shiftX * 0.85f`), directional light angle, and shrink/soften naturally when feet lift.
+     */
+    fun computeGroundShadowParams(
+        hipShiftXNorm: Float,
+        verticalLiftNorm: Float,
+        rimLightAngleDeg: Float,
+        rimLightIntensity: Float,
+        enabled: Boolean
+    ): Pseudo3DGroundShadowParams {
+        if (!enabled) return Pseudo3DGroundShadowParams.NEUTRAL
+        val shift = safeClamp(hipShiftXNorm, -1f, 1f)
+        val lift = safeClamp(verticalLiftNorm, 0f, 1f)
+        val lightRad = (safeClamp(rimLightAngleDeg, -360f, 720f) * PI / 180.0).toFloat()
+        val lightStrength = safeClamp(rimLightIntensity, 0f, 1f)
+
+        // Shadow falls opposite the rim light direction + tracks hip sway at 0.85x
+        val lightOffsetX = -cos(lightRad) * 0.14f * (0.35f + 0.65f * lightStrength)
+        val lightOffsetY = sin(lightRad) * 0.04f * lightStrength
+
+        val scaleShrink = (1f - lift * 0.28f).coerceIn(0.62f, 1.0f)
+        val alphaFade = (1f - lift * 0.36f).coerceIn(0.45f, 1.0f)
+
+        return Pseudo3DGroundShadowParams(
+            offsetXRatio = shift * 0.85f + lightOffsetX,
+            offsetYRatio = lightOffsetY,
+            scaleX = scaleShrink,
+            scaleY = (scaleShrink * (1f - lift * 0.08f)).coerceIn(0.58f, 1.0f),
+            alphaMultiplier = alphaFade
+        )
+    }
+
+    private fun safeClamp(value: Float, minVal: Float, maxVal: Float): Float {
+        if (!value.isFinite()) return 0f.coerceIn(minVal, maxVal)
+        return value.coerceIn(minVal, maxVal)
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+}

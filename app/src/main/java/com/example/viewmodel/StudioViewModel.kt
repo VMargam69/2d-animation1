@@ -66,6 +66,7 @@ enum class ActiveEditorSheet {
     SHADOW_INSPECTOR,
     COLOR_ADJUST_INSPECTOR,
     MASK_INSPECTOR,
+    PSEUDO_3D_INSPECTOR,
     TUTORIAL_GUIDE
 }
 
@@ -1109,6 +1110,80 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             else scene.copy(clips = scene.clips.map { if (it.id == clipId) updater(it) else it })
         }
         commitProjectChange(updated, coalesceUndoTag = "clip_props_$clipId")
+    }
+
+    fun updateSelectedClipPseudo3D(config: Pseudo3DConfig) {
+        val sanitized = com.example.engine.Pseudo3DRigEngine.sanitize(config)
+        updateSelectedClipProps { clip -> clip.copy(pseudo3D = sanitized) }
+    }
+
+    /**
+     * Toggles (adds or removes) a universal float keyframe at the current playhead frame.
+     * Intended ONLY for explicit amber keyframe diamond button taps — never call from slider drag callbacks.
+     */
+    fun toggleOrStampUniversalFloatKeyframe(
+        clipId: String,
+        propertyPath: String,
+        value: Float
+    ) {
+        val state = _uiState.value
+        val scene = state.project.activeScene
+        val target = scene.clips.firstOrNull { it.id == clipId } ?: return
+        val locked = scene.layers.firstOrNull { it.id == target.layerId }?.isLocked == true
+        if (locked) {
+            showStatus("Layer is locked")
+            return
+        }
+        val frame = _playbackFrame.value.coerceIn(0, (scene.durationFrames - 1).coerceAtLeast(0))
+        val hasExisting = scene.universalKeyframeTracks.any { track ->
+            track.targetId.equals(clipId, ignoreCase = true) &&
+                track.propertyPath.equals(propertyPath, ignoreCase = true) &&
+                track.keyframes.any { it.frame == frame }
+        }
+        val updated = ProjectMutator.updateActiveScene(state.project) { sc ->
+            if (hasExisting) {
+                ProjectMutator.removeUniversalKeyframeAtFrame(sc, clipId, propertyPath, frame)
+            } else {
+                ProjectMutator.upsertUniversalFloatKeyframe(
+                    scene = sc,
+                    targetId = clipId,
+                    propertyPath = propertyPath,
+                    domain = UniversalPropertyDomain.CHARACTER,
+                    frame = frame,
+                    value = value
+                )
+            }
+        }
+        commitProjectChange(updated)
+        showStatus(if (hasExisting) "Removed 2.5D keyframe at F${frame + 1}" else "Keyframed 2.5D at F${frame + 1}")
+    }
+
+    /**
+     * Updates (or inserts) a universal float keyframe at the current playhead frame with undo coalescing.
+     * Safe to invoke continuously during slider drags without ever accidentally deleting the keyframe.
+     */
+    fun upsertUniversalFloatKeyframeCoalesced(
+        clipId: String,
+        propertyPath: String,
+        value: Float
+    ) {
+        val state = _uiState.value
+        val scene = state.project.activeScene
+        val target = scene.clips.firstOrNull { it.id == clipId } ?: return
+        val locked = scene.layers.firstOrNull { it.id == target.layerId }?.isLocked == true
+        if (locked) return
+        val frame = _playbackFrame.value.coerceIn(0, (scene.durationFrames - 1).coerceAtLeast(0))
+        val updated = ProjectMutator.updateActiveScene(state.project) { sc ->
+            ProjectMutator.upsertUniversalFloatKeyframe(
+                scene = sc,
+                targetId = clipId,
+                propertyPath = propertyPath,
+                domain = UniversalPropertyDomain.CHARACTER,
+                frame = frame,
+                value = value
+            )
+        }
+        commitProjectChange(updated, coalesceUndoTag = "universal_kf_${clipId}_$propertyPath")
     }
 
     fun flipSelectedClip(horizontal: Boolean) {

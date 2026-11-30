@@ -62,6 +62,7 @@ private data class DockToolAction(
     val icon: ImageVector,
     val isActive: Boolean = false,
     val accentTint: Color? = null,
+    val customTestTag: String? = null,
     val onClick: () -> Unit
 )
 
@@ -128,6 +129,7 @@ fun BottomEditingToolbar(
     onOpenShadowFx: () -> Unit = {},
     onOpenColorAdjust: () -> Unit = {},
     onOpenMaskInspector: () -> Unit = {},
+    onOpenPseudo3D: () -> Unit = {},
     canBringSelectedLayerForward: Boolean = true,
     canSendSelectedLayerBackward: Boolean = true,
     onBringSelectedLayerToFront: () -> Unit = {},
@@ -153,7 +155,8 @@ fun BottomEditingToolbar(
     val showBackButton = selectedClip != null || activeSubMenu != DockSubMenu.NONE
 
     val hasCharStyleActive = selectedClip != null && (
-        selectedClip.shadowConfig.isActive ||
+        selectedClip.pseudo3D.isActive ||
+            selectedClip.shadowConfig.isActive ||
             selectedClip.colorAdjust.isActive ||
             selectedClip.effectiveMaskType != ClipMaskType.NONE
         )
@@ -188,6 +191,14 @@ fun BottomEditingToolbar(
                 )
             )
             DockSubMenu.CHAR_STYLE -> listOf(
+                DockToolAction(
+                    "pseudo3d_depth",
+                    "2.5D Depth",
+                    Icons.Rounded.ViewInAr,
+                    isActive = selectedClip.pseudo3D.isActive,
+                    accentTint = if (selectedClip.pseudo3D.isActive) ElectricCyan else null,
+                    onClick = onOpenPseudo3D
+                ),
                 DockToolAction(
                     "shadow",
                     "Shadow",
@@ -231,6 +242,15 @@ fun BottomEditingToolbar(
             else -> listOf(
                 DockToolAction("pose", "Pose", Icons.Rounded.Hub, isActive = isIkPosingMode, onClick = { activeSubMenu = DockSubMenu.CHAR_POSE }),
                 DockToolAction("presets", "Presets", Icons.AutoMirrored.Rounded.DirectionsRun, onClick = onOpenPresetsForSelectedChar),
+                DockToolAction(
+                    "pseudo3d",
+                    "2.5D",
+                    Icons.Rounded.ViewInAr,
+                    isActive = selectedClip.pseudo3D.isActive,
+                    accentTint = if (selectedClip.pseudo3D.isActive) ElectricCyan else null,
+                    customTestTag = "pseudo3d_dock_button",
+                    onClick = onOpenPseudo3D
+                ),
                 DockToolAction(
                     "face_group",
                     "Face",
@@ -533,7 +553,7 @@ private fun FlatDockToolButton(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = action.onClick)
-            .testTag("toolbar_${action.id}_btn")
+            .testTag(action.customTestTag ?: "toolbar_${action.id}_btn")
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

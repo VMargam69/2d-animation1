@@ -90,6 +90,9 @@ fun EditorScreen(
     onReplaceMediaClip: (String) -> Unit = {},
     onUpdateTransform: ((TransformKeyframe) -> TransformKeyframe) -> Unit,
     onUpdateSelectedClip: ((TimelineClip) -> TimelineClip) -> Unit,
+    onUpdateSelectedClipPseudo3D: (Pseudo3DConfig) -> Unit = {},
+    onToggleUniversalFloatKeyframe: (clipId: String, propertyPath: String, value: Float) -> Unit = { _, _, _ -> },
+    onUpsertUniversalFloatKeyframeCoalesced: (clipId: String, propertyPath: String, value: Float) -> Unit = { _, _, _ -> },
     onSplitClip: () -> Unit,
     onSplitClipById: (String) -> Unit = { onSplitClip() },
     onDuplicateClip: () -> Unit,
@@ -678,6 +681,7 @@ fun EditorScreen(
                 onOpenShadowFx = { onOpenSheet(ActiveEditorSheet.SHADOW_INSPECTOR) },
                 onOpenColorAdjust = { onOpenSheet(ActiveEditorSheet.COLOR_ADJUST_INSPECTOR) },
                 onOpenMaskInspector = { onOpenSheet(ActiveEditorSheet.MASK_INSPECTOR) },
+                onOpenPseudo3D = { onOpenSheet(ActiveEditorSheet.PSEUDO_3D_INSPECTOR) },
                 canBringSelectedLayerForward = run {
                     val selLayerId = state.selectedClip?.layerId ?: state.selectedLayerId
                     val sortedTopDown = activeScene.layers.sortedByDescending { it.orderIndex }
@@ -999,6 +1003,26 @@ fun EditorScreen(
                 MaskInspectorDialog(
                     clip = targetClip,
                     onUpdateClip = onUpdateSelectedClip,
+                    onDismiss = onCloseSheet
+                )
+            } else {
+                onCloseSheet()
+            }
+        }
+        ActiveEditorSheet.PSEUDO_3D_INSPECTOR -> {
+            val targetClip = state.selectedClip
+            if (targetClip != null) {
+                Pseudo3DInspectorDialog(
+                    clip = targetClip,
+                    universalTracks = state.project.activeScene.universalKeyframeTracks,
+                    currentFrame = state.currentFrame,
+                    onConfigChange = onUpdateSelectedClipPseudo3D,
+                    onToggleKeyframe = { path, value ->
+                        onToggleUniversalFloatKeyframe(targetClip.id, path, value)
+                    },
+                    onUpsertKeyframeCoalesced = { path, value ->
+                        onUpsertUniversalFloatKeyframeCoalesced(targetClip.id, path, value)
+                    },
                     onDismiss = onCloseSheet
                 )
             } else {

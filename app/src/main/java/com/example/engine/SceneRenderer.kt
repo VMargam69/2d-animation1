@@ -140,6 +140,19 @@ class SceneRenderer(
         val rect = RectF()
         val path = Path()
         val layerClipBuf = ArrayList<TimelineClip>(8)
+        // Pre-allocated 2.5D Rim Light & Ambient Cel-Shade scratch pool (zero per-frame allocations)
+        val rimLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rimShaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+        }
+        val rimMatrix = Matrix()
+        val rimBounds = RectF()
+        val rimGradient = LinearGradient(
+            -1f, 0f, 1f, 0f,
+            intArrayOf(0x70FFF3D1, 0x00000000, 0x4E1B365D),
+            floatArrayOf(0f, 0.50f, 1f),
+            Shader.TileMode.CLAMP
+        )
     }
 
     internal data class ScaledBgEntry(
@@ -193,6 +206,7 @@ class SceneRenderer(
         val clipsIdentity: Int,
         val layersIdentity: Int,
         val charsIdentity: Int,
+        val universalTracksIdentity: Int,
         val bitmap: Bitmap
     )
 
@@ -624,6 +638,7 @@ class SceneRenderer(
         val clipsId = System.identityHashCode(scene.clips)
         val layersId = System.identityHashCode(scene.layers)
         val charsId = System.identityHashCode(charactersById)
+        val tracksId = System.identityHashCode(scene.universalKeyframeTracks)
 
         val onionBmp = synchronized(onionCacheLock) {
             val cur = cachedOnion
@@ -634,7 +649,8 @@ class SceneRenderer(
                 cur.height == targetH &&
                 cur.clipsIdentity == clipsId &&
                 cur.layersIdentity == layersId &&
-                cur.charsIdentity == charsId
+                cur.charsIdentity == charsId &&
+                cur.universalTracksIdentity == tracksId
             ) {
                 cur.bitmap
             } else {
@@ -652,35 +668,43 @@ class SceneRenderer(
                     val th = targetH.toFloat()
                     // Multi-frame +/-2 onion skinning: frame-2 & frame-1 (coral/rose past), frame+1 & frame+2 (emerald/cyan future)
                     if (frame - 2 in 0 until scene.durationFrames) {
+                        val ghostSnap = UniversalKeyframeEngine.evaluateAllTracks(scene.universalKeyframeTracks, frame - 2)
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame - 2,
                             charactersById, alphaMultiplier = 0.13f, tintOverlay = 0xFFFB7185.toInt(),
                             skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
-                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations,
+                            universalSnapshot = ghostSnap
                         )
                     }
                     if (frame - 1 in 0 until scene.durationFrames) {
+                        val ghostSnap = UniversalKeyframeEngine.evaluateAllTracks(scene.universalKeyframeTracks, frame - 1)
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame - 1,
                             charactersById, alphaMultiplier = 0.27f, tintOverlay = 0xFFF43F5E.toInt(),
                             skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
-                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations,
+                            universalSnapshot = ghostSnap
                         )
                     }
                     if (frame + 1 in 0 until scene.durationFrames) {
+                        val ghostSnap = UniversalKeyframeEngine.evaluateAllTracks(scene.universalKeyframeTracks, frame + 1)
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame + 1,
                             charactersById, alphaMultiplier = 0.23f, tintOverlay = 0xFF10B981.toInt(),
                             skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
-                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations,
+                            universalSnapshot = ghostSnap
                         )
                     }
                     if (frame + 2 in 0 until scene.durationFrames) {
+                        val ghostSnap = UniversalKeyframeEngine.evaluateAllTracks(scene.universalKeyframeTracks, frame + 2)
                         drawLayersAtFrame(
                             offCanvas, targetW, targetH, tw, th, visibleLayers, scene.clips, frame + 2,
                             charactersById, alphaMultiplier = 0.11f, tintOverlay = 0xFF38BDF8.toInt(),
                             skipBackgroundLayers = true, gesturePreview = null, scratch = scratch,
-                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations
+                            fps = fps, inlineSvgAssets = inlineSvgAssets, customAnimations = customAnimations,
+                            universalSnapshot = ghostSnap
                         )
                     }
                     cachedOnion = OnionCacheEntry(
@@ -691,6 +715,7 @@ class SceneRenderer(
                         clipsIdentity = clipsId,
                         layersIdentity = layersId,
                         charsIdentity = charsId,
+                        universalTracksIdentity = tracksId,
                         bitmap = bmp
                     )
                 }
@@ -1004,9 +1029,28 @@ class SceneRenderer(
                         }
                         baseBob + (preMultiTrack?.bodyBobDelta ?: 0f)
                     } else 0f
+                    val effectiveShadowConfig = if (isCharLayer && clip.pseudo3D.isActive) {
+                        val liftNorm = ((-liveBodyBobY).coerceAtLeast(0f) / 65f).coerceIn(0f, 1f)
+                        val p3dShadow = Pseudo3DRigEngine.computeGroundShadowParams(
+                            hipShiftXNorm = clip.pseudo3D.bodyTurnDeg / 120f,
+                            verticalLiftNorm = liftNorm,
+                            rimLightAngleDeg = clip.pseudo3D.rimLightAngleDeg,
+                            rimLightIntensity = clip.pseudo3D.rimLightIntensity,
+                            enabled = true
+                        )
+                        clip.shadowConfig.copy(
+                            offsetX = clip.shadowConfig.offsetX + p3dShadow.offsetXRatio * 0.32f,
+                            offsetY = clip.shadowConfig.offsetY + p3dShadow.offsetYRatio * 0.16f,
+                            scaleX = (clip.shadowConfig.scaleX * p3dShadow.scaleX).coerceIn(0.35f, 2.2f),
+                            scaleY = (clip.shadowConfig.scaleY * p3dShadow.scaleY).coerceIn(0.15f, 1.5f),
+                            opacity = (clip.shadowConfig.opacity * p3dShadow.alphaMultiplier).coerceIn(0.05f, 1f)
+                        )
+                    } else {
+                        clip.shadowConfig
+                    }
                     ClipVisualFxEngine.drawClipShadow(
                         canvas = canvas,
-                        config = clip.shadowConfig,
+                        config = effectiveShadowConfig,
                         isCharacter = isCharLayer,
                         baseScale = baseScale,
                         bodyBobY = liveBodyBobY,
@@ -1131,6 +1175,16 @@ class SceneRenderer(
                             } else {
                                 charState.poseOffsets
                             }
+                            val timeSec = frame.toFloat() / fps.coerceAtLeast(1).toFloat()
+                            val p3dConfig = charState.pseudo3D
+                            val applyRimLight = p3dConfig.isActive &&
+                                p3dConfig.rimLightIntensity > 0.005f &&
+                                tintOverlay == null
+                            val rimSaveCount = if (applyRimLight) {
+                                scratch.rimBounds.set(-150f * baseScale, -165f * baseScale, 150f * baseScale, 135f * baseScale)
+                                canvas.saveLayer(scratch.rimBounds, scratch.rimLayerPaint)
+                            } else -1
+
                             ProceduralRigRenderer.drawCharacter(
                                 canvas = canvas,
                                 rig = rig,
@@ -1162,8 +1216,27 @@ class SceneRenderer(
                                 squashOverrideY = multiTrack.squashY,
                                 overrideHandTrack = multiTrack.overrideHandTrack,
                                 overrideLegTrack = multiTrack.overrideLegTrack,
-                                fullBodyAnimationId = effFullBodyId
+                                fullBodyAnimationId = effFullBodyId,
+                                pseudo3D = p3dConfig,
+                                timeSec = timeSec,
+                                pseudo3DHasKeyframedYaw = charState.pseudo3DHasKeyframedYaw,
+                                pseudo3DHasKeyframedPitch = charState.pseudo3DHasKeyframedPitch,
+                                pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn
                             )
+
+                            if (rimSaveCount >= 0) {
+                                val gradHalfSpan = 95f * baseScale
+                                scratch.rimMatrix.reset()
+                                scratch.rimMatrix.postScale(gradHalfSpan, gradHalfSpan)
+                                scratch.rimMatrix.postRotate(p3dConfig.rimLightAngleDeg)
+                                scratch.rimMatrix.postTranslate(0f, -18f * baseScale)
+                                scratch.rimGradient.setLocalMatrix(scratch.rimMatrix)
+                                scratch.rimShaderPaint.shader = scratch.rimGradient
+                                scratch.rimShaderPaint.alpha = (p3dConfig.rimLightIntensity * effectiveAlpha * 255f).toInt().coerceIn(0, 255)
+                                canvas.drawRect(scratch.rimBounds, scratch.rimShaderPaint)
+                                scratch.rimShaderPaint.shader = null
+                                canvas.restoreToCount(rimSaveCount)
+                            }
                         }
                     }
                     LayerType.IMAGE -> {

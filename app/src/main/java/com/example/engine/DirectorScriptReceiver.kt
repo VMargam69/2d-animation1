@@ -310,6 +310,23 @@ object DirectorScriptReceiver {
         val warmth: Float? = 0f
     )
 
+    data class ScriptPseudo3DDto(
+        val enabled: Boolean? = null,
+        val preset: String? = null,
+        val headYawDeg: Float? = null,
+        val headPitchDeg: Float? = null,
+        val bodyTurnDeg: Float? = null,
+        val bodyLeanDeg: Float? = null,
+        val depthParallaxStrength: Float? = null,
+        val breathingAmount: Float? = null,
+        val secondarySwayAmount: Float? = null,
+        val depthShadingStrength: Float? = null,
+        val rimLightIntensity: Float? = null,
+        val rimLightAngleDeg: Float? = null,
+        val autoDriveFromAnimation: Boolean? = null,
+        val autoAngleSwap: Boolean? = null
+    )
+
     data class ScriptPointDto(
         val x: Float = 0.5f,
         val y: Float = 0.5f
@@ -364,6 +381,8 @@ object DirectorScriptReceiver {
         val shadow: ScriptShadowDto? = null,
         val colorAdjust: ScriptColorAdjustDto? = null,
         val mask: ScriptMaskDto? = null,
+        val pseudo3d: ScriptPseudo3DDto? = null,
+        val pseudo3D: ScriptPseudo3DDto? = null,
         val atSec: Float? = null,
         val atFrame: Int? = null,
         val enabled: Boolean? = null,
@@ -426,6 +445,8 @@ object DirectorScriptReceiver {
         val shadow: ScriptShadowDto? = null,
         val colorAdjust: ScriptColorAdjustDto? = null,
         val adjust: ScriptColorAdjustDto? = null,
+        val pseudo3d: ScriptPseudo3DDto? = null,
+        val pseudo3D: ScriptPseudo3DDto? = null,
         val motionPath: List<ScriptPointDto>? = null,
         val textContent: String? = null,
         val textColorHex: String? = null,
@@ -1068,6 +1089,7 @@ object DirectorScriptReceiver {
                     tearsConfig = buildTearsConfigFromDto(cDto.tears),
                     shadowConfig = buildShadowConfigFromDto(cDto.shadow),
                     colorAdjust = buildColorAdjustFromDto(cDto.colorAdjust ?: cDto.adjust),
+                    pseudo3D = buildPseudo3DConfigFromDto(cDto.pseudo3D ?: cDto.pseudo3d),
                     motionPathControlPoints = motionPoints,
                     lipSyncAudioClipId = cDto.lipSyncAudioId,
                     speakingMode = parseEnumIgnoreCase<CharacterSpeakingMode>(cDto.speakingMode) ?: CharacterSpeakingMode.AUTO_LIP_SYNC,
@@ -1637,6 +1659,47 @@ object DirectorScriptReceiver {
         )
     }
 
+    private fun buildPseudo3DConfigFromDto(dto: ScriptPseudo3DDto?): Pseudo3DConfig {
+        if (dto == null) return Pseudo3DConfig()
+        val parsedPreset = parseEnumIgnoreCase<Pseudo3DPreset>(dto.preset)
+        val hasExplicitOverride = dto.headYawDeg != null ||
+            dto.headPitchDeg != null ||
+            dto.bodyTurnDeg != null ||
+            dto.bodyLeanDeg != null ||
+            dto.depthParallaxStrength != null ||
+            dto.breathingAmount != null ||
+            dto.secondarySwayAmount != null ||
+            dto.depthShadingStrength != null ||
+            dto.rimLightIntensity != null ||
+            dto.rimLightAngleDeg != null
+        val basePreset = when {
+            parsedPreset != null -> parsedPreset
+            dto.enabled == false -> Pseudo3DPreset.OFF
+            dto.enabled == true || hasExplicitOverride -> Pseudo3DPreset.LIVE2D_STUDIO
+            else -> Pseudo3DPreset.OFF
+        }
+        val base = Pseudo3DConfig.fromPreset(basePreset)
+        val resolvedEnabled = dto.enabled ?: (basePreset != Pseudo3DPreset.OFF)
+        return Pseudo3DRigEngine.sanitize(
+            base.copy(
+                enabled = resolvedEnabled,
+                preset = if (!resolvedEnabled) Pseudo3DPreset.OFF else base.preset,
+                headYawDeg = dto.headYawDeg ?: base.headYawDeg,
+                headPitchDeg = dto.headPitchDeg ?: base.headPitchDeg,
+                bodyTurnDeg = dto.bodyTurnDeg ?: base.bodyTurnDeg,
+                bodyLeanDeg = dto.bodyLeanDeg ?: base.bodyLeanDeg,
+                depthParallaxStrength = dto.depthParallaxStrength ?: base.depthParallaxStrength,
+                breathingAmount = dto.breathingAmount ?: base.breathingAmount,
+                secondarySwayAmount = dto.secondarySwayAmount ?: base.secondarySwayAmount,
+                depthShadingStrength = dto.depthShadingStrength ?: base.depthShadingStrength,
+                rimLightIntensity = dto.rimLightIntensity ?: base.rimLightIntensity,
+                rimLightAngleDeg = dto.rimLightAngleDeg ?: base.rimLightAngleDeg,
+                autoDriveFromAnimation = dto.autoDriveFromAnimation ?: base.autoDriveFromAnimation,
+                autoAngleSwap = dto.autoAngleSwap ?: base.autoAngleSwap
+            )
+        )
+    }
+
     /**
      * Executes full Studio clip & layer operations declared in `clipOperations[]`:
      * `split`, `flipX`, `flipY`, `duplicate`, `delete`, `speed`, `trim`,
@@ -1817,6 +1880,11 @@ object DirectorScriptReceiver {
                         maskType = cfg.type,
                         maskRadius = (opDto.mask?.radius ?: (cfg.width * 0.5f)).coerceIn(0.08f, 0.95f),
                         maskConfig = cfg
+                    )
+                }
+                "pseudo3d", "pseudo_3d", "2.5d" -> {
+                    clips[idx] = target.copy(
+                        pseudo3D = buildPseudo3DConfigFromDto(opDto.pseudo3D ?: opDto.pseudo3d)
                     )
                 }
             }
@@ -2041,7 +2109,7 @@ object DirectorScriptReceiver {
                     pLow.startsWith("svg.") -> UniversalPropertyDomain.INLINE_SVG
                     pLow.startsWith("transform.") || pLow.startsWith("character.") ||
                         pLow.startsWith("expression.") || pLow.startsWith("ik.") ||
-                        pLow.startsWith("propsway.") -> UniversalPropertyDomain.CHARACTER
+                        pLow.startsWith("propsway.") || pLow.startsWith("pseudo3d.") -> UniversalPropertyDomain.CHARACTER
                     else -> UniversalPropertyDomain.CUSTOM
                 }
             }

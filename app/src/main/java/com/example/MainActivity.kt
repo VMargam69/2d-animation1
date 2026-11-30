@@ -262,6 +262,13 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 onReplaceMediaClip = { clipId -> viewModel.openMediaLibraryForReplace(clipId) },
                 onUpdateTransform = { viewModel.updateSelectedClipTransform(it) },
                 onUpdateSelectedClip = { viewModel.updateSelectedClipProps(it) },
+                onUpdateSelectedClipPseudo3D = { viewModel.updateSelectedClipPseudo3D(it) },
+                onToggleUniversalFloatKeyframe = { clipId, path, value ->
+                    viewModel.toggleOrStampUniversalFloatKeyframe(clipId, path, value)
+                },
+                onUpsertUniversalFloatKeyframeCoalesced = { clipId, path, value ->
+                    viewModel.upsertUniversalFloatKeyframeCoalesced(clipId, path, value)
+                },
                 onSplitClip = { viewModel.splitSelectedClipAtPlayhead() },
                 onSplitClipById = { clipId -> viewModel.splitClipAtPlayhead(clipId) },
                 onDuplicateClip = { viewModel.duplicateSelectedClip() },
