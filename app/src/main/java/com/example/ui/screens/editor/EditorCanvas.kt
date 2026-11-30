@@ -295,8 +295,8 @@ fun EditorCanvas(
                                 strokeDrawVersion.intValue++
                             }
                         } else if (camBoxDragBase != null && camBoxDragHandle != null) {
-                            val base = camBoxDragBase!!
-                            val handle = camBoxDragHandle!!
+                            val base = camBoxDragBase ?: return@detectDragGestures
+                            val handle = camBoxDragHandle ?: return@detectDragGestures
                             camBoxTotalDxPx += dragAmount.x
                             camBoxTotalDyPx += dragAmount.y
                             val updatedBox = when (handle) {
@@ -400,6 +400,7 @@ fun EditorCanvas(
                             strokeDrawVersion.intValue++
                         } else {
                             val preview = gesturePreviewState.value
+                            val hadCamBoxDrag = camBoxDragBase != null
                             val finishedCamBox = liveCameraBoxPreview.value
                             val finishedCam = draggingCamera
                             val finishedIkClipId = ikDragClip?.id
@@ -433,6 +434,8 @@ fun EditorCanvas(
                                     finishedCamBox.zoom,
                                     finishedCamBox.rotation
                                 )
+                            } else if (hadCamBoxDrag) {
+                                onDragStateChanged(false)
                             } else if (finishedCam) {
                                 onDragStateChanged(false)
                                 onCommitCameraPan(preview.cameraDeltaX, preview.cameraDeltaY)

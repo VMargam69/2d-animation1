@@ -28,6 +28,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.engine.ProceduralRigRenderer
 import com.example.model.*
 import com.example.ui.theme.*
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -212,7 +213,7 @@ fun TearsFxInspectorDialog(
 
         FxLabeledSlider(
             label = "Flow Speed",
-            valueText = String.format("%.2fx", cfg.speed),
+            valueText = String.format(Locale.US, "%.2fx", cfg.speed),
             value = cfg.speed,
             valueRange = 0.5f..2.0f,
             accent = Color(0xFF38BDF8),
@@ -316,7 +317,7 @@ fun ShadowInspectorDialog(
 
         FxLabeledSlider(
             label = "Width Scale",
-            valueText = String.format("%.2fx", cfg.scaleX),
+            valueText = String.format(Locale.US, "%.2fx", cfg.scaleX),
             value = cfg.scaleX,
             valueRange = 0.25f..2.2f,
             accent = VioletLayer,
@@ -328,7 +329,7 @@ fun ShadowInspectorDialog(
 
         FxLabeledSlider(
             label = "Height Scale",
-            valueText = String.format("%.2fx", cfg.scaleY),
+            valueText = String.format(Locale.US, "%.2fx", cfg.scaleY),
             value = cfg.scaleY,
             valueRange = 0.12f..1.5f,
             accent = VioletLayer,
@@ -437,7 +438,7 @@ fun ColorAdjustInspectorDialog(
 
         FxLabeledSlider(
             label = "Contrast",
-            valueText = String.format("%.2fx", adj.contrast),
+            valueText = String.format(Locale.US, "%.2fx", adj.contrast),
             value = adj.contrast,
             valueRange = 0.2f..2.5f,
             accent = AmberKeyframe,

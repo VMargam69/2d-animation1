@@ -423,10 +423,20 @@ class AnimationExporter(
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = context.contentResolver.insert(collection, values) ?: return null
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(collection, values) ?: return null
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("Failed to open MediaStore output stream")
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
             }
             "$relDir/$fileName"
         }.getOrNull()

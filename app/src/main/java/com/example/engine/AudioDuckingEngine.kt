@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import com.example.model.AudioDuckingConfig
 import com.example.model.AudioSyncMetadata
 import com.example.model.AudioTrackRole
@@ -291,14 +292,14 @@ object AudioDuckingEngine {
                 extractor.seekTo(trimStartMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             }
             val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return@runCatching null
-            val srcRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val srcCh = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+            var srcRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            var srcCh = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
             val dec = MediaCodec.createDecoderByType(mime).apply {
                 configure(audioFormat, null, null, 0)
                 start()
             }
             codec = dec
-            val maxSrcSamples = ((maxDurationMs.coerceIn(200L, 120_000L) * srcRate) / 1000L).toInt()
+            var maxSrcSamples = ((maxDurationMs.coerceIn(200L, 120_000L) * srcRate) / 1000L).toInt()
             val mono = ArrayList<Short>(maxSrcSamples.coerceAtMost(256_000))
             val info = MediaCodec.BufferInfo()
             var inputDone = false
@@ -328,7 +329,17 @@ object AudioDuckingEngine {
                     }
                 }
                 val outIdx = dec.dequeueOutputBuffer(info, 5_000L)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    madeProgress = true
+                    val outFmt = dec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        maxSrcSamples = ((maxDurationMs.coerceIn(200L, 120_000L) * srcRate) / 1000L).toInt()
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        srcCh = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    }
+                } else if (outIdx >= 0) {
                     madeProgress = true
                     val outBuf = dec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
@@ -338,10 +349,14 @@ object AudioDuckingEngine {
                         val frameCount = shortBuf.remaining() / srcCh
                         for (f in 0 until frameCount) {
                             if (mono.size >= maxSrcSamples) break
-                            val sample = if (srcCh == 2) {
-                                ((shortBuf.get().toInt() + shortBuf.get().toInt()) / 2).toShort()
-                            } else {
+                            val sample = if (srcCh == 1) {
                                 shortBuf.get()
+                            } else {
+                                var sum = 0
+                                for (c in 0 until srcCh) {
+                                    sum += shortBuf.get().toInt()
+                                }
+                                (sum / srcCh).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                             }
                             mono.add(sample)
                         }
@@ -535,15 +550,31 @@ object AudioDuckingEngine {
 
             // Copy video samples verbatim
             videoExtractor.selectTrack(videoTrackSrc)
-            val vBuf = ByteBuffer.allocate(512 * 1024)
+            val maxVideoInput = if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                0
+            }
+            val vBuf = ByteBuffer.allocate(maxOf(1024 * 1024, maxVideoInput))
             val vInfo = MediaCodec.BufferInfo()
             while (true) {
+                vBuf.clear()
                 val sz = videoExtractor.readSampleData(vBuf, 0)
                 if (sz < 0) break
                 vInfo.offset = 0
                 vInfo.size = sz
                 vInfo.presentationTimeUs = videoExtractor.sampleTime
-                vInfo.flags = videoExtractor.sampleFlags
+                val extractorFlags = videoExtractor.sampleFlags
+                var codecFlags = 0
+                if ((extractorFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    (extractorFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0
+                ) {
+                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                }
+                vInfo.flags = codecFlags
                 m.writeSampleData(outVideoTrack, vBuf, vInfo)
                 videoExtractor.advance()
             }

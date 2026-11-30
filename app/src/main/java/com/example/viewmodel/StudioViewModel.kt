@@ -119,7 +119,7 @@ data class StudioUiState(
     val canRedo: Boolean = false,
     val statusBanner: String? = null,
     val hasLastRecoverableProject: Boolean = false,
-    val charactersById: Map<String, CharacterRigDefinition> = emptyMap()
+    val charactersById: Map<String, CharacterRigDefinition> = BuiltInCatalog.builtInCharacters.associateBy { it.id }
 ) {
     val selectedClip: TimelineClip?
         get() = project.activeScene.clips.firstOrNull { it.id == selectedClipId }
@@ -502,7 +502,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     project = last,
                     currentFrame = 0,
-                    destination = StudioDestination.EDITOR
+                    selectedClipId = last.activeScene.clips.firstOrNull { c -> c.characterId != null }?.id,
+                    destination = StudioDestination.EDITOR,
+                    activeSheet = ActiveEditorSheet.NONE,
+                    canvasZoom = 1f,
+                    canvasPanX = 0f,
+                    canvasPanY = 0f
                 )
             }
             prefetchActiveScene(last)
@@ -1317,9 +1322,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Selected clips are on locked layers")
             return
         }
-        commitProjectChange(updated)
+        val synced = refreshAudioSyncTracks(updated, state.waveformSensitivity)
+        commitProjectChange(synced)
         _uiState.update { s ->
-            val remainingIds = updated.activeScene.clips.map { it.id }.toSet()
+            val remainingIds = synced.activeScene.clips.map { it.id }.toSet()
             s.copy(
                 selectedClipId = s.selectedClipId?.takeIf { it in remainingIds },
                 isTimelineMultiSelectMode = false,
@@ -2386,12 +2392,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val targetRaw = anchorFrame + elapsedFrames
                 val total = _uiState.value.project.activeScene.durationFrames.coerceAtLeast(1)
 
+                var looped = false
                 if (targetRaw >= total) {
                     if (_uiState.value.isLooping) {
                         anchorFrame = 0
                         anchorTimeNs = nowNs
                         _playbackFrame.value = 0
                         restartAudioPreview()
+                        looped = true
                     } else {
                         _playbackFrame.value = total - 1
                         stopPlayback()
@@ -2403,7 +2411,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 // Sleep cleanly to the exact next frame boundary (no drift, no busy-spin)
-                val nextBoundaryNs = anchorTimeNs + (elapsedFrames + 1L) * frameDurationNs
+                val nextStep = if (looped) 1L else (elapsedFrames + 1L)
+                val nextBoundaryNs = anchorTimeNs + nextStep * frameDurationNs
                 val sleepMs = ((nextBoundaryNs - System.nanoTime()) / 1_000_000L).coerceIn(1L, 42L)
                 delay(sleepMs)
             }
@@ -2430,9 +2439,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun refreshAudioSyncTracks(project: ProjectDocument, sensitivity: Float): ProjectDocument {
+        val validAudioClipIds = project.scenes
+            .asSequence()
+            .flatMap { it.clips.asSequence() }
+            .filter { !it.audioPath.isNullOrBlank() }
+            .map { it.id }
+            .toSet()
+        val updatedById = project.audioSyncTracks
+            .filter { it.clipId in validAudioClipIds }
+            .associateBy { it.clipId }
+            .toMutableMap()
         val audioClips = project.activeScene.clips.filter { !it.audioPath.isNullOrBlank() }
-        if (audioClips.isEmpty()) return project
-        val updatedById = project.audioSyncTracks.associateBy { it.clipId }.toMutableMap()
         for (clip in audioClips) {
             val cachedWaveform = com.example.engine.AudioWaveformExtractor.getCached(clip.audioPath)
             updatedById[clip.id] = com.example.engine.AudioWaveformJsonCodec.buildAudioSyncMetadata(
@@ -2581,9 +2598,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 // Automatic Undo snapshot before committing compiled director script
                 commitProjectChange(compiled.project)
                 _playbackFrame.value = 0
+                val mergedCharactersById = mergedCharacters.associateBy { it.id }
                 _uiState.update { cur ->
                     cur.copy(
                         characters = mergedCharacters,
+                        charactersById = mergedCharactersById,
                         mediaAssets = mergedMedia,
                         directorScriptHistory = updatedHistory,
                         currentFrame = 0,
@@ -2593,7 +2612,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 assetStorage.prefetchSceneAssets(
                     compiled.project.activeScene,
-                    mergedCharacters.associateBy { it.id }
+                    mergedCharactersById
                 )
                 saveCurrentProject(silent = true)
                 val selectiveNote = if (trackSelection.allSelected) "" else " (selective)"
@@ -2649,7 +2668,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun startAudioPreviewIfPresent() {
         val state = _uiState.value
         val audioClip = activePlayableAudioClip() ?: return
-        val file = File(audioClip.audioPath!!)
+        val audioPath = audioClip.audioPath ?: return
+        val file = File(audioPath)
         if (!file.exists()) return
         val startFrameAtLaunch = _playbackFrame.value
         val fps = state.project.fps.coerceAtLeast(1)
@@ -2664,10 +2684,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (mp === mediaPlayer && _uiState.value.isPlaying) {
                     isAudioPrepared = true
                     val currentF = _playbackFrame.value.coerceAtLeast(startFrameAtLaunch)
+                    val safeDuration = mp.duration.coerceAtLeast(0)
                     val endLimitMs = if (audioClip.audioTrimEndMs > audioClip.audioTrimStartMs) {
-                        audioClip.audioTrimEndMs.toInt().coerceAtMost(mp.duration)
+                        audioClip.audioTrimEndMs.toInt().coerceIn(0, safeDuration)
                     } else {
-                        mp.duration
+                        safeDuration
                     }
                     if (currentF in audioClip.startFrame until audioClip.endFrame) {
                         val localOffsetMs = (((currentF - audioClip.startFrame) * 1000f * safeSpeed) / fps).toInt()
@@ -2702,10 +2723,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val fps = _uiState.value.project.fps.coerceAtLeast(1)
         val safeSpeed = audioClip.speedMultiplier.coerceIn(0.1f, 4f)
         runCatching {
+            val safeDuration = mp.duration.coerceAtLeast(0)
             val endLimitMs = if (audioClip.audioTrimEndMs > audioClip.audioTrimStartMs) {
-                audioClip.audioTrimEndMs.toInt().coerceAtMost(mp.duration)
+                audioClip.audioTrimEndMs.toInt().coerceIn(0, safeDuration)
             } else {
-                mp.duration
+                safeDuration
             }
             val insideClip = frame in audioClip.startFrame until audioClip.endFrame
             if (!insideClip) {
@@ -2742,10 +2764,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (!isAudioPrepared) return
         val audioClip = activePlayableAudioClip()
         runCatching {
-            val startSeekMs = audioClip?.audioTrimStartMs?.toInt()?.coerceIn(0, mp.duration) ?: 0
+            if (audioClip == null) {
+                if (mp.isPlaying) mp.pause()
+                return
+            }
+            val safeDuration = mp.duration.coerceAtLeast(0)
+            val startSeekMs = audioClip.audioTrimStartMs.toInt().coerceIn(0, safeDuration)
             mp.seekTo(startSeekMs)
-            if (audioClip == null || audioClip.startFrame == 0) {
+            if (audioClip.startFrame == 0 && startSeekMs < safeDuration) {
                 mp.start()
+                applyMediaPlayerSpeed()
             } else if (mp.isPlaying) {
                 mp.pause()
             }

@@ -151,7 +151,9 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
 
         is HashRoute.AnimationLibrary -> {
             val charId = currentRoute.characterId ?: state.selectedCharacterIdForLibrary
-            val selectedChar = charId?.let { state.charactersById[it] } ?: state.characters.first()
+            val selectedChar = charId?.let { state.charactersById[it] }
+                ?: state.characters.firstOrNull()
+                ?: com.example.data.BuiltInCatalog.builtInCharacters.first()
             AnimationLibraryScreen(
                 selectedCharacter = selectedChar,
                 presets = state.animationPresets,
