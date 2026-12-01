@@ -140,19 +140,49 @@ class SceneRenderer(
         val rect = RectF()
         val path = Path()
         val layerClipBuf = ArrayList<TimelineClip>(8)
-        // Pre-allocated 2.5D Rim Light & Ambient Cel-Shade scratch pool (zero per-frame allocations)
+        // Pre-allocated Edge-Only 2.5D Rim Highlight & Far-Edge MULTIPLY Cel Shadow scratch pool (zero per-frame allocations)
         val rimLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val rimShaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+        val rimCompositePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rimColorSrcInPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFFFFE8B3.toInt() // Soft warm gold outer rim kiss
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        }
+        val rimDstOutLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        }
+        val celShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
         }
         val rimMatrix = Matrix()
         val rimBounds = RectF()
-        val rimGradient = LinearGradient(
-            -1f, 0f, 1f, 0f,
-            intArrayOf(0xD8FFF0C2.toInt(), 0x58FFE29A, 0x00000000, 0x481B3158, 0xA8142444.toInt()),
-            floatArrayOf(0f, 0.24f, 0.52f, 0.78f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        // Quantized far-20%-edge-only warm neutral (#2A1F1A) MULTIPLY LinearGradient cache (0.00..0.10 alpha in 20 steps).
+        // 0%..80% is pure 0xFFFFFFFF (exact MULTIPLY identity -> ZERO tint across light side, center, face, black hair, eyes);
+        // ONLY the extreme far 20% edge band (0.80..1.00) multiplies gently by warm neutral dark #2A1F1A (zero blue cast).
+        private val celShadowGradients = arrayOfNulls<LinearGradient>(21)
+
+        fun celShadowGradient(celShadowMaxAlpha: Float): LinearGradient {
+            val idx = ((celShadowMaxAlpha.coerceIn(0f, 0.10f) / 0.10f) * 20f + 0.5f).toInt().coerceIn(0, 20)
+            var cached = celShadowGradients[idx]
+            if (cached == null) {
+                val a = (idx / 20f) * 0.10f
+                // Warm neutral dark #2A1F1A = (42/255, 31/255, 26/255), blended into opaque white so PorterDuff.Mode.MULTIPLY
+                // preserves 100% of character alpha (Sa = 1.0 -> outA = 1.0 * Da) and never bleeds onto transparent pixels.
+                val r = ((1f - a * (1f - 42f / 255f)) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val g = ((1f - a * (1f - 31f / 255f)) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val b = ((1f - a * (1f - 26f / 255f)) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val farEdgeColor = Color.argb(255, r, g, b)
+                cached = LinearGradient(
+                    -1f, 0f, 1f, 0f,
+                    intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), farEdgeColor),
+                    floatArrayOf(0f, 0.80f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                celShadowGradients[idx] = cached
+            }
+            return cached
+        }
         // Pre-allocated Live Breathing 3D Ground Contact Shadow scratch pool (zero per-frame allocations)
         val groundShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val groundShadowMatrix = Matrix()
@@ -1239,11 +1269,11 @@ class SceneRenderer(
                                 scratch.groundShadowPaint.shader = null
                             }
 
-                            val applyRimLight = p3dConfig.isActive &&
-                                p3dConfig.rimLightIntensity > 0.005f &&
-                                tintOverlay == null
-                            val rimSaveCount = if (applyRimLight) {
-                                scratch.rimBounds.set(-150f * baseScale, -165f * baseScale, 150f * baseScale, 135f * baseScale)
+                            val rimParams = Pseudo3DRigEngine.computeRimLightParams(p3dConfig, baseScale)
+                            val applyRimLight = rimParams.active && tintOverlay == null
+                            val celSaveCount = if (applyRimLight) {
+                                scratch.rimBounds.set(-160f * baseScale, -175f * baseScale, 160f * baseScale, 145f * baseScale)
+                                scratch.rimLayerPaint.alpha = 255
                                 canvas.saveLayer(scratch.rimBounds, scratch.rimLayerPaint)
                             } else -1
 
@@ -1287,20 +1317,113 @@ class SceneRenderer(
                                 drawGroundShadow = (tintOverlay != null || rig.bodyType != CharacterBodyType.HUMANOID)
                             )
 
-                            if (rimSaveCount >= 0) {
-                                // FIX 5: Tight silhouette-matched gradient span (34f * baseScale) + warm golden rim / cool ambient shadow
-                                val gradHalfSpan = 34f * baseScale
+                            if (celSaveCount >= 0) {
+                                // Ultra-subtle far-20%-edge-only warm neutral (#2A1F1A) MULTIPLY shadow (max alpha <= 0.10f * rimLightIntensity).
+                                // 0%..80% across light side, center, face, eyes, and black hair is exact 0xFFFFFFFF (zero color change!).
+                                val celGrad = scratch.celShadowGradient(rimParams.celShadowMaxAlpha)
+                                val gradHalfSpan = 56f * baseScale
                                 scratch.rimMatrix.reset()
                                 scratch.rimMatrix.postScale(gradHalfSpan, gradHalfSpan)
                                 scratch.rimMatrix.postRotate(p3dConfig.rimLightAngleDeg)
                                 scratch.rimMatrix.postTranslate(0f, -14f * baseScale)
-                                scratch.rimGradient.setLocalMatrix(scratch.rimMatrix)
-                                scratch.rimShaderPaint.shader = scratch.rimGradient
-                                val perceptualRim = (0.35f + 0.65f * p3dConfig.rimLightIntensity.coerceIn(0f, 1f))
-                                scratch.rimShaderPaint.alpha = (perceptualRim * effectiveAlpha * 255f).toInt().coerceIn(0, 255)
-                                canvas.drawRect(scratch.rimBounds, scratch.rimShaderPaint)
-                                scratch.rimShaderPaint.shader = null
-                                canvas.restoreToCount(rimSaveCount)
+                                celGrad.setLocalMatrix(scratch.rimMatrix)
+                                scratch.celShadowPaint.shader = celGrad
+                                scratch.celShadowPaint.alpha = 255
+                                canvas.drawRect(scratch.rimBounds, scratch.celShadowPaint)
+                                scratch.celShadowPaint.shader = null
+                                canvas.restoreToCount(celSaveCount)
+
+                                // True outer-edge-only warm-gold (#FFE8B3) rim highlight crescent (3.6f * baseScale px wide,
+                                // alpha <= 0.30f * rimLightIntensity). Uses silhouette (S - S_shifted) via DST_OUT so 100% of
+                                // face, black hair, eyes, orange kurta, and white pajama interiors remain untouched!
+                                val rimAlpha = (rimParams.rimHighlightAlpha * effectiveAlpha * 255f).toInt().coerceIn(0, 255)
+                                if (rimAlpha > 0) {
+                                    scratch.rimCompositePaint.alpha = rimAlpha
+                                    val rimLayerSave = canvas.saveLayer(scratch.rimBounds, scratch.rimCompositePaint)
+                                    ProceduralRigRenderer.drawCharacter(
+                                        canvas = canvas,
+                                        rig = rig,
+                                        orientation = charState.orientation,
+                                        preset = effPreset,
+                                        phase = phase,
+                                        rigScale = baseScale,
+                                        alpha = 1f,
+                                        customBitmap = customBmp,
+                                        tintOverlayColor = null,
+                                        poseOffsets = blendedPoseOffsets,
+                                        facialExpression = charState.expression,
+                                        propType = clip.propType,
+                                        propAttachment = clip.propAttachment,
+                                        customPropBitmap = customPropBmp,
+                                        propSwayEnabled = swayClip.propSwayEnabled,
+                                        propScale = clip.propScale,
+                                        handPose = charState.handPose,
+                                        blinkOverride = charState.blinkOverride,
+                                        atlasSlices = atlasSlices,
+                                        organicFace = organicFace,
+                                        propSwayState = propSwayState,
+                                        tearsConfig = TearsFxConfig(),
+                                        globalFrame = frame,
+                                        fps = fps,
+                                        clipSeed = clip.id.hashCode(),
+                                        bodyBobDelta = multiTrack.bodyBobDelta,
+                                        squashOverrideX = multiTrack.squashX,
+                                        squashOverrideY = multiTrack.squashY,
+                                        overrideHandTrack = multiTrack.overrideHandTrack,
+                                        overrideLegTrack = multiTrack.overrideLegTrack,
+                                        fullBodyAnimationId = effFullBodyId,
+                                        pseudo3D = p3dConfig,
+                                        timeSec = timeSec,
+                                        pseudo3DHasKeyframedYaw = charState.pseudo3DHasKeyframedYaw,
+                                        pseudo3DHasKeyframedPitch = charState.pseudo3DHasKeyframedPitch,
+                                        pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn,
+                                        drawGroundShadow = false
+                                    )
+                                    canvas.drawRect(scratch.rimBounds, scratch.rimColorSrcInPaint)
+                                    val punchSave = canvas.saveLayer(scratch.rimBounds, scratch.rimDstOutLayerPaint)
+                                    canvas.translate(rimParams.rimShiftX, rimParams.rimShiftY)
+                                    ProceduralRigRenderer.drawCharacter(
+                                        canvas = canvas,
+                                        rig = rig,
+                                        orientation = charState.orientation,
+                                        preset = effPreset,
+                                        phase = phase,
+                                        rigScale = baseScale,
+                                        alpha = 1f,
+                                        customBitmap = customBmp,
+                                        tintOverlayColor = null,
+                                        poseOffsets = blendedPoseOffsets,
+                                        facialExpression = charState.expression,
+                                        propType = clip.propType,
+                                        propAttachment = clip.propAttachment,
+                                        customPropBitmap = customPropBmp,
+                                        propSwayEnabled = swayClip.propSwayEnabled,
+                                        propScale = clip.propScale,
+                                        handPose = charState.handPose,
+                                        blinkOverride = charState.blinkOverride,
+                                        atlasSlices = atlasSlices,
+                                        organicFace = organicFace,
+                                        propSwayState = propSwayState,
+                                        tearsConfig = TearsFxConfig(),
+                                        globalFrame = frame,
+                                        fps = fps,
+                                        clipSeed = clip.id.hashCode(),
+                                        bodyBobDelta = multiTrack.bodyBobDelta,
+                                        squashOverrideX = multiTrack.squashX,
+                                        squashOverrideY = multiTrack.squashY,
+                                        overrideHandTrack = multiTrack.overrideHandTrack,
+                                        overrideLegTrack = multiTrack.overrideLegTrack,
+                                        fullBodyAnimationId = effFullBodyId,
+                                        pseudo3D = p3dConfig,
+                                        timeSec = timeSec,
+                                        pseudo3DHasKeyframedYaw = charState.pseudo3DHasKeyframedYaw,
+                                        pseudo3DHasKeyframedPitch = charState.pseudo3DHasKeyframedPitch,
+                                        pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn,
+                                        drawGroundShadow = false
+                                    )
+                                    canvas.restoreToCount(punchSave)
+                                    canvas.restoreToCount(rimLayerSave)
+                                }
                             }
                         }
                     }

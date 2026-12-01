@@ -108,6 +108,29 @@ data class Pseudo3DGroundShadowParams(
 }
 
 /**
+ * Deterministic edge-only 2.5D rim highlight & far-edge cel shadow parameters.
+ * Guarantees ZERO interior wash across face, black hair, eyes, or torso:
+ * - [rimHighlightAlpha] is strictly `<= 0.30f * rimLightIntensity` (soft warm gold `#FFE8B3`)
+ *   applied ONLY along a thin `3f–5f` px (scaled) light-facing silhouette edge.
+ * - [celShadowMaxAlpha] is strictly `<= 0.10f * rimLightIntensity` (warm neutral dark `#2A1F1A`)
+ *   via `MULTIPLY`, confined strictly to the far `20%` edge band (`[celShadowEdgeStart] = 0.80f..1.0f`,
+ *   with `0f` shadow across the light side, center, face, and hair).
+ */
+data class Pseudo3DRimLightParams(
+    val active: Boolean = false,
+    val rimHighlightAlpha: Float = 0f,
+    val rimStrokePx: Float = 0f,
+    val rimShiftX: Float = 0f,
+    val rimShiftY: Float = 0f,
+    val celShadowMaxAlpha: Float = 0f,
+    val celShadowEdgeStart: Float = 0.80f
+) {
+    companion object {
+        val OFF = Pseudo3DRimLightParams()
+    }
+}
+
+/**
  * 100% Pure-Kotlin Live2D-Style 2.5D Pseudo-3D Character Rigging & Biomechanics Engine.
  *
  * ZERO `android.*` imports — safe on JVM unit tests, Compose preview, Canvas draw threads, and MP4 export.
@@ -257,7 +280,6 @@ object Pseudo3DRigEngine {
         val normBody = cfg.bodyTurnDeg / 35f    // -1..+1
         val strength = cfg.depthParallaxStrength
         val swayAmt = cfg.secondarySwayAmount
-        val shadeAmt = cfg.depthShadingStrength
 
         val angleDepthScale = when (angle) {
             CharacterOrientation.FRONT -> 1.0f
@@ -346,11 +368,11 @@ object Pseudo3DRigEngine {
             }
 
             // Back hair (negative Z depth: -0.45 -> moves in -X when headYawDeg > 0 + 0.14s lag sway)
+            // Keep brightness = 1f so black hair stays rich black with zero washout.
             "hair_back" -> {
                 val zDepth = -0.45f
                 val swayDx = backSway * 0.026f
                 val swayRot = backSway * 3.8f + (-normYaw * 2.5f * swayAmt)
-                val backShade = 1f - 0.12f * shadeAmt
                 Pseudo3DSlotTransform(
                     dx = normYaw * maxShiftX * zDepth + swayDx,
                     dy = normPitch * maxShiftY * zDepth,
@@ -358,12 +380,12 @@ object Pseudo3DRigEngine {
                     scaleY = 1f,
                     rotationDeltaDeg = swayRot,
                     skewY = 0f,
-                    brightness = backShade.coerceIn(0.75f, 1.0f),
+                    brightness = 1f,
                     zDepthBias = zDepth
                 )
             }
 
-            // Ears (opposite sides of skull; slight negative/lateral parallax)
+            // Ears (opposite sides of skull; slight negative/lateral parallax, neutral brightness = 1f)
             "ear_left", "l_ear" -> {
                 val zDepth = -0.22f
                 val visScale = (1f - 0.18f * max(0f, -normYaw) * strength).coerceIn(0.68f, 1.05f)
@@ -373,7 +395,7 @@ object Pseudo3DRigEngine {
                     scaleX = visScale,
                     scaleY = 1f,
                     skewY = 0f,
-                    brightness = (1f - 0.08f * max(0f, -normYaw) * shadeAmt).coerceIn(0.78f, 1.0f),
+                    brightness = 1f,
                     zDepthBias = zDepth
                 )
             }
@@ -387,12 +409,12 @@ object Pseudo3DRigEngine {
                     scaleX = visScale,
                     scaleY = 1f,
                     skewY = 0f,
-                    brightness = (1f - 0.08f * max(0f, normYaw) * shadeAmt).coerceIn(0.78f, 1.0f),
+                    brightness = 1f,
                     zDepthBias = zDepth
                 )
             }
 
-            // Torso / chest / neck / hip: subtle breathing expansion + body turn compression
+            // Torso / chest / neck / hip: subtle breathing expansion + body turn compression (brightness = 1f)
             "chest_body", "torso" -> {
                 val torsoScaleX = (1f - 0.09f * abs(normBody) * strength).coerceIn(0.80f, 1.0f)
                 Pseudo3DSlotTransform(
@@ -413,7 +435,7 @@ object Pseudo3DRigEngine {
                 scaleX = 1f,
                 scaleY = 1f,
                 skewY = 0f,
-                brightness = (1f - 0.05f * shadeAmt).coerceIn(0.85f, 1.0f),
+                brightness = 1f,
                 zDepthBias = -0.10f
             )
 
@@ -432,14 +454,14 @@ object Pseudo3DRigEngine {
     }
 
     /**
-     * Smooth depth brightness curve for `FRONT`/`BACK` limb depth `v in -1..1`:
-     * `+1 -> 1.05f`, `0 -> 1.00f`, `-1 -> 0.80f`.
+     * Smooth, clean, neutral depth brightness curve for `FRONT`/`BACK` limb depth `v in -1..1`:
+     * near/neutral limbs stay `1.00f` (never washed out); receding far limbs darken cleanly to `0.86f`.
      */
     fun computeDepthBrightness(depthValue: Float, depthShadingStrength: Float = 1f): Float {
         val v = safeClamp(depthValue, -1f, 1f)
         val shade = safeClamp(depthShadingStrength, 0f, 1f)
-        val raw = 1f + if (v >= 0f) v * 0.05f else v * 0.20f
-        return (1f + (raw - 1f) * shade).coerceIn(0.75f, 1.08f)
+        val raw = if (v >= 0f) 1.0f else 1f + v * 0.14f
+        return (1f + (raw - 1f) * shade).coerceIn(0.86f, 1.0f)
     }
 
     /**
@@ -526,8 +548,8 @@ object Pseudo3DRigEngine {
             CharacterOrientation.SIDE -> {
                 val nearScale = lerp(1f, 1.03f, p)
                 val farScale = lerp(1f, 0.94f, p)
-                val nearBr = lerp(1f, 1.04f, shade)
-                val farBr = lerp(1f, 0.78f, shade)
+                val nearBr = 1.0f
+                val farBr = lerp(1f, 0.86f, shade)
                 Pseudo3DLimbFX(
                     leftArm = Pseudo3DLimbDepthState(
                         scaleX = farScale,
@@ -570,8 +592,8 @@ object Pseudo3DRigEngine {
             CharacterOrientation.THREE_QUARTER_FRONT -> {
                 val nearScale = lerp(1f, 1.03f, p)
                 val farScale = lerp(1f, 0.94f, p)
-                val nearBr = lerp(1f, 1.04f, shade)
-                val farBr = lerp(1f, 0.80f, shade)
+                val nearBr = 1.0f
+                val farBr = lerp(1f, 0.86f, shade)
                 Pseudo3DLimbFX(
                     leftArm = Pseudo3DLimbDepthState(
                         scaleX = farScale,
@@ -616,8 +638,8 @@ object Pseudo3DRigEngine {
                 // Guardrail #6: Camera-near side in 3/4 BACK is LEFT (`L_Arm`, `L_Leg`)!
                 val nearScale = lerp(1f, 1.03f, p)
                 val farScale = lerp(1f, 0.94f, p)
-                val nearBr = lerp(1f, 1.04f, shade)
-                val farBr = lerp(1f, 0.80f, shade)
+                val nearBr = 1.0f
+                val farBr = lerp(1f, 0.86f, shade)
                 Pseudo3DLimbFX(
                     leftArm = Pseudo3DLimbDepthState(
                         scaleX = nearScale,
@@ -1020,6 +1042,41 @@ object Pseudo3DRigEngine {
             scaleX = scaleShrink,
             scaleY = (scaleShrink * (1f - lift * 0.08f)).coerceIn(0.66f, 1.0f),
             alphaMultiplier = alphaFade
+        )
+    }
+
+    /**
+     * Computes deterministic parameters for the clean, true edge-only 2.5D rim highlight (`#FFE8B3`)
+     * and ultra-subtle opposite far-edge `MULTIPLY` cel shadow (`#2A1F1A`).
+     *
+     * Returns [Pseudo3DRimLightParams.OFF] whenever `!config.enabled` or `rimLightIntensity <= 0.005f`
+     * so the rim pass is skipped completely with zero `saveLayer` overhead.
+     */
+    fun computeRimLightParams(
+        config: Pseudo3DConfig,
+        baseScale: Float = 1f
+    ): Pseudo3DRimLightParams {
+        if (!config.enabled) return Pseudo3DRimLightParams.OFF
+        val intensity = safeClamp(config.rimLightIntensity, 0f, 1f)
+        if (intensity <= 0.005f) return Pseudo3DRimLightParams.OFF
+
+        val safeScale = if (baseScale.isFinite() && baseScale > 0.05f) baseScale else 1f
+        // Thin outer-edge rim stroke width: 3.6f px at 1x scale (strictly within 3f..5f px scaled to character size)
+        val rimStrokePx = (3.6f * safeScale).coerceIn(3.0f * safeScale, 5.0f * safeScale)
+        val lightRad = (safeClamp(config.rimLightAngleDeg, -360f, 720f) * PI / 180.0).toFloat()
+        // Shift eraser silhouette inward AWAY from light (+cos, +sin) so ONLY the light-facing (-cos, -sin)
+        // outer edge remains after DST_OUT — 100% zero interior wash over face, black hair, eyes, or kurta!
+        val rimShiftX = cos(lightRad) * rimStrokePx
+        val rimShiftY = sin(lightRad) * rimStrokePx
+
+        return Pseudo3DRimLightParams(
+            active = true,
+            rimHighlightAlpha = (0.28f * intensity).coerceIn(0f, 0.30f * intensity),
+            rimStrokePx = rimStrokePx,
+            rimShiftX = rimShiftX,
+            rimShiftY = rimShiftY,
+            celShadowMaxAlpha = (0.10f * intensity).coerceIn(0f, 0.10f * intensity),
+            celShadowEdgeStart = 0.80f
         )
     }
 

@@ -543,7 +543,7 @@ data class Pseudo3DConfig(
     val breathingAmount: Float = 0.5f,
     val secondarySwayAmount: Float = 0.5f,
     val depthShadingStrength: Float = 0.75f,
-    val rimLightIntensity: Float = 0.4f,
+    val rimLightIntensity: Float = 0.25f,
     val rimLightAngleDeg: Float = 35f,
     val autoDriveFromAnimation: Boolean = true,
     val autoAngleSwap: Boolean = false
@@ -556,6 +556,7 @@ data class Pseudo3DConfig(
             Pseudo3DPreset.OFF -> Pseudo3DConfig(
                 enabled = false,
                 preset = Pseudo3DPreset.OFF,
+                rimLightIntensity = 0f,
                 autoAngleSwap = false
             )
             Pseudo3DPreset.SUBTLE_25D -> Pseudo3DConfig(
@@ -565,7 +566,7 @@ data class Pseudo3DConfig(
                 breathingAmount = 0.40f,
                 secondarySwayAmount = 0.35f,
                 depthShadingStrength = 0.55f,
-                rimLightIntensity = 0.28f,
+                rimLightIntensity = 0.15f,
                 rimLightAngleDeg = 35f,
                 autoDriveFromAnimation = true,
                 autoAngleSwap = false
@@ -577,7 +578,7 @@ data class Pseudo3DConfig(
                 breathingAmount = 0.55f,
                 secondarySwayAmount = 0.62f,
                 depthShadingStrength = 0.80f,
-                rimLightIntensity = 0.48f,
+                rimLightIntensity = 0.25f,
                 rimLightAngleDeg = 35f,
                 autoDriveFromAnimation = true,
                 autoAngleSwap = false
@@ -589,7 +590,7 @@ data class Pseudo3DConfig(
                 breathingAmount = 0.68f,
                 secondarySwayAmount = 0.78f,
                 depthShadingStrength = 0.95f,
-                rimLightIntensity = 0.72f,
+                rimLightIntensity = 0.40f,
                 rimLightAngleDeg = 32f,
                 autoDriveFromAnimation = true,
                 autoAngleSwap = false

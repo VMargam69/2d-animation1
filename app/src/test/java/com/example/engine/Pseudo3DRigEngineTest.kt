@@ -193,7 +193,7 @@ class Pseudo3DRigEngineTest {
                 assertTrue("upperArmL within ±5.5°", abs(fx.leftArm.upperArmAngleDeg) <= 5.51f)
                 assertTrue("lowerArmL within ±8°", abs(fx.leftArm.lowerArmAngleDeg) <= 8.01f)
                 assertTrue("arm scale in 0.925..1.075", fx.rightArm.scaleX in 0.925f..1.075f)
-                assertTrue("arm brightness in 0.80..1.05", fx.rightArm.brightness in 0.80f..1.05f)
+                assertTrue("arm brightness in 0.86..1.00 (clean neutral)", fx.rightArm.brightness in 0.86f..1.00f)
             }
         }
 
@@ -217,7 +217,7 @@ class Pseudo3DRigEngineTest {
         }
     }
 
-    // 5. Guardrails #2 & #6: Exact 5-Angle Z-Order & Near/Far Shading (3/4 BACK = LEFT-near!)
+    // 5. Guardrails #2 & #6: Exact 5-Angle Z-Order & Clean Neutral Near/Far Shading (3/4 BACK = LEFT-near!)
     @Test
     fun fiveAngleZOrderAndNearFarShadingMatchExactBiomechanics() {
         val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).copy(
@@ -225,30 +225,30 @@ class Pseudo3DRigEngineTest {
             depthShadingStrength = 1.0f
         )
 
-        // SIDE: Right near (1.03 / 1.04), Left far (0.94 / 0.78), R_ARM on top
+        // SIDE: Right near (1.03 / 1.00), Left far (0.94 / 0.86), R_ARM on top
         val sideFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.SIDE, 0.25f, false, cfg)
         assertEquals(1.03f, sideFx.rightArm.scaleX, 1e-4f)
-        assertEquals(1.04f, sideFx.rightArm.brightness, 1e-4f)
+        assertEquals(1.00f, sideFx.rightArm.brightness, 1e-4f)
         assertEquals(0.94f, sideFx.leftArm.scaleX, 1e-4f)
-        assertEquals(0.78f, sideFx.leftArm.brightness, 1e-4f)
+        assertEquals(0.86f, sideFx.leftArm.brightness, 1e-4f)
         assertTrue(sideFx.layerOrder.indexOf(Pseudo3DPartLayer.L_ARM) < sideFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
         assertTrue(sideFx.layerOrder.indexOf(Pseudo3DPartLayer.R_ARM) > sideFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
 
-        // 3/4 FRONT: Right near (1.03 / 1.04), Left far (0.94 / 0.80)
+        // 3/4 FRONT: Right near (1.03 / 1.00), Left far (0.94 / 0.86)
         val tqfFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.THREE_QUARTER_FRONT, 0.25f, false, cfg)
         assertEquals(1.03f, tqfFx.rightArm.scaleX, 1e-4f)
-        assertEquals(1.04f, tqfFx.rightArm.brightness, 1e-4f)
+        assertEquals(1.00f, tqfFx.rightArm.brightness, 1e-4f)
         assertEquals(0.94f, tqfFx.leftArm.scaleX, 1e-4f)
-        assertEquals(0.80f, tqfFx.leftArm.brightness, 1e-4f)
+        assertEquals(0.86f, tqfFx.leftArm.brightness, 1e-4f)
         assertTrue(tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.L_ARM) < tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
         assertTrue(tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.R_ARM) > tqfFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
 
-        // 3/4 BACK: LEFT is camera-near (1.03 / 1.04), RIGHT is camera-far (0.94 / 0.80)!
+        // 3/4 BACK: LEFT is camera-near (1.03 / 1.00), RIGHT is camera-far (0.94 / 0.86)!
         val tqbFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.THREE_QUARTER_BACK, 0.25f, false, cfg)
         assertEquals("3/4 BACK left arm must be near 1.03", 1.03f, tqbFx.leftArm.scaleX, 1e-4f)
-        assertEquals("3/4 BACK left arm brightness must be near 1.04", 1.04f, tqbFx.leftArm.brightness, 1e-4f)
+        assertEquals("3/4 BACK left arm brightness must be neutral 1.00", 1.00f, tqbFx.leftArm.brightness, 1e-4f)
         assertEquals("3/4 BACK right arm must be far 0.94", 0.94f, tqbFx.rightArm.scaleX, 1e-4f)
-        assertEquals("3/4 BACK right arm brightness must be far 0.80", 0.80f, tqbFx.rightArm.brightness, 1e-4f)
+        assertEquals("3/4 BACK right arm brightness must be subtle far 0.86", 0.86f, tqbFx.rightArm.brightness, 1e-4f)
         assertTrue("3/4 BACK R_ARM behind torso", tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.R_ARM) < tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
         assertTrue("3/4 BACK L_ARM in front of torso", tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.L_ARM) > tqbFx.layerOrder.indexOf(Pseudo3DPartLayer.TORSO))
 
@@ -606,27 +606,30 @@ class Pseudo3DRigEngineTest {
         )
     }
 
-    // 15. Village Sunset Walk Fix #2 & #5: Clear Near/Far Limb Depth Contrast & Rim Light Defaults
+    // 15. Clean Neutral Far-Limb Depth Shading & Tasteful Edge-Only Rim Light Defaults
     @Test
-    fun farLimbDepthDarkeningAndNearLimbContrastAreDistinctAcrossSideAndThreeQuarterAngles() {
+    fun farLimbDepthDarkeningAndNearLimbContrastAreCleanAndNeutralAcrossSideAndThreeQuarterAngles() {
         val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO)
-        assertTrue("LIVE2D_STUDIO rimLightIntensity is visibly perceptible", cfg.rimLightIntensity >= 0.45f)
+        assertEquals("LIVE2D_STUDIO rimLightIntensity is tasteful 0.25f", 0.25f, cfg.rimLightIntensity, 1e-4f)
 
-        // SIDE: far left limb darkened (~0.78f) and scaled (0.94f), near right limb brighter (~1.04f)
+        // SIDE: far left limb gently darkened (~0.86f..0.89f), near right limb strictly neutral 1.0f
         val sideFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.SIDE, 0.25f, false, cfg)
-        assertTrue("SIDE far arm darker than near arm by >= 0.18", sideFx.rightArm.brightness - sideFx.leftArm.brightness >= 0.18f)
-        assertTrue("SIDE far leg darker than near leg by >= 0.18", sideFx.rightLeg.brightness - sideFx.leftLeg.brightness >= 0.18f)
+        assertEquals("SIDE near arm stays 1.0f", 1.0f, sideFx.rightArm.brightness, 1e-4f)
+        assertEquals("SIDE near leg stays 1.0f", 1.0f, sideFx.rightLeg.brightness, 1e-4f)
+        assertTrue("SIDE far arm subtly darkened (0.86..0.90)", sideFx.leftArm.brightness in 0.86f..0.90f)
+        assertTrue("SIDE far leg subtly darkened (0.86..0.90)", sideFx.leftLeg.brightness in 0.86f..0.90f)
         assertTrue("SIDE far arm scaled down < near arm", sideFx.leftArm.scaleX < sideFx.rightArm.scaleX)
 
-        // 3/4 FRONT: far left limb darker than near right limb (both in 2.5D and fallback CharacterAngleSystem profile)
+        // 3/4 FRONT: far left limb subtle 0.86f, near right limb strictly 1.0f
         val tqfProfile = CharacterAngleSystem.profileFor(CharacterOrientation.THREE_QUARTER_FRONT)
-        assertTrue("3/4 FRONT fallback far arm depth shade <= 0.82", tqfProfile.leftArmDepthShade <= 0.82f)
-        assertTrue("3/4 FRONT fallback far leg depth shade <= 0.84", tqfProfile.leftLegDepthShade <= 0.84f)
+        assertEquals(0.86f, tqfProfile.leftArmDepthShade, 1e-4f)
+        assertEquals(0.86f, tqfProfile.leftLegDepthShade, 1e-4f)
         assertEquals(1.0f, tqfProfile.rightArmDepthShade, 1e-4f)
 
-        // 3/4 BACK: far right limb darker than near left limb
+        // 3/4 BACK: far right limb subtly darkened, near left limb strictly 1.0f
         val tqbFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.THREE_QUARTER_BACK, 0.25f, false, cfg)
-        assertTrue("3/4 BACK far right arm darker than near left arm", tqbFx.leftArm.brightness - tqbFx.rightArm.brightness >= 0.16f)
+        assertEquals("3/4 BACK near left arm stays 1.0f", 1.0f, tqbFx.leftArm.brightness, 1e-4f)
+        assertTrue("3/4 BACK far right arm subtly darkened (0.86..0.90)", tqbFx.rightArm.brightness in 0.86f..0.90f)
     }
 
     // 16. Village Sunset Walk Fix #4: Live Ground Shadow Breathes with Stride & Tracks Hip Shift
@@ -693,5 +696,42 @@ class Pseudo3DRigEngineTest {
         assertTrue("Planted stance knee extends cleanly <= 10° (was $minKneeStance)", minKneeStance <= 10f)
         // Natural arm elbow bend (~9°-26°)
         assertTrue("Walk forearm elbow bend stays in 8°..27° (min=$minArmElbow, max=$maxArmElbow)", minArmElbow >= 8f && maxArmElbow <= 27f)
+    }
+
+    // 18. Surgical Visual Repair: Zero Full-Body Wash, Edge-Only Rim Light Bounds, & Original Color Preservation
+    @Test
+    fun edgeOnlyRimLightPreservesOriginalColorsAndSkipsWhenZero() {
+        // Exact tasteful preset rimLightIntensity values
+        assertEquals(0.00f, Pseudo3DConfig.fromPreset(Pseudo3DPreset.OFF).rimLightIntensity, 1e-4f)
+        assertEquals(0.15f, Pseudo3DConfig.fromPreset(Pseudo3DPreset.SUBTLE_25D).rimLightIntensity, 1e-4f)
+        assertEquals(0.25f, Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).rimLightIntensity, 1e-4f)
+        assertEquals(0.40f, Pseudo3DConfig.fromPreset(Pseudo3DPreset.CINEMATIC_25D).rimLightIntensity, 1e-4f)
+
+        // rimLightIntensity = 0f or OFF skips rim pass completely
+        val zeroRim = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).copy(rimLightIntensity = 0f)
+        assertFalse("rimLightIntensity = 0f skips rim pass completely", Pseudo3DRigEngine.computeRimLightParams(zeroRim, 1f).active)
+        assertFalse("OFF preset skips rim pass completely", Pseudo3DRigEngine.computeRimLightParams(Pseudo3DConfig.fromPreset(Pseudo3DPreset.OFF), 1f).active)
+
+        // Active presets stay strictly within thin 3..5px scaled rim width, <= 0.30*intensity highlight, <= 0.10*intensity far-20% cel shadow
+        for (preset in listOf(Pseudo3DPreset.SUBTLE_25D, Pseudo3DPreset.LIVE2D_STUDIO, Pseudo3DPreset.CINEMATIC_25D)) {
+            val cfg = Pseudo3DConfig.fromPreset(preset)
+            val params = Pseudo3DRigEngine.computeRimLightParams(cfg, baseScale = 1.0f)
+            assertTrue("Rim params active for $preset", params.active)
+            assertTrue("Rim stroke width in 3..5 px (was ${params.rimStrokePx})", params.rimStrokePx in 3.0f..5.0f)
+            assertTrue("Rim highlight alpha <= 0.30 * intensity", params.rimHighlightAlpha <= 0.30f * cfg.rimLightIntensity + 1e-5f)
+            assertTrue("Cel shadow alpha <= 0.10 * intensity", params.celShadowMaxAlpha <= 0.10f * cfg.rimLightIntensity + 1e-5f)
+            assertEquals("Cel shadow confined strictly to far 20% edge (0.80..1.00)", 0.80f, params.celShadowEdgeStart, 1e-5f)
+        }
+
+        // All head, hair, facial, neck, and torso slots preserve exact brightness == 1.0f when 2.5D is ON
+        val studio = Pseudo3DConfig.fromPreset(Pseudo3DPreset.CINEMATIC_25D).copy(headYawDeg = 25f, bodyTurnDeg = 18f)
+        val neutralSlots = listOf(
+            "slot_head", "slot_hair_front", "slot_hair_back", "slot_eyeball",
+            "slot_lip_idle", "slot_ear_left", "slot_ear_right", "slot_neck", "slot_chest_body"
+        )
+        for (slot in neutralSlots) {
+            val tf = Pseudo3DRigEngine.computeSlotTransform(slot, CharacterOrientation.THREE_QUARTER_FRONT, studio, 1.0f)
+            assertEquals("Original art color preserved (brightness == 1.0) for $slot", 1.0f, tf.brightness, 1e-5f)
+        }
     }
 }
