@@ -2880,7 +2880,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         resolution: ExportResolution,
         fps: Int,
         durationFrames: Int,
-        quality: ExportQuality = ExportQuality.HIGH_HD
+        quality: ExportQuality = ExportQuality.HIGH_HD,
+        sharpness: ExportSharpness = ExportSharpness.CRISP_PRO,
+        codec: ExportVideoCodec = ExportVideoCodec.AUTO_PRO
     ) {
         stopPlayback()
         saveCurrentProject(silent = true)
@@ -2894,7 +2896,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val output = exporter.export(
                     project = state.project,
                     charactersById = state.charactersById,
-                    request = ExportRequest(format, resolution, fps, total, quality)
+                    request = ExportRequest(format, resolution, fps, total, quality, sharpness, codec)
                 ) { curFrame, tot ->
                     _uiState.update {
                         it.copy(exportState = ExportUiState.Exporting(curFrame, tot, format))

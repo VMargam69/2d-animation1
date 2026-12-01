@@ -27,7 +27,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BuiltInCatalog
-import com.example.engine.AnimationExporter
+import com.example.engine.ProVideoRenderEngine
 import com.example.engine.ProceduralRigRenderer
 import com.example.model.*
 import com.example.ui.theme.*
@@ -323,25 +323,30 @@ fun TemplatesPickerDialog(
 fun OfflineExportDialog(
     project: ProjectDocument,
     exportState: ExportUiState,
-    onStartExport: (ExportFormat, ExportResolution, Int, Int, ExportQuality) -> Unit,
+    onStartExport: (ExportFormat, ExportResolution, Int, Int, ExportQuality, ExportSharpness, ExportVideoCodec) -> Unit,
     onCancelExport: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var format by remember { mutableStateOf(ExportFormat.MP4) }
     var resolution by remember { mutableStateOf(ExportResolution.FHD_1080) }
     var quality by remember { mutableStateOf(ExportQuality.HIGH_HD) }
+    var sharpness by remember { mutableStateOf(ExportSharpness.CRISP_PRO) }
+    var codec by remember { mutableStateOf(ExportVideoCodec.AUTO_PRO) }
     var fps by remember { mutableIntStateOf(project.fps) }
     var durationFrames by remember { mutableIntStateOf(project.activeScene.durationFrames) }
 
-    val (previewW, previewH) = remember(project.width, project.height, resolution, format) {
-        if (format == ExportFormat.MP4) {
-            AnimationExporter.computeMp4ExportDimensions(project.width, project.height, resolution.longEdge)
-        } else {
-            AnimationExporter.computeExportDimensions(project.width, project.height, resolution.longEdge)
-        }
-    }
-    val previewBitrateMbps = remember(previewW, previewH, fps, quality) {
-        AnimationExporter.computeMp4BitrateBps(previewW, previewH, fps, quality) / 1_000_000f
+    val renderPlan = remember(project.width, project.height, resolution, fps, quality, sharpness, codec, format) {
+        ProVideoRenderEngine.computeRenderPlan(
+            srcWidth = project.width,
+            srcHeight = project.height,
+            resolution = resolution,
+            fps = fps,
+            quality = quality,
+            sharpness = sharpness,
+            codec = codec,
+            forMp4 = format == ExportFormat.MP4,
+            maxHeapBytes = Runtime.getRuntime().maxMemory()
+        )
     }
 
     AlertDialog(
@@ -352,7 +357,7 @@ fun OfflineExportDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.MovieFilter, null, tint = ElectricCyan)
-                Text("HD Offline Export", color = StudioTextPrimary)
+                Text("Pro 4K / HD Offline Export", color = StudioTextPrimary)
             }
         },
         text = {
@@ -401,6 +406,12 @@ fun OfflineExportDialog(
                             if (out.bitrateKbps > 0) {
                                 append(String.format(Locale.US, " • %.1f Mbps", out.bitrateKbps / 1000f))
                             }
+                            if (out.codecLabel.isNotBlank()) {
+                                append(" • ${out.codecLabel}")
+                            }
+                            if (out.supersampleFactor > 1.05f) {
+                                append(String.format(Locale.US, " • %.2fx SSAA", out.supersampleFactor))
+                            }
                         }
                         Surface(
                             color = EmeraldLayer.copy(alpha = 0.14f),
@@ -413,7 +424,7 @@ fun OfflineExportDialog(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldLayer)
-                                    Text("HD Export Verified & Saved", style = MaterialTheme.typography.titleSmall, color = EmeraldLayer)
+                                    Text("Pro Export Verified & Saved", style = MaterialTheme.typography.titleSmall, color = EmeraldLayer)
                                 }
                                 Text("Format: ${out.format.displayName} (${out.quality.label})", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
                                 Text(specLine, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary, fontWeight = FontWeight.SemiBold)
@@ -487,23 +498,85 @@ fun OfflineExportDialog(
                                 )
                             }
                         }
+                        if (format != ExportFormat.GIF) {
+                            Text("Detail Sharpness (Edge-Preserving)", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ExportSharpness.entries.forEach { sh ->
+                                    FilterChip(
+                                        selected = sharpness == sh,
+                                        onClick = { sharpness = sh },
+                                        label = { Text(sh.label) },
+                                        modifier = Modifier.testTag("export_sharpness_${sh.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (format == ExportFormat.MP4) {
+                            Text("Video Codec", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ExportVideoCodec.entries.forEach { vc ->
+                                    FilterChip(
+                                        selected = codec == vc,
+                                        onClick = { codec = vc },
+                                        label = { Text(vc.label) },
+                                        modifier = Modifier.testTag("export_codec_${vc.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+
                         Surface(
                             color = StudioCard,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, StudioBorderSubtle),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                val detailLine = if (format == ExportFormat.MP4) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                val ssaaTag = if (renderPlan.usesSupersampling) {
                                     String.format(
                                         Locale.US,
-                                        "%d×%d • %d FPS • %.1f Mbps H.264 High • 32-bit Full Detail",
-                                        previewW, previewH, fps, previewBitrateMbps
+                                        "%.2fx SSAA (%d×%d → %d×%d)",
+                                        renderPlan.supersampleFactor,
+                                        renderPlan.renderWidth,
+                                        renderPlan.renderHeight,
+                                        renderPlan.outWidth,
+                                        renderPlan.outHeight
                                     )
                                 } else {
-                                    "${previewW}×${previewH} • $fps FPS • 32-bit Full Clarity"
+                                    "Native ${renderPlan.outWidth}×${renderPlan.outHeight} 32-bit"
+                                }
+                                val detailLine = if (format == ExportFormat.MP4) {
+                                    val codecTag = if (renderPlan.preferHevc) "H.265 4K HEVC" else "H.264 High"
+                                    String.format(
+                                        Locale.US,
+                                        "%d×%d • %d FPS • %.1f Mbps %s",
+                                        renderPlan.outWidth,
+                                        renderPlan.outHeight,
+                                        fps,
+                                        renderPlan.bitrateBps / 1_000_000f,
+                                        codecTag
+                                    )
+                                } else {
+                                    "${renderPlan.outWidth}×${renderPlan.outHeight} • $fps FPS • 32-bit Full Clarity"
                                 }
                                 Text(detailLine, style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
+                                if (format != ExportFormat.GIF) {
+                                    Text(
+                                        "$ssaaTag • ${sharpness.label}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldLayer
+                                    )
+                                }
                                 Text(quality.description, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
                             }
                         }
@@ -536,11 +609,14 @@ fun OfflineExportDialog(
         confirmButton = {
             if (exportState is ExportUiState.Idle || exportState is ExportUiState.Error) {
                 Button(
-                    onClick = { onStartExport(format, resolution, fps, durationFrames, quality) },
+                    onClick = { onStartExport(format, resolution, fps, durationFrames, quality, sharpness, codec) },
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
                     modifier = Modifier.testTag("start_export_btn")
                 ) {
-                    Text("Render HD Export", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (resolution == ExportResolution.UHD_4K) "Render 4K Pro Export" else "Render Pro Export",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             } else if (exportState is ExportUiState.Success) {
                 Button(

@@ -99,19 +99,19 @@ class SceneRenderer(
     }
 
     private class RenderScratch {
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.FILL }
+        val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
-        val textShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val textShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -2349,6 +2349,26 @@ class SceneRenderer(
                         RectF(left, top, left + drawW, top + drawH),
                         Paint(scaleFlags)
                     )
+                    // One-time crisp detail enhancement when upscaling backgrounds to HD/2K/4K export size
+                    // (runs ONCE on frame 0 when building cachedBg -> zero per-frame cost, razor-sharp painterly details!)
+                    if (highQualityMode && scale > 1.08f && targetW >= 1280 && targetW * targetH <= 8_400_000) {
+                        runCatching {
+                            val totalPx = targetW * targetH
+                            val srcBuf = IntArray(totalPx)
+                            val dstBuf = IntArray(totalPx)
+                            out.getPixels(srcBuf, 0, targetW, 0, 0, targetW, targetH)
+                            ProVideoRenderEngine.applyEdgePreservingLumaSharpen(
+                                srcPixels = srcBuf,
+                                dstPixels = dstBuf,
+                                width = targetW,
+                                height = targetH,
+                                strength = if (scale > 1.6f) 0.48f else 0.34f,
+                                threshold = 5,
+                                maxHalo = 20
+                            )
+                            out.setPixels(dstBuf, 0, targetW, 0, 0, targetW, targetH)
+                        }
+                    }
                     if (out.width == targetW && out.height == targetH && !out.isRecycled) {
                         cachedBg = ScaledBgEntry(srcId, genId, srcWInt, srcHInt, needsAlpha, targetW, targetH, out)
                     }

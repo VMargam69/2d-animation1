@@ -6252,6 +6252,148 @@ class AnimationEngineTest {
 
         val ultra2k = com.example.engine.AnimationExporter.computeMp4BitrateBps(qhdW, qhdH, 30, ExportQuality.ULTRA_MASTER)
         assertTrue("2K Ultra Master stays within universal mobile H.264 ceiling (<= 50 Mbps)", ultra2k in 35_000_000..50_000_000)
-        assertTrue("Export asset decode resolution supports full 2K (>= 2560px)", com.example.data.LocalAssetStorage.EXPORT_ASSET_MAX_DIM >= 2560)
+        assertTrue("Export asset decode resolution supports full 4K (>= 3840px)", com.example.data.LocalAssetStorage.EXPORT_ASSET_MAX_DIM >= 3840)
+    }
+
+    @Test
+    fun `ProVideoRenderEngine plans 2x SSAA for 720p, 1_25-1_5x SSAA for 1080p, native 4K HEVC, and heap-safe downshift`() {
+        // 1. 720p HD Pro gets 2.0x SSAA (2560x1440 internal render) + fine-tuned detail-protection bitrate
+        val plan720 = com.example.engine.ProVideoRenderEngine.computeRenderPlan(
+            srcWidth = 1920,
+            srcHeight = 1080,
+            resolution = ExportResolution.HD_720,
+            fps = 24,
+            quality = ExportQuality.HIGH_HD,
+            sharpness = ExportSharpness.CRISP_PRO,
+            codec = ExportVideoCodec.AUTO_PRO,
+            maxHeapBytes = 512L * 1024L * 1024L
+        )
+        assertEquals(1280, plan720.outWidth)
+        assertEquals(720, plan720.outHeight)
+        assertEquals(2560, plan720.renderWidth)
+        assertEquals(1440, plan720.renderHeight)
+        assertTrue("720p HD Pro must enable 2.0x SSAA", plan720.usesSupersampling && plan720.supersampleFactor >= 1.99f)
+        assertTrue("720p HD Pro bitrate >= 9.5 Mbps (was ${plan720.bitrateBps})", plan720.bitrateBps >= 9_500_000)
+        assertFalse("720p Auto Pro defaults to universal H.264 High", plan720.preferHevc)
+
+        // 2. 1080p Full HD: 1.25x SSAA in HD Pro, 1.5x SSAA in 4K Master
+        val plan1080Pro = com.example.engine.ProVideoRenderEngine.computeRenderPlan(
+            srcWidth = 1920,
+            srcHeight = 1080,
+            resolution = ExportResolution.FHD_1080,
+            fps = 30,
+            quality = ExportQuality.HIGH_HD,
+            sharpness = ExportSharpness.CRISP_PRO,
+            codec = ExportVideoCodec.AUTO_PRO,
+            maxHeapBytes = 512L * 1024L * 1024L
+        )
+        assertEquals(1920, plan1080Pro.outWidth)
+        assertEquals(2400, plan1080Pro.renderWidth)
+        assertTrue("1080p HD Pro uses 1.25x SSAA", plan1080Pro.usesSupersampling && plan1080Pro.supersampleFactor in 1.24f..1.26f)
+
+        val plan1080Master = com.example.engine.ProVideoRenderEngine.computeRenderPlan(
+            srcWidth = 1920,
+            srcHeight = 1080,
+            resolution = ExportResolution.FHD_1080,
+            fps = 30,
+            quality = ExportQuality.ULTRA_MASTER,
+            sharpness = ExportSharpness.ULTRA_SHARP,
+            codec = ExportVideoCodec.AUTO_PRO,
+            maxHeapBytes = 512L * 1024L * 1024L
+        )
+        assertEquals(2880, plan1080Master.renderWidth)
+        assertTrue("1080p 4K Master uses 1.5x SSAA", plan1080Master.supersampleFactor in 1.49f..1.51f)
+        assertTrue("1080p 4K Master bitrate >= 30 Mbps", plan1080Master.bitrateBps >= 30_000_000)
+
+        // 3. True 4K UHD (3840x2160) selects H.265 HEVC in AUTO_PRO and high clarity bitrate
+        val plan4kHevc = com.example.engine.ProVideoRenderEngine.computeRenderPlan(
+            srcWidth = 1920,
+            srcHeight = 1080,
+            resolution = ExportResolution.UHD_4K,
+            fps = 30,
+            quality = ExportQuality.ULTRA_MASTER,
+            sharpness = ExportSharpness.ULTRA_SHARP,
+            codec = ExportVideoCodec.AUTO_PRO,
+            maxHeapBytes = 512L * 1024L * 1024L
+        )
+        assertEquals(3840, plan4kHevc.outWidth)
+        assertEquals(2160, plan4kHevc.outHeight)
+        assertEquals(3840, plan4kHevc.renderWidth)
+        assertTrue("4K Auto Pro must prefer HEVC H.265", plan4kHevc.preferHevc)
+        assertTrue("4K Master HEVC bitrate in 45..58 Mbps (was ${plan4kHevc.bitrateBps})", plan4kHevc.bitrateBps in 45_000_000..58_000_000)
+
+        val plan4kAvc = com.example.engine.ProVideoRenderEngine.computeRenderPlan(
+            srcWidth = 1920,
+            srcHeight = 1080,
+            resolution = ExportResolution.UHD_4K,
+            fps = 30,
+            quality = ExportQuality.ULTRA_MASTER,
+            sharpness = ExportSharpness.CRISP_PRO,
+            codec = ExportVideoCodec.H264_HIGH,
+            maxHeapBytes = 512L * 1024L * 1024L
+        )
+        assertFalse("Explicit H.264 High disables HEVC", plan4kAvc.preferHevc)
+        assertTrue("4K Master H.264 bitrate > HEVC bitrate and <= 80 Mbps", plan4kAvc.bitrateBps > plan4kHevc.bitrateBps && plan4kAvc.bitrateBps <= 80_000_000)
+
+        // 4. Low-RAM device (128 MB max heap) automatically downshifts 1080p SSAA so it never OOMs
+        val lowRam1080 = com.example.engine.ProVideoRenderEngine.computeRenderPlan(
+            srcWidth = 1920,
+            srcHeight = 1080,
+            resolution = ExportResolution.FHD_1080,
+            fps = 24,
+            quality = ExportQuality.ULTRA_MASTER,
+            maxHeapBytes = 96L * 1024L * 1024L
+        )
+        assertTrue("Low-RAM device must downshift SSAA to stay safe", lowRam1080.renderWidth <= 2400)
+    }
+
+    @Test
+    fun `edge-preserving luminance sharpen boosts crisp edges while leaving flat skies, black ink, and alpha untouched`() {
+        val w = 16
+        val h = 16
+        val src = IntArray(w * h)
+        val dst = IntArray(w * h)
+
+        // Fill left half with warm flat sunset orange (#E09050), right half with dark sky (#304060)
+        // Plus a pure black ink dot (#FF000000) at (3, 3) and a semi-transparent pixel at (8, 8)
+        val warmColor = 0xFFE09050.toInt()
+        val darkColor = 0xFF304060.toInt()
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                src[y * w + x] = if (x < 8) warmColor else darkColor
+            }
+        }
+        // Pure jet-black hair/ink pixel surrounded by bright warm skin
+        src[3 * w + 3] = 0xFF000000.toInt()
+        // Semi-transparent edge pixel (alpha = 0x80)
+        src[8 * w + 8] = (0x80 shl 24) or (darkColor and 0x00FFFFFF)
+
+        com.example.engine.ProVideoRenderEngine.applyEdgePreservingLumaSharpen(
+            srcPixels = src,
+            dstPixels = dst,
+            width = w,
+            height = h,
+            strength = 0.65f,
+            threshold = 5,
+            maxHalo = 24
+        )
+
+        // 1. Flat sky interior pixel (12, 12) must remain 100% untouched
+        assertEquals("Flat region must stay untouched", darkColor, dst[12 * w + 12])
+
+        // 2. Edge pixels along x=7 (bright side) and x=8 (dark side) must sharpen contrast cleanly
+        val brightEdgeOut = dst[6 * w + 7]
+        val darkEdgeOut = dst[6 * w + 8]
+        val brightR = (brightEdgeOut ushr 16) and 0xFF
+        val darkR = (darkEdgeOut ushr 16) and 0xFF
+        assertTrue("Bright side of edge must brighten slightly (orig 0xE0=224, got $brightR)", brightR > 0xE0)
+        assertTrue("Dark side of edge must deepen slightly (orig 0x30=48, got $darkR)", darkR < 0x30)
+        assertTrue("Halo clamp must limit delta <= 24 (got ${brightR - 0xE0})", (brightR - 0xE0) <= 24)
+
+        // 3. Jet-black ink pixel (3, 3) must remain pure black (zero grey lift!)
+        assertEquals("Black ink/hair must remain pure jet black", 0xFF000000.toInt(), dst[3 * w + 3])
+
+        // 4. Alpha channel on semi-transparent pixel (8, 8) must remain 0x80 untouched
+        assertEquals("Original alpha must be preserved", 0x80, (dst[8 * w + 8] ushr 24) and 0xFF)
     }
 }

@@ -52,7 +52,7 @@ class LocalAssetStorage(private val context: Context) {
         const val THUMBNAIL_ATLAS_MAX_DIM: Int = 512
         const val STAGE_ATLAS_MAX_DIM: Int = 2048
         const val BUNDLED_BG_MAX_DIM: Int = 1280
-        const val EXPORT_ASSET_MAX_DIM: Int = 2560
+        const val EXPORT_ASSET_MAX_DIM: Int = 3840
     }
 
     /**
@@ -701,7 +701,7 @@ class LocalAssetStorage(private val context: Context) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.assets.open(assetRel).use { BitmapFactory.decodeStream(it, null, bounds) }
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    return@runCatching SvgAtlasRenderer.renderAssetSvgToBitmap(context, path, maxDimension.coerceIn(64, 2048))
+                    return@runCatching SvgAtlasRenderer.renderAssetSvgToBitmap(context, path, maxDimension.coerceIn(64, 3840))
                 }
                 var sample = 1
                 while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
@@ -723,7 +723,7 @@ class LocalAssetStorage(private val context: Context) {
             // Fallback SVG sniffing: if BitmapFactory returned invalid bounds, route XML/SVG files through AndroidSVG
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                 if (looksLikeSvgFile(file)) {
-                    return@runCatching SvgAtlasRenderer.renderSvgFileToBitmap(file, maxDimension.coerceIn(64, 2048))
+                    return@runCatching SvgAtlasRenderer.renderSvgFileToBitmap(file, maxDimension.coerceIn(64, 3840))
                 }
                 return@runCatching null
             }

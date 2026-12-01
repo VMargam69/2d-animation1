@@ -1062,7 +1062,8 @@ enum class ExportResolution(val label: String, val longEdge: Int) {
     SD_480("480p Fast", 854),
     HD_720("720p HD", 1280),
     FHD_1080("1080p Full HD", 1920),
-    QHD_1440("1440p 2K", 2560)
+    QHD_1440("1440p 2K", 2560),
+    UHD_4K("4K UHD", 3840)
 }
 
 enum class ExportQuality(
@@ -1070,7 +1071,28 @@ enum class ExportQuality(
     val description: String,
     val bitsPerPixel: Float
 ) {
-    STANDARD("Standard", "Compact file size • Clean playback", 0.18f),
-    HIGH_HD("HD High", "High-bitrate H.264 High Profile • Full crisp details", 0.32f),
-    ULTRA_MASTER("Ultra Master", "Studio master bitrate • Maximum sharpness & clarity", 0.48f)
+    STANDARD("Standard", "Balanced size • Crisp 2D playback", 0.22f),
+    HIGH_HD("HD Pro", "Supersampled SSAA • High-bitrate razor clarity", 0.36f),
+    ULTRA_MASTER("4K Master", "Maximum SSAA + studio master bitrate • Full detail", 0.54f)
+}
+
+enum class ExportSharpness(
+    val label: String,
+    val description: String,
+    val strength: Float,
+    val threshold: Int,
+    val maxHalo: Int
+) {
+    NATURAL("Natural", "Pure SSAA anti-aliasing with zero post-sharpening", 0f, 0, 0),
+    CRISP_PRO("Crisp Pro", "Edge-aware luminance micro-clarity • Smooth skies", 0.44f, 5, 22),
+    ULTRA_SHARP("Ultra 4K Sharp", "Maximum razor detail on outlines, faces & textures", 0.70f, 4, 28)
+}
+
+enum class ExportVideoCodec(
+    val label: String,
+    val description: String
+) {
+    AUTO_PRO("Auto Pro", "H.264 High for HD • H.265 HEVC for 2K/4K"),
+    H264_HIGH("H.264 High", "Universal MP4 playback on all devices"),
+    HEVC_H265("H.265 4K", "HEVC next-gen compression • 45% sharper 4K detail")
 }
