@@ -35,6 +35,13 @@ object SpriteAtlasRigRenderer {
         }
         val dst = RectF()
         val shadowRect = RectF()
+        val shadowMatrix = Matrix()
+        val shadowGradient = RadialGradient(
+            0f, 0f, 1f,
+            intArrayOf(0x66120B07, 0x3D120B07, 0x00120B07),
+            floatArrayOf(0f, 0.56f, 1f),
+            Shader.TileMode.CLAMP
+        )
         val eyeClipPath = Path()
         val headMeshVerts = FloatArray(32)
         // Quantized brightness ColorMatrixColorFilter pool (0.60f..1.40f in 0.02f steps -> 41 slots, zero per-frame alloc)
@@ -84,7 +91,8 @@ object SpriteAtlasRigRenderer {
         pseudo3D: Pseudo3DConfig = Pseudo3DConfig(),
         phase: Float = 0f,
         isRun: Boolean = false,
-        timeSec: Float = 0f
+        timeSec: Float = 0f,
+        drawGroundShadow: Boolean = true
     ) {
         val s = rigScale
         val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
@@ -101,9 +109,9 @@ object SpriteAtlasRigRenderer {
         val isBackSide = poseTemplate == AtlasPoseTemplate.BACK_SIDE
         val isThreeQuarter = poseTemplate == AtlasPoseTemplate.THREE_QUARTER_FRONT
         val shoulderSpread = when (poseTemplate) {
-            AtlasPoseTemplate.FRONT -> 29f * s
-            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 24f * s
-            AtlasPoseTemplate.BACK_SIDE -> 11f * s
+            AtlasPoseTemplate.FRONT -> 28f * s
+            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 22f * s
+            AtlasPoseTemplate.BACK_SIDE -> 7f * s
         }
         val hipSpread = when (poseTemplate) {
             AtlasPoseTemplate.FRONT -> 15f * s
@@ -155,41 +163,45 @@ object SpriteAtlasRigRenderer {
 
         val isBackView = effectiveOrientation == CharacterOrientation.BACK || effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK
 
-        // 1. Floor-pinned dynamic ground contact shadow (tracks 2.5D hip shift, light angle & vertical lift; zero alloc)
-        val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
-        val isReclining = kotlin.math.abs(pose.bodyTiltDeg) > 45f
-        val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.12f)
-        val shadow3D = Pseudo3DRigEngine.computeGroundShadowParams(
-            hipShiftXNorm = torsoTx.dx,
-            verticalLiftNorm = (jumpLift / 65f).coerceIn(0f, 1f),
-            rimLightAngleDeg = pseudo3D.rimLightAngleDeg,
-            rimLightIntensity = pseudo3D.rimLightIntensity,
-            enabled = p3dActive
-        )
-        val shRx = 34f * s * shadowScale * shadow3D.scaleX
-        val shRy = 6.5f * s * shadowScale * shadow3D.scaleY
-        val shOffX = shadow3D.offsetXRatio * 34f * s
-        val shOffY = shadow3D.offsetYRatio * 14f * s
-        scratch.shadowPaint.color = Color.argb(
-            ((alphaInt * 0.28f) * shadowScale * shadow3D.alphaMultiplier).toInt().coerceIn(0, 255),
-            0, 0, 0
-        )
-        if (isReclining) {
-            canvas.save()
-            canvas.rotate(-pose.bodyTiltDeg)
-            val reclineY = (44f - pose.bodyBobY * 0.25f) * s
-            scratch.shadowRect.set(
-                -68f * s * shadowScale + shOffX,
-                reclineY - 8f * s * shadowScale + shOffY,
-                68f * s * shadowScale + shOffX,
-                reclineY + 8f * s * shadowScale + shOffY
+        // 1. Floor-pinned dynamic soft radial-gradient ground contact shadow (zero alloc)
+        if (drawGroundShadow) {
+            val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
+            val isReclining = kotlin.math.abs(pose.bodyTiltDeg) > 45f
+            val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.10f)
+            val shadow3D = Pseudo3DRigEngine.computeGroundShadowParams(
+                hipShiftXNorm = torsoTx.dx,
+                verticalLiftNorm = (jumpLift / 48f).coerceIn(0f, 1f),
+                rimLightAngleDeg = pseudo3D.rimLightAngleDeg,
+                rimLightIntensity = pseudo3D.rimLightIntensity,
+                enabled = p3dActive
             )
+            val shRx = 42f * s * shadowScale * shadow3D.scaleX
+            val shRy = 10.5f * s * shadowScale * shadow3D.scaleY
+            val shOffX = shadow3D.offsetXRatio * 34f * s
+            val shOffY = shadow3D.offsetYRatio * 12f * s
+            val shadowAlphaInt = ((alphaInt * 0.96f) * shadowScale * shadow3D.alphaMultiplier).toInt().coerceIn(0, 255)
+            canvas.save()
+            // Counter-undo character tilt & squash so ground contact shadow stays flat on the road plane
+            if (pose.squashX != 1f || pose.squashY != 1f) {
+                canvas.scale(1f / pose.squashX.coerceAtLeast(0.2f), 1f / pose.squashY.coerceAtLeast(0.2f))
+            }
+            if (pose.bodyTiltDeg != 0f) {
+                canvas.rotate(-pose.bodyTiltDeg)
+            }
+            val cx = shOffX
+            val cy = if (isReclining) (46f - pose.bodyBobY * 0.25f) * s + shOffY else (88f - pose.bodyBobY) * s + shOffY
+            val drawRx = if (isReclining) 68f * s * shadowScale else shRx
+            val drawRy = if (isReclining) 11f * s * shadowScale else shRy
+            scratch.shadowMatrix.reset()
+            scratch.shadowMatrix.postScale(drawRx.coerceAtLeast(1f), drawRy.coerceAtLeast(1f))
+            scratch.shadowMatrix.postTranslate(cx, cy)
+            scratch.shadowGradient.setLocalMatrix(scratch.shadowMatrix)
+            scratch.shadowPaint.shader = scratch.shadowGradient
+            scratch.shadowPaint.alpha = shadowAlphaInt
+            scratch.shadowRect.set(cx - drawRx, cy - drawRy, cx + drawRx, cy + drawRy)
             canvas.drawOval(scratch.shadowRect, scratch.shadowPaint)
+            scratch.shadowPaint.shader = null
             canvas.restore()
-        } else {
-            val floorY = (84f - pose.bodyBobY) * s + shOffY
-            scratch.shadowRect.set(-shRx + shOffX, floorY - shRy, shRx + shOffX, floorY + shRy)
-            canvas.drawOval(scratch.shadowRect, scratch.shadowPaint)
         }
 
         val angleProfile = CharacterAngleSystem.profileFor(effectiveOrientation)
@@ -237,7 +249,7 @@ object SpriteAtlasRigRenderer {
             drawArmChain(
                 canvas = canvas,
                 originX = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -28f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -30.5f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
                 upperBmp = slices[AtlasPartSlot.L_UPPER_ARM],
@@ -276,7 +288,7 @@ object SpriteAtlasRigRenderer {
             drawArmChain(
                 canvas = canvas,
                 originX = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -28f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -30.5f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],

@@ -65,8 +65,13 @@ class Pseudo3DRigEngineTest {
         }
         val breath = Pseudo3DRigEngine.computeBreathingWave(1.5f, 1f, enabled = false)
         assertEquals(Pseudo3DBreathingWave.NEUTRAL, breath)
-        val shadow = Pseudo3DRigEngine.computeGroundShadowParams(0.4f, 0.5f, 45f, 0.8f, enabled = false)
-        assertEquals(Pseudo3DGroundShadowParams.NEUTRAL, shadow)
+        // When 2.5D is OFF, planted neutral inputs stay strictly NEUTRAL and light offset is ignored
+        val shadowNeutral = Pseudo3DRigEngine.computeGroundShadowParams(0f, 0f, 45f, 0.8f, enabled = false)
+        assertEquals(Pseudo3DGroundShadowParams.NEUTRAL, shadowNeutral)
+        val shadowStride = Pseudo3DRigEngine.computeGroundShadowParams(0.4f, 0.5f, 45f, 0.8f, enabled = false)
+        assertEquals("Disabled 2.5D ignores rimLight Y offset", 0f, shadowStride.offsetYRatio, 1e-6f)
+        assertEquals("Tracks hip shift at 0.85x", 0.4f * 0.85f, shadowStride.offsetXRatio, 1e-5f)
+        assertTrue("Live stride shadow still breathes on vertical lift", shadowStride.scaleX < 1f)
     }
 
     // 2. Parallax directionality & Guardrail #1 (Zero skewY, Counter-Stabilized Head)
@@ -326,26 +331,32 @@ class Pseudo3DRigEngineTest {
         assertEquals(fxA, fxB)
     }
 
-    // 9. 5-Angle Turnaround ±4° Anti-Flicker Hysteresis
+    // 9. 5-Angle Turnaround ±10° Anti-Flicker Hysteresis & Default Angle Lock
     @Test
-    fun turnaroundOrientationAppliesFourDegreeHysteresis() {
-        // Boundary between FRONT and THREE_QUARTER_FRONT is 22.5° (±4° -> 26.5° up, 18.5° down)
+    fun turnaroundOrientationAppliesTenDegreeHysteresis() {
+        // Default autoAngleSwap MUST be false on config and all presets (prevent mid-walk flip-flopping)
+        assertFalse(Pseudo3DConfig().autoAngleSwap)
+        assertFalse(Pseudo3DConfig.fromPreset(Pseudo3DPreset.SUBTLE_25D).autoAngleSwap)
+        assertFalse(Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO).autoAngleSwap)
+        assertFalse(Pseudo3DConfig.fromPreset(Pseudo3DPreset.CINEMATIC_25D).autoAngleSwap)
+
+        // Boundary between FRONT and THREE_QUARTER_FRONT is 22.5° (±10° -> 32.5° up, 12.5° down)
         assertEquals(
             CharacterOrientation.FRONT,
-            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.FRONT, 25.0f, true)
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.FRONT, 31.0f, true)
         )
         assertEquals(
             CharacterOrientation.THREE_QUARTER_FRONT,
-            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.FRONT, 27.0f, true)
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.FRONT, 33.5f, true)
         )
-        // Once in THREE_QUARTER_FRONT, hovering at 20° stays in THREE_QUARTER_FRONT (no flicker!)
+        // Once in THREE_QUARTER_FRONT, hovering at 14° stays in THREE_QUARTER_FRONT (zero flicker!)
         assertEquals(
             CharacterOrientation.THREE_QUARTER_FRONT,
-            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.THREE_QUARTER_FRONT, 20.0f, true)
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.THREE_QUARTER_FRONT, 14.0f, true)
         )
         assertEquals(
             CharacterOrientation.FRONT,
-            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.THREE_QUARTER_FRONT, 18.0f, true)
+            Pseudo3DRigEngine.resolveTurnaroundOrientationFromAngle(CharacterOrientation.THREE_QUARTER_FRONT, 12.0f, true)
         )
         // Disabled autoAngleSwap never changes orientation
         assertEquals(
@@ -525,5 +536,162 @@ class Pseudo3DRigEngineTest {
             UniversalPropertyDomain.CHARACTER,
             compiledScene.universalKeyframeTracks.first { it.propertyPath == "pseudo3d.headYawDeg" }.domain
         )
+    }
+
+    // 14. Village Sunset Walk Fix #1: Auto-drive walk oscillations NEVER flip viewing angle
+    @Test
+    fun walkAutoDriveOscillationsNeverFlipViewingAngleAndRespectDeliberateTurnThreshold() {
+        val baseCfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO)
+        val autoSwapEnabledCfg = baseCfg.copy(autoAngleSwap = true)
+
+        // Simulate 48 walk frames in THREE_QUARTER_FRONT with autoDriveFromAnimation = true
+        for (frame in 0 until 48) {
+            val phase = (frame % 24) / 24f
+            val timeSec = frame / 24f
+            val autoDriven = Pseudo3DRigEngine.synthesizeAutoPseudo3D(
+                baseConfig = autoSwapEnabledCfg,
+                presetType = AnimationPresetType.WALK,
+                fullBodyAnimationId = "fb_walk",
+                orientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                phase = phase,
+                timeSec = timeSec
+            )
+            // Even if someone mistakenly passed autoDriven into turnaround resolver, small walk turn <= 38° stays locked!
+            val resolved = Pseudo3DRigEngine.resolveTurnaroundOrientation(
+                baseOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                currentOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                state = autoDriven,
+                hasExplicitTurnKeyframeOrInput = true
+            )
+            assertEquals(
+                "Walk oscillation at frame $frame must NEVER flip 3/4 FRONT to SIDE",
+                CharacterOrientation.THREE_QUARTER_FRONT,
+                resolved
+            )
+        }
+
+        // Small explicit turn (30°) must remain locked because it is <= 38° deliberate threshold
+        val smallTurn = autoSwapEnabledCfg.copy(bodyTurnDeg = 28f, headYawDeg = 10f)
+        assertEquals(
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            Pseudo3DRigEngine.resolveTurnaroundOrientation(
+                baseOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                currentOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                state = smallTurn,
+                hasExplicitTurnKeyframeOrInput = true
+            )
+        )
+
+        // Deliberate wide turnaround (> 38°, e.g., bodyTurn=35° + headYaw=20° -> delta=48°, 45+48=93° >= 77.5°) switches to SIDE
+        val deliberateTurn = autoSwapEnabledCfg.copy(bodyTurnDeg = 35f, headYawDeg = 20f)
+        assertEquals(
+            CharacterOrientation.SIDE,
+            Pseudo3DRigEngine.resolveTurnaroundOrientation(
+                baseOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                currentOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                state = deliberateTurn,
+                hasExplicitTurnKeyframeOrInput = true
+            )
+        )
+
+        // With autoAngleSwap = false (default), even a wide turn stays locked to base orientation
+        assertEquals(
+            CharacterOrientation.THREE_QUARTER_FRONT,
+            Pseudo3DRigEngine.resolveTurnaroundOrientation(
+                baseOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                currentOrientation = CharacterOrientation.THREE_QUARTER_FRONT,
+                state = deliberateTurn.copy(autoAngleSwap = false),
+                hasExplicitTurnKeyframeOrInput = true
+            )
+        )
+    }
+
+    // 15. Village Sunset Walk Fix #2 & #5: Clear Near/Far Limb Depth Contrast & Rim Light Defaults
+    @Test
+    fun farLimbDepthDarkeningAndNearLimbContrastAreDistinctAcrossSideAndThreeQuarterAngles() {
+        val cfg = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO)
+        assertTrue("LIVE2D_STUDIO rimLightIntensity is visibly perceptible", cfg.rimLightIntensity >= 0.45f)
+
+        // SIDE: far left limb darkened (~0.78f) and scaled (0.94f), near right limb brighter (~1.04f)
+        val sideFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.SIDE, 0.25f, false, cfg)
+        assertTrue("SIDE far arm darker than near arm by >= 0.18", sideFx.rightArm.brightness - sideFx.leftArm.brightness >= 0.18f)
+        assertTrue("SIDE far leg darker than near leg by >= 0.18", sideFx.rightLeg.brightness - sideFx.leftLeg.brightness >= 0.18f)
+        assertTrue("SIDE far arm scaled down < near arm", sideFx.leftArm.scaleX < sideFx.rightArm.scaleX)
+
+        // 3/4 FRONT: far left limb darker than near right limb (both in 2.5D and fallback CharacterAngleSystem profile)
+        val tqfProfile = CharacterAngleSystem.profileFor(CharacterOrientation.THREE_QUARTER_FRONT)
+        assertTrue("3/4 FRONT fallback far arm depth shade <= 0.82", tqfProfile.leftArmDepthShade <= 0.82f)
+        assertTrue("3/4 FRONT fallback far leg depth shade <= 0.84", tqfProfile.leftLegDepthShade <= 0.84f)
+        assertEquals(1.0f, tqfProfile.rightArmDepthShade, 1e-4f)
+
+        // 3/4 BACK: far right limb darker than near left limb
+        val tqbFx = Pseudo3DRigEngine.computeLimbDepthFX(CharacterOrientation.THREE_QUARTER_BACK, 0.25f, false, cfg)
+        assertTrue("3/4 BACK far right arm darker than near left arm", tqbFx.leftArm.brightness - tqbFx.rightArm.brightness >= 0.16f)
+    }
+
+    // 16. Village Sunset Walk Fix #4: Live Ground Shadow Breathes with Stride & Tracks Hip Shift
+    @Test
+    fun liveGroundShadowBreathesWithStrideLiftAndTracksHipShift() {
+        val planted = Pseudo3DRigEngine.computeGroundShadowParams(
+            hipShiftXNorm = 0.0f,
+            verticalLiftNorm = 0.0f,
+            rimLightAngleDeg = 35f,
+            rimLightIntensity = 0.48f,
+            enabled = true
+        )
+        val lifted = Pseudo3DRigEngine.computeGroundShadowParams(
+            hipShiftXNorm = 0.0f,
+            verticalLiftNorm = 0.85f,
+            rimLightAngleDeg = 35f,
+            rimLightIntensity = 0.48f,
+            enabled = true
+        )
+        val shifted = Pseudo3DRigEngine.computeGroundShadowParams(
+            hipShiftXNorm = 0.20f,
+            verticalLiftNorm = 0.0f,
+            rimLightAngleDeg = 35f,
+            rimLightIntensity = 0.48f,
+            enabled = true
+        )
+
+        // Mid-stride lift shrinks shadow radius ~10-16% and softens alpha deterministically
+        val shrinkRatio = lifted.scaleX / planted.scaleX
+        assertTrue("Shadow shrinks ~10-16% on stride lift (was $shrinkRatio)", shrinkRatio in 0.82f..0.92f)
+        assertTrue("Shadow softens on stride lift", lifted.alphaMultiplier < planted.alphaMultiplier)
+        // Tracks hipShiftX at exactly 0.85x
+        assertEquals(0.20f * 0.85f, shifted.offsetXRatio - planted.offsetXRatio, 1e-4f)
+    }
+
+    // 17. Village Sunset Walk Fix #3: Grounded Walk Leg Hip Spread & Swing-Forward Knee Flexion
+    @Test
+    fun walkLegBiomechanicsEnforceGroundedHipSpreadAndSwingForwardKneeFlexion() {
+        var maxSideHip = 0f
+        var max3QHip = 0f
+        var maxKneeSwing = 0f
+        var minKneeStance = 999f
+        var minArmElbow = 999f
+        var maxArmElbow = 0f
+
+        for (i in 0 until 24) {
+            val phase = i / 24f
+            val sidePose = FullBodyAnimationCatalog.evaluate("fb_walk", phase, CharacterOrientation.SIDE)
+            val q3Pose = FullBodyAnimationCatalog.evaluate("fb_walk", phase, CharacterOrientation.THREE_QUARTER_FRONT)
+            maxSideHip = maxOf(maxSideHip, abs(sidePose.leftLegDeg), abs(sidePose.rightLegDeg))
+            max3QHip = maxOf(max3QHip, abs(q3Pose.leftLegDeg), abs(q3Pose.rightLegDeg))
+            maxKneeSwing = maxOf(maxKneeSwing, abs(sidePose.leftKneeDeg), abs(sidePose.rightKneeDeg))
+            minKneeStance = minOf(minKneeStance, abs(sidePose.leftKneeDeg), abs(sidePose.rightKneeDeg))
+            val elbowAbs = abs(sidePose.rightForearmDeg)
+            minArmElbow = minOf(minArmElbow, elbowAbs)
+            maxArmElbow = maxOf(maxArmElbow, elbowAbs)
+        }
+
+        // Grounded hip spread (zero stiff wide /\ splay): SIDE ±20°–26°, 3/4 ±16°–20°
+        assertTrue("SIDE walk hip peak in 20°..26° (was $maxSideHip)", maxSideHip in 20f..26f)
+        assertTrue("3/4 walk hip peak in 16°..20° (was $max3QHip)", max3QHip in 16f..20f)
+        // Natural swing-forward knee flexion peak + grounded stance knee extension
+        assertTrue("Walk knee swing flexion peaks in 24°..44° (was $maxKneeSwing)", maxKneeSwing in 24f..44f)
+        assertTrue("Planted stance knee extends cleanly <= 10° (was $minKneeStance)", minKneeStance <= 10f)
+        // Natural arm elbow bend (~9°-26°)
+        assertTrue("Walk forearm elbow bend stays in 8°..27° (min=$minArmElbow, max=$maxArmElbow)", minArmElbow >= 8f && maxArmElbow <= 27f)
     }
 }

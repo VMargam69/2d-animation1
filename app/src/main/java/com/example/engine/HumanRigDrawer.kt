@@ -20,13 +20,36 @@ internal object HumanRigDrawer {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        val interiorOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val shadowMatrix = Matrix()
+        val shadowGradient = RadialGradient(
+            0f, 0f, 1f,
+            intArrayOf(0x66120B07, 0x3D120B07, 0x00120B07),
+            floatArrayOf(0f, 0.56f, 1f),
+            Shader.TileMode.CLAMP
+        )
         val rect = RectF()
+        val rect2 = RectF()
         val path = Path()
+        val path2 = Path()
+        val path3 = Path()
+        val headPath = Path()
+        val fineOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val tearAnchorsBuf = ArrayList<ClipVisualFxEngine.TearEyeAnchor>(2)
     }
 
     private val scratchLocal = ThreadLocal.withInitial { HumanScratch() }
@@ -58,13 +81,18 @@ internal object HumanRigDrawer {
         phase: Float = 0f,
         isRun: Boolean = false,
         timeSec: Float = 0f,
+        drawGroundShadow: Boolean = true,
         drawAccessory: (Canvas, CharacterAccessory, Float, Int, Int, Paint, Int) -> Unit
     ) {
         val scratch = scratchLocal.get()!!
         val fill = scratch.fill
         val clothOutline = scratch.clothOutline
-        clothOutline.color = withAlpha(0xFF1F1916.toInt(), (alphaInt * 0.84f).toInt())
-        clothOutline.strokeWidth = 1.65f * s
+        // Warm-charcoal studio ink: crisp outer silhouette without harsh pure-black cutout feel
+        clothOutline.color = withAlpha(0xFF231B17.toInt(), (alphaInt * 0.88f).toInt())
+        clothOutline.strokeWidth = 2.0f * s
+        val interiorOutline = scratch.interiorOutline
+        interiorOutline.color = withAlpha(0xFF231B17.toInt(), (alphaInt * 0.62f).toInt())
+        interiorOutline.strokeWidth = 1.2f * s
 
         val profile = CharacterAngleSystem.profileFor(orientation, rig.buildType)
         val isBack = !profile.showsFace
@@ -97,39 +125,52 @@ internal object HumanRigDrawer {
         val waistHalf = profile.waistHalfWidth * s * torsoTx.scaleX
         val faceShiftX = profile.faceShiftX * s
 
-        // 1. Floor-Pinned Dynamic Ground Contact Shadow (tracks 2.5D hip shift, light angle & vertical lift; zero alloc)
-        val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
-        val isReclining = abs(pose.bodyTiltDeg) > 45f
-        val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.12f)
-        val shadow3D = Pseudo3DRigEngine.computeGroundShadowParams(
-            hipShiftXNorm = torsoTx.dx,
-            verticalLiftNorm = (jumpLift / 65f).coerceIn(0f, 1f),
-            rimLightAngleDeg = pseudo3D.rimLightAngleDeg,
-            rimLightIntensity = pseudo3D.rimLightIntensity,
-            enabled = p3dActive
-        )
-        val shadowAlpha = ((0x50 * shadowScale * shadow3D.alphaMultiplier) * (alphaInt / 255f)).toInt().coerceIn(0, 255)
-        val shOffX = shadow3D.offsetXRatio * 34f * s
-        val shOffY = shadow3D.offsetYRatio * 14f * s
-        fill.color = Color.argb(shadowAlpha, 0, 0, 0)
-        if (isReclining) {
-            canvas.save()
-            canvas.rotate(-pose.bodyTiltDeg)
-            val reclineY = (44f - pose.bodyBobY * 0.25f) * s
-            scratch.rect.set(
-                -68f * s * shadowScale + shOffX,
-                reclineY - 8f * s * shadowScale + shOffY,
-                68f * s * shadowScale + shOffX,
-                reclineY + 8f * s * shadowScale + shOffY
+        // 1. Live Breathing Floor-Pinned Ground Contact Shadow (soft pre-allocated RadialGradient, zero alloc)
+        if (drawGroundShadow) {
+            val jumpLift = (-pose.bodyBobY).coerceAtLeast(0f)
+            val isReclining = abs(pose.bodyTiltDeg) > 45f
+            val shadowScale = (1f - (jumpLift / 115f)).coerceIn(0.45f, 1.12f)
+            val shadow3D = Pseudo3DRigEngine.computeGroundShadowParams(
+                hipShiftXNorm = torsoTx.dx,
+                verticalLiftNorm = (jumpLift / 32f).coerceIn(0f, 1f),
+                rimLightAngleDeg = pseudo3D.rimLightAngleDeg,
+                rimLightIntensity = pseudo3D.rimLightIntensity,
+                enabled = p3dActive
             )
-            canvas.drawOval(scratch.rect, fill)
+            val shadowPaint = scratch.shadowPaint
+            shadowPaint.shader = scratch.shadowGradient
+            shadowPaint.alpha = (255f * shadowScale * shadow3D.alphaMultiplier * (alphaInt / 255f)).toInt().coerceIn(0, 255)
+            val shOffX = shadow3D.offsetXRatio * 34f * s
+            val shOffY = shadow3D.offsetYRatio * 10f * s
+            val invSqX = if (abs(pose.squashX) > 0.05f) 1f / pose.squashX else 1f
+            val invSqY = if (abs(pose.squashY) > 0.05f) 1f / pose.squashY else 1f
+            canvas.save()
+            // Keep ground shadow strictly level along the road plane (undo body tilt & squash)
+            canvas.scale(invSqX, invSqY)
+            canvas.rotate(-pose.bodyTiltDeg)
+            if (isReclining) {
+                val reclineY = (44f - pose.bodyBobY * 0.25f) * s + shOffY
+                val rx = (68f * s * shadowScale).coerceAtLeast(1f)
+                val ry = (11f * s * shadowScale).coerceAtLeast(1f)
+                scratch.shadowMatrix.reset()
+                scratch.shadowMatrix.setScale(rx, ry)
+                scratch.shadowMatrix.postTranslate(shOffX, reclineY)
+                scratch.shadowGradient.setLocalMatrix(scratch.shadowMatrix)
+                scratch.rect.set(shOffX - rx, reclineY - ry, shOffX + rx, reclineY + ry)
+                canvas.drawOval(scratch.rect, shadowPaint)
+            } else {
+                val floorY = (91f - pose.bodyBobY) * s + shOffY
+                val rx = (44f * s * shadowScale * shadow3D.scaleX).coerceAtLeast(1f)
+                val ry = (10.5f * s * shadowScale * shadow3D.scaleY).coerceAtLeast(1f)
+                scratch.shadowMatrix.reset()
+                scratch.shadowMatrix.setScale(rx, ry)
+                scratch.shadowMatrix.postTranslate(shOffX, floorY)
+                scratch.shadowGradient.setLocalMatrix(scratch.shadowMatrix)
+                scratch.rect.set(shOffX - rx, floorY - ry, shOffX + rx, floorY + ry)
+                canvas.drawOval(scratch.rect, shadowPaint)
+            }
+            shadowPaint.shader = null
             canvas.restore()
-        } else {
-            val floorY = (88f - pose.bodyBobY) * s + shOffY
-            val rx = 34f * s * shadowScale * shadow3D.scaleX
-            val ry = 6f * s * shadowScale * shadow3D.scaleY
-            scratch.rect.set(-rx + shOffX, floorY - ry, rx + shOffX, floorY + ry)
-            canvas.drawOval(scratch.rect, fill)
         }
 
         // 2. Cape behind body if equipped (with physical sway flutter)
@@ -195,7 +236,7 @@ internal object HumanRigDrawer {
             drawAnatomicalArm(
                 canvas = canvas,
                 ox = leftShoulderX + leftFollow.offsetX + torsoTx.dx * 24f * s,
-                oy = -30f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
+                oy = -31.5f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
                 upperDeg = effUpper,
                 forearmDeg = effFore,
                 s = s,
@@ -204,6 +245,7 @@ internal object HumanRigDrawer {
                 cuffColor = if (showAccentCuff) darken(accent, shade) else null,
                 skin = darken(skin, shade),
                 outline = clothOutline,
+                interiorOutline = interiorOutline,
                 alphaInt = alphaInt,
                 mirrorThumb = CharacterAngleSystem.resolveHandMirrorThumb(orientation, isLeftArm = true),
                 handPose = handPose,
@@ -214,7 +256,9 @@ internal object HumanRigDrawer {
                 propSwayOffsetX = pose.propSwayOffsetX * s,
                 propSwayOffsetY = pose.propSwayOffsetY * s,
                 limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY
+                limbScaleY = fx.scaleY,
+                isNearSideInProfile = orientation == CharacterOrientation.THREE_QUARTER_BACK,
+                sleevesBlendWithTorso = !isSleeveless
             )
         }
 
@@ -234,7 +278,7 @@ internal object HumanRigDrawer {
             drawAnatomicalArm(
                 canvas = canvas,
                 ox = rightShoulderX + rightFollow.offsetX + torsoTx.dx * 24f * s,
-                oy = -30f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
+                oy = -31.5f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
                 upperDeg = effUpper,
                 forearmDeg = effFore,
                 s = s,
@@ -243,6 +287,7 @@ internal object HumanRigDrawer {
                 cuffColor = if (showAccentCuff) darken(accent, shade) else null,
                 skin = darken(skin, shade),
                 outline = clothOutline,
+                interiorOutline = interiorOutline,
                 alphaInt = alphaInt,
                 mirrorThumb = CharacterAngleSystem.resolveHandMirrorThumb(orientation, isLeftArm = false),
                 handPose = handPose,
@@ -253,7 +298,10 @@ internal object HumanRigDrawer {
                 propSwayOffsetX = pose.propSwayOffsetX * s,
                 propSwayOffsetY = pose.propSwayOffsetY * s,
                 limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY
+                limbScaleY = fx.scaleY,
+                isNearSideInProfile = orientation == CharacterOrientation.SIDE ||
+                    orientation == CharacterOrientation.THREE_QUARTER_FRONT,
+                sleevesBlendWithTorso = !isSleeveless
             )
         }
 
@@ -273,6 +321,7 @@ internal object HumanRigDrawer {
                 costumeStyle = rig.costumeStyle,
                 shoeView = profile.leftShoeView,
                 outline = clothOutline,
+                interiorOutline = interiorOutline,
                 alphaInt = alphaInt,
                 limbScaleX = fx.scaleX,
                 limbScaleY = fx.scaleY
@@ -295,6 +344,7 @@ internal object HumanRigDrawer {
                 costumeStyle = rig.costumeStyle,
                 shoeView = profile.rightShoeView,
                 outline = clothOutline,
+                interiorOutline = interiorOutline,
                 alphaInt = alphaInt,
                 limbScaleX = fx.scaleX,
                 limbScaleY = fx.scaleY
@@ -333,24 +383,138 @@ internal object HumanRigDrawer {
         }
 
         fun drawBodyAccessories() {
-            // Scarf accessory across collarbone (tail flutters naturally with body motion)
+            // 5-Angle Consistent Scarf / Gamcha Drape (never disappears in SIDE, 3/4, FRONT, or BACK; zero alloc)
             if (rig.accessory == CharacterAccessory.SCARF) {
-                fill.color = withAlpha(accent, alphaInt)
-                scratch.rect.set(leftShoulderX * 0.65f, -38f * s, rightShoulderX * 0.65f, -26f * s)
-                canvas.drawRoundRect(scratch.rect, 6f * s, 6f * s, fill)
-                canvas.drawRoundRect(scratch.rect, 6f * s, 6f * s, clothOutline)
+                val scarfMain = withAlpha(accent, alphaInt)
+                val scarfShadow = withAlpha(darken(accent, 0.80f), alphaInt)
+                val scarfHighlight = withAlpha(lighten(accent, 1.16f), (alphaInt * 0.55f).toInt())
+                val flutter = pose.accessoryFlutterDeg * 0.85f + hairFrontTx.rotationDeltaDeg * 0.55f
+                val collarShiftX = if (p3dActive) torsoTx.dx * 28f * s else 0f
+
                 canvas.save()
-                canvas.translate(if (isBack) -6f * s else 9f * s, -28f * s)
-                canvas.rotate(pose.accessoryFlutterDeg * 0.85f + hairFrontTx.rotationDeltaDeg * 0.6f)
-                val tail = scratch.path
-                tail.reset()
-                tail.moveTo(-6f * s, 0f)
-                tail.lineTo(6f * s, 0f)
-                tail.lineTo(10f * s, 32f * s)
-                tail.lineTo(-3f * s, 34f * s)
-                tail.close()
-                canvas.drawPath(tail, fill)
-                canvas.drawPath(tail, clothOutline)
+                canvas.translate(collarShiftX, 0f)
+                when (orientation) {
+                    CharacterOrientation.SIDE -> {
+                        // Subtle back-drape tip behind shoulder
+                        val backTip = scratch.path2
+                        backTip.reset()
+                        backTip.moveTo(-11.5f * s, -32f * s)
+                        backTip.lineTo(-4.5f * s, -31f * s)
+                        backTip.lineTo(-7.5f * s - flutter * 0.18f * s, -9f * s)
+                        backTip.lineTo(-14.5f * s - flutter * 0.22f * s, -12f * s)
+                        backTip.close()
+                        fill.color = scarfShadow
+                        canvas.drawPath(backTip, fill)
+                        canvas.drawPath(backTip, clothOutline)
+
+                        // Draped front chest gamcha tail hanging forward over chest
+                        canvas.save()
+                        canvas.translate(8.5f * s, -27.5f * s)
+                        canvas.rotate(flutter * 0.65f)
+                        val frontTail = scratch.path
+                        frontTail.reset()
+                        frontTail.moveTo(-4.5f * s, 0f)
+                        frontTail.lineTo(5.8f * s, -1f * s)
+                        frontTail.cubicTo(8.5f * s, 12f * s, 7.2f * s, 24f * s, 4.8f * s, 34f * s)
+                        frontTail.lineTo(-4.8f * s, 32f * s)
+                        frontTail.cubicTo(-3.2f * s, 21f * s, -3.5f * s, 10f * s, -4.5f * s, 0f)
+                        frontTail.close()
+                        fill.color = scarfMain
+                        canvas.drawPath(frontTail, fill)
+                        // Subtle cloth fold highlight & interior crease
+                        canvas.drawLine(0.8f * s, 3f * s, 0.2f * s, 28f * s, interiorOutline)
+                        canvas.drawPath(frontTail, clothOutline)
+                        canvas.restore()
+
+                        // Curved side collar wrap spanning neck cleanly (-12..+14.5)
+                        scratch.rect.set(-12.0f * s, -38.5f * s, 14.5f * s, -26.5f * s)
+                        fill.color = scarfMain
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, fill)
+                        scratch.rect2.set(-9.5f * s, -36.8f * s, 11.5f * s, -32.2f * s)
+                        fill.color = scarfHighlight
+                        canvas.drawRoundRect(scratch.rect2, 3f * s, 3f * s, fill)
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, clothOutline)
+                    }
+                    CharacterOrientation.THREE_QUARTER_FRONT -> {
+                        val wrapLeft = (leftShoulderX * 0.62f).coerceAtMost(-10f * s)
+                        val wrapRight = (rightShoulderX * 0.66f).coerceAtLeast(11f * s)
+                        // Flowing front shoulder gamcha tail
+                        canvas.save()
+                        canvas.translate(wrapRight * 0.58f, -27.5f * s)
+                        canvas.rotate(flutter * 0.75f)
+                        val tail = scratch.path
+                        tail.reset()
+                        tail.moveTo(-5.8f * s, 0f)
+                        tail.lineTo(5.8f * s, 0f)
+                        tail.cubicTo(8.5f * s, 11f * s, 9.5f * s, 22f * s, 8.2f * s, 33f * s)
+                        tail.lineTo(-3.6f * s, 34.5f * s)
+                        tail.cubicTo(-4.8f * s, 22f * s, -5.2f * s, 11f * s, -5.8f * s, 0f)
+                        tail.close()
+                        fill.color = scarfMain
+                        canvas.drawPath(tail, fill)
+                        canvas.drawLine(0.8f * s, 4f * s, 2.2f * s, 29f * s, interiorOutline)
+                        canvas.drawPath(tail, clothOutline)
+                        canvas.restore()
+
+                        // Collar wrap across collarbone
+                        scratch.rect.set(wrapLeft, -38.5f * s, wrapRight, -26.2f * s)
+                        fill.color = scarfMain
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, fill)
+                        scratch.rect2.set(wrapLeft + 2.5f * s, -36.8f * s, wrapRight - 2.5f * s, -32.2f * s)
+                        fill.color = scarfHighlight
+                        canvas.drawRoundRect(scratch.rect2, 3f * s, 3f * s, fill)
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, clothOutline)
+                    }
+                    CharacterOrientation.FRONT -> {
+                        val wrapLeft = (leftShoulderX * 0.65f).coerceAtMost(-12f * s)
+                        val wrapRight = (rightShoulderX * 0.65f).coerceAtLeast(12f * s)
+                        canvas.save()
+                        canvas.translate(9.2f * s, -27.5f * s)
+                        canvas.rotate(flutter * 0.80f)
+                        val tail = scratch.path
+                        tail.reset()
+                        tail.moveTo(-6f * s, 0f)
+                        tail.lineTo(6f * s, 0f)
+                        tail.lineTo(9.5f * s, 32f * s)
+                        tail.lineTo(-3.2f * s, 34f * s)
+                        tail.close()
+                        fill.color = scarfMain
+                        canvas.drawPath(tail, fill)
+                        canvas.drawLine(0.6f * s, 4f * s, 2.5f * s, 29f * s, interiorOutline)
+                        canvas.drawPath(tail, clothOutline)
+                        canvas.restore()
+
+                        scratch.rect.set(wrapLeft, -38.5f * s, wrapRight, -26.2f * s)
+                        fill.color = scarfMain
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, fill)
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, clothOutline)
+                    }
+                    CharacterOrientation.THREE_QUARTER_BACK, CharacterOrientation.BACK -> {
+                        val wrapLeft = (leftShoulderX * 0.64f).coerceAtMost(-11f * s)
+                        val wrapRight = (rightShoulderX * 0.64f).coerceAtLeast(11f * s)
+                        val tailAnchorX = if (orientation == CharacterOrientation.THREE_QUARTER_BACK) -7.5f * s else -6.0f * s
+                        canvas.save()
+                        canvas.translate(tailAnchorX, -27.5f * s)
+                        canvas.rotate(flutter * 0.85f)
+                        val tail = scratch.path
+                        tail.reset()
+                        tail.moveTo(-6.2f * s, 0f)
+                        tail.lineTo(6.2f * s, 0f)
+                        tail.lineTo(3.6f * s, 34f * s)
+                        tail.lineTo(-9.2f * s, 32f * s)
+                        tail.close()
+                        fill.color = scarfMain
+                        canvas.drawPath(tail, fill)
+                        canvas.drawLine(-0.8f * s, 4f * s, -2.5f * s, 29f * s, interiorOutline)
+                        canvas.drawPath(tail, clothOutline)
+                        canvas.restore()
+
+                        scratch.rect.set(wrapLeft, -38.5f * s, wrapRight, -26.2f * s)
+                        fill.color = scarfMain
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, fill)
+                        canvas.drawRoundRect(scratch.rect, 6.2f * s, 6.2f * s, clothOutline)
+                    }
+                }
                 canvas.restore()
             }
 
@@ -387,11 +551,9 @@ internal object HumanRigDrawer {
             canvas.rotate(pose.headNodDeg + (organicFace?.headMicroNodDeg ?: 0f) + limbFX.headCounterRotDeg)
 
             if (rig.accessory == CharacterAccessory.HALO) {
-                val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = 4.5f * s
-                    color = withAlpha(0xFFFACC15.toInt(), alphaInt)
-                }
+                val haloPaint = scratch.stroke
+                haloPaint.strokeWidth = 4.5f * s
+                haloPaint.color = withAlpha(0xFFFACC15.toInt(), alphaInt)
                 scratch.rect.set(-24f * s, -40f * s, 24f * s, -28f * s)
                 canvas.drawOval(scratch.rect, haloPaint)
             }
@@ -401,26 +563,26 @@ internal object HumanRigDrawer {
             }
 
             val headW = profile.headHalfWidth * s * headTx.scaleX
-            val headPath = buildHeadContourPath(profile.headProfileMode, headW, faceShiftX, s)
+            val headPath = buildHeadContourPath(profile.headProfileMode, headW, faceShiftX, s, scratch.headPath)
             fill.color = withAlpha(skin, alphaInt)
             canvas.drawPath(headPath, fill)
 
             canvas.save()
             canvas.clipPath(headPath)
-            val shadowCrescent = Path().apply {
-                if (isBack) {
-                    moveTo(headW * 0.35f, -26f * s)
-                    cubicTo(headW * 0.88f, -4f * s, headW * 0.78f, 16f * s, -headW * 0.15f, 24f * s)
-                    lineTo(headW + 5f * s, 26f * s)
-                    lineTo(headW + 5f * s, -28f * s)
-                    close()
-                } else {
-                    moveTo(headW * 0.44f, -24f * s)
-                    cubicTo(headW * 0.88f, -6f * s, headW * 0.72f, 14f * s, -headW * 0.22f, 23f * s)
-                    lineTo(headW + 6f * s, 26f * s)
-                    lineTo(headW + 6f * s, -28f * s)
-                    close()
-                }
+            val shadowCrescent = scratch.path
+            shadowCrescent.reset()
+            if (isBack) {
+                shadowCrescent.moveTo(headW * 0.35f, -26f * s)
+                shadowCrescent.cubicTo(headW * 0.88f, -4f * s, headW * 0.78f, 16f * s, -headW * 0.15f, 24f * s)
+                shadowCrescent.lineTo(headW + 5f * s, 26f * s)
+                shadowCrescent.lineTo(headW + 5f * s, -28f * s)
+                shadowCrescent.close()
+            } else {
+                shadowCrescent.moveTo(headW * 0.44f, -24f * s)
+                shadowCrescent.cubicTo(headW * 0.88f, -6f * s, headW * 0.72f, 14f * s, -headW * 0.22f, 23f * s)
+                shadowCrescent.lineTo(headW + 6f * s, 26f * s)
+                shadowCrescent.lineTo(headW + 6f * s, -28f * s)
+                shadowCrescent.close()
             }
             fill.color = withAlpha(darken(skin, 0.85f), alphaInt)
             canvas.drawPath(shadowCrescent, fill)
@@ -553,8 +715,10 @@ internal object HumanRigDrawer {
         mode: HeadAngleProfileMode,
         headW: Float,
         faceShiftX: Float,
-        s: Float
-    ): Path = Path().apply {
+        s: Float,
+        outPath: Path
+    ): Path = outPath.apply {
+        reset()
         when (mode) {
             HeadAngleProfileMode.SIDE_PROFILE -> {
                 // True anatomical side profile: rounded cranium, brow ridge, nose contour, lips & chin!
@@ -603,31 +767,31 @@ internal object HumanRigDrawer {
         outline: Paint,
         alphaInt: Int
     ) {
-        val fill = scratchLocal.get()!!.fill
-        val innerStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.25f * s
-            strokeCap = Paint.Cap.ROUND
-            color = withAlpha(darken(skin, 0.64f), alphaInt)
-        }
+        val scratch = scratchLocal.get()!!
+        val fill = scratch.fill
+        val innerStroke = scratch.stroke
+        innerStroke.strokeWidth = 1.25f * s
+        innerStroke.color = withAlpha(darken(skin, 0.64f), alphaInt)
         val earSkin = withAlpha(darken(skin, 0.94f), alphaInt)
         val earW = 4.1f * s
         val earH = 6.8f * s
         if (profile.showLeftEar) {
             val ex = profile.leftEarX * s
-            val rect = RectF(ex - earW, -5.5f * s, ex + earW, -5.5f * s + earH * 2f)
+            scratch.rect.set(ex - earW, -5.5f * s, ex + earW, -5.5f * s + earH * 2f)
             fill.color = earSkin
-            canvas.drawOval(rect, fill)
-            canvas.drawOval(rect, outline)
-            canvas.drawArc(RectF(ex - earW * 0.52f, -2.8f * s, ex + earW * 0.56f, 4.6f * s), 135f, 185f, false, innerStroke)
+            canvas.drawOval(scratch.rect, fill)
+            canvas.drawOval(scratch.rect, outline)
+            scratch.rect2.set(ex - earW * 0.52f, -2.8f * s, ex + earW * 0.56f, 4.6f * s)
+            canvas.drawArc(scratch.rect2, 135f, 185f, false, innerStroke)
         }
         if (profile.showRightEar) {
             val ex = profile.rightEarX * s
-            val rect = RectF(ex - earW, -5.5f * s, ex + earW, -5.5f * s + earH * 2f)
+            scratch.rect.set(ex - earW, -5.5f * s, ex + earW, -5.5f * s + earH * 2f)
             fill.color = earSkin
-            canvas.drawOval(rect, fill)
-            canvas.drawOval(rect, outline)
-            canvas.drawArc(RectF(ex - earW * 0.56f, -2.8f * s, ex + earW * 0.52f, 4.6f * s), -140f, 185f, false, innerStroke)
+            canvas.drawOval(scratch.rect, fill)
+            canvas.drawOval(scratch.rect, outline)
+            scratch.rect2.set(ex - earW * 0.56f, -2.8f * s, ex + earW * 0.52f, 4.6f * s)
+            canvas.drawArc(scratch.rect2, -140f, 185f, false, innerStroke)
         }
     }
 
@@ -646,7 +810,8 @@ internal object HumanRigDrawer {
         outline: Paint,
         alphaInt: Int
     ) {
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.FILL }
+        val scratch = scratchLocal.get()!!
+        val fill = scratch.fill
         val isBack = !profile.showsFace
         val isSide = profile.orientation == CharacterOrientation.SIDE
         val chestShift = profile.chestForwardShift * s
@@ -672,262 +837,250 @@ internal object HumanRigDrawer {
         val leftWaistX = -waistHalf + chestShift * 0.25f
         val rightWaistX = waistHalf + chestShift * 0.35f
 
-        val torsoPath = Path().apply {
-            moveTo(leftTopX, -32f * s)
-            quadTo(chestShift * 0.4f, -38.5f * s, rightTopX, -32f * s)
-            cubicTo(
-                rightTopX + chestShift * 0.35f, -10f * s,
-                rightWaistX * 1.04f, 4f * s,
-                rightWaistX, 12f * s
-            )
-            lineTo(rightWaistX * 1.08f, bottomY)
-            quadTo(chestShift * 0.25f, bottomY + 5.5f * s, leftWaistX * 1.08f, bottomY)
-            lineTo(leftWaistX, 12f * s)
-            cubicTo(
-                leftWaistX * 1.04f, 4f * s,
-                leftTopX - chestShift * 0.15f, -10f * s,
-                leftTopX, -32f * s
-            )
-            close()
-        }
+        val torsoPath = scratch.path
+        torsoPath.reset()
+        torsoPath.moveTo(leftTopX, -32f * s)
+        torsoPath.quadTo(chestShift * 0.4f, -38.5f * s, rightTopX, -32f * s)
+        torsoPath.cubicTo(
+            rightTopX + chestShift * 0.35f, -10f * s,
+            rightWaistX * 1.04f, 4f * s,
+            rightWaistX, 12f * s
+        )
+        torsoPath.lineTo(rightWaistX * 1.08f, bottomY)
+        torsoPath.quadTo(chestShift * 0.25f, bottomY + 5.5f * s, leftWaistX * 1.08f, bottomY)
+        torsoPath.lineTo(leftWaistX, 12f * s)
+        torsoPath.cubicTo(
+            leftWaistX * 1.04f, 4f * s,
+            leftTopX - chestShift * 0.15f, -10f * s,
+            leftTopX, -32f * s
+        )
+        torsoPath.close()
 
         fill.color = withAlpha(primary, alphaInt)
         canvas.drawPath(torsoPath, fill)
 
-        // Clipped 2-tone cel-shading shadow side + soft rim highlight
+        // Clipped 2-tone cel-shading shadow side + soft rim highlight (zero alloc)
         canvas.save()
         canvas.clipPath(torsoPath)
-        val torsoShadow = Path().apply {
-            moveTo(rightTopX * 0.36f, -39f * s)
-            quadTo(rightWaistX * 0.48f, 4f * s, rightWaistX * 0.28f, bottomY + 8f * s)
-            lineTo(rightTopX + 16f * s, bottomY + 8f * s)
-            lineTo(rightTopX + 16f * s, -39f * s)
-            close()
-        }
+        val torsoShadow = scratch.path2
+        torsoShadow.reset()
+        torsoShadow.moveTo(rightTopX * 0.36f, -39f * s)
+        torsoShadow.quadTo(rightWaistX * 0.48f, 4f * s, rightWaistX * 0.28f, bottomY + 8f * s)
+        torsoShadow.lineTo(rightTopX + 16f * s, bottomY + 8f * s)
+        torsoShadow.lineTo(rightTopX + 16f * s, -39f * s)
+        torsoShadow.close()
         fill.color = withAlpha(darken(primary, 0.78f), alphaInt)
         canvas.drawPath(torsoShadow, fill)
-        val torsoHighlight = Path().apply {
-            moveTo(leftTopX - 4f * s, -35f * s)
-            lineTo(leftTopX * 0.46f, -35f * s)
-            quadTo(leftWaistX * 0.60f, -4f * s, leftWaistX * 0.74f, bottomY)
-            lineTo(leftTopX - 6f * s, bottomY)
-            close()
-        }
+
+        val torsoHighlight = scratch.path3
+        torsoHighlight.reset()
+        torsoHighlight.moveTo(leftTopX - 4f * s, -35f * s)
+        torsoHighlight.lineTo(leftTopX * 0.46f, -35f * s)
+        torsoHighlight.quadTo(leftWaistX * 0.60f, -4f * s, leftWaistX * 0.74f, bottomY)
+        torsoHighlight.lineTo(leftTopX - 6f * s, bottomY)
+        torsoHighlight.close()
         fill.color = withAlpha(lighten(primary, 1.18f), (alphaInt * 0.42f).toInt())
         canvas.drawPath(torsoHighlight, fill)
         canvas.restore()
         canvas.drawPath(torsoPath, outline)
 
-        // Back-view anatomical seams (rear collar, shoulder-blade contour, waist sash)
+        // Back-view anatomical seams (rear collar, shoulder-blade contour, waist sash; zero alloc)
         if (isBack) {
-            val backSeam = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.STROKE
-                strokeWidth = 1.6f * s
-                strokeCap = Paint.Cap.ROUND
-                color = withAlpha(darken(primary, 0.66f), (alphaInt * 0.75f).toInt())
-            }
+            val backSeam = scratch.stroke
+            backSeam.strokeWidth = 1.25f * s
+            backSeam.color = withAlpha(darken(primary, 0.66f), (alphaInt * 0.72f).toInt())
             val centerBackX = profile.faceShiftX * 0.32f * s
-            // Rear collar curve
-            canvas.drawArc(
-                RectF(centerBackX - 10f * s, -37f * s, centerBackX + 10f * s, -29f * s),
-                12f, 156f, false, backSeam
-            )
+            // Consistent rear collar accent band for kurta costumes so collar never pops off in back views
+            if (style == HumanCostumeStyle.KURTA_TRADITIONAL || style == HumanCostumeStyle.DESI_KURTA_DHOTI) {
+                fill.color = withAlpha(accent, alphaInt)
+                scratch.rect.set(centerBackX - 9.5f * s, -37.2f * s, centerBackX + 9.5f * s, -30.4f * s)
+                canvas.drawRoundRect(scratch.rect, 3.2f * s, 3.2f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 3.2f * s, 3.2f * s, scratch.interiorOutline)
+            } else {
+                scratch.rect.set(centerBackX - 10f * s, -37f * s, centerBackX + 10f * s, -29f * s)
+                canvas.drawArc(scratch.rect, 12f, 156f, false, backSeam)
+            }
             // Subtle vertical spine/center-back tailoring seam
             canvas.drawLine(centerBackX, -29f * s, centerBackX, bottomY - 4f * s, backSeam)
             // Rear waist sash / belt for traditional & armor costumes
             if (style == HumanCostumeStyle.VILLAGE_DHOTI || style == HumanCostumeStyle.FANTASY_ARMOR || style == HumanCostumeStyle.SAREE_DRAPE) {
                 fill.color = withAlpha(accent, alphaInt)
-                canvas.drawRoundRect(RectF(leftWaistX * 1.04f, 11f * s, rightWaistX * 1.04f, 19f * s), 3.5f * s, 3.5f * s, fill)
-                canvas.drawRoundRect(RectF(leftWaistX * 1.04f, 11f * s, rightWaistX * 1.04f, 19f * s), 3.5f * s, 3.5f * s, outline)
+                scratch.rect.set(leftWaistX * 1.04f, 11f * s, rightWaistX * 1.04f, 19f * s)
+                canvas.drawRoundRect(scratch.rect, 3.5f * s, 3.5f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 3.5f * s, 3.5f * s, outline)
             }
             return
         }
 
-        // Front / 3/4 Front / Side costume details shifted smoothly with angle perspective
+        // Front / 3/4 Front / Side costume details shifted smoothly with angle perspective (zero alloc)
         val detailShiftX = profile.faceShiftX * 0.42f * s
         val detailScaleX = if (isSide) 0.55f else 1f
         canvas.save()
         canvas.translate(detailShiftX, 0f)
         canvas.scale(detailScaleX, 1f)
 
+        val p = scratch.path
         when (style) {
             HumanCostumeStyle.CASUAL_JACKET -> {
                 fill.color = withAlpha(lighten(secondary, 1.4f), alphaInt)
-                val inner = Path().apply {
-                    moveTo(-8f * s, -34f * s)
-                    lineTo(8f * s, -34f * s)
-                    lineTo(5f * s, 24f * s)
-                    lineTo(-5f * s, 24f * s)
-                    close()
-                }
-                canvas.drawPath(inner, fill)
+                p.reset()
+                p.moveTo(-8f * s, -34f * s)
+                p.lineTo(8f * s, -34f * s)
+                p.lineTo(5f * s, 24f * s)
+                p.lineTo(-5f * s, 24f * s)
+                p.close()
+                canvas.drawPath(p, fill)
                 fill.color = withAlpha(accent, alphaInt)
                 canvas.drawCircle(-9f * s, -12f * s, 2.2f * s, fill)
                 canvas.drawCircle(-9f * s, 2f * s, 2.2f * s, fill)
             }
             HumanCostumeStyle.KURTA_TRADITIONAL -> {
                 fill.color = withAlpha(accent, alphaInt)
-                canvas.drawRoundRect(RectF(-9f * s, -37f * s, 9f * s, -30f * s), 3f * s, 3f * s, fill)
-                canvas.drawRoundRect(RectF(-3.2f * s, -31f * s, 3.2f * s, 2f * s), 2f * s, 2f * s, fill)
+                scratch.rect.set(-9f * s, -37f * s, 9f * s, -30f * s)
+                canvas.drawRoundRect(scratch.rect, 3f * s, 3f * s, fill)
+                scratch.rect.set(-3.2f * s, -31f * s, 3.2f * s, 2f * s)
+                canvas.drawRoundRect(scratch.rect, 2f * s, 2f * s, fill)
                 fill.color = withAlpha(0xFFFFFBEB.toInt(), alphaInt)
                 canvas.drawCircle(0f, -22f * s, 1.6f * s, fill)
                 canvas.drawCircle(0f, -13f * s, 1.6f * s, fill)
                 canvas.drawCircle(0f, -4f * s, 1.6f * s, fill)
             }
             HumanCostumeStyle.SAREE_DRAPE -> {
-                val drape = Path().apply {
-                    moveTo(-waistHalf * 0.95f, -33f * s)
-                    lineTo(-waistHalf * 0.25f, -34f * s)
-                    lineTo(waistHalf * 1.02f, 22f * s)
-                    lineTo(waistHalf * 0.35f, 25f * s)
-                    close()
-                }
+                p.reset()
+                p.moveTo(-waistHalf * 0.95f, -33f * s)
+                p.lineTo(-waistHalf * 0.25f, -34f * s)
+                p.lineTo(waistHalf * 1.02f, 22f * s)
+                p.lineTo(waistHalf * 0.35f, 25f * s)
+                p.close()
                 fill.color = withAlpha(accent, (alphaInt * 0.92f).toInt())
-                canvas.drawPath(drape, fill)
-                canvas.drawPath(drape, outline)
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
                 fill.color = withAlpha(secondary, alphaInt)
-                canvas.drawRoundRect(RectF(-waistHalf, 12f * s, waistHalf, 21f * s), 3f * s, 3f * s, fill)
+                scratch.rect.set(-waistHalf, 12f * s, waistHalf, 21f * s)
+                canvas.drawRoundRect(scratch.rect, 3f * s, 3f * s, fill)
             }
             HumanCostumeStyle.FORMAL_SUIT -> {
-                val shirt = Path().apply {
-                    moveTo(-10f * s, -34f * s)
-                    lineTo(10f * s, -34f * s)
-                    lineTo(0f, -2f * s)
-                    close()
-                }
+                p.reset()
+                p.moveTo(-10f * s, -34f * s)
+                p.lineTo(10f * s, -34f * s)
+                p.lineTo(0f, -2f * s)
+                p.close()
                 fill.color = withAlpha(0xFFF8FAFC.toInt(), alphaInt)
-                canvas.drawPath(shirt, fill)
-                val tie = Path().apply {
-                    moveTo(-3.2f * s, -32f * s)
-                    lineTo(3.2f * s, -32f * s)
-                    lineTo(4.5f * s, -7f * s)
-                    lineTo(0f, 1f * s)
-                    lineTo(-4.5f * s, -7f * s)
-                    close()
-                }
+                canvas.drawPath(p, fill)
+                p.reset()
+                p.moveTo(-3.2f * s, -32f * s)
+                p.lineTo(3.2f * s, -32f * s)
+                p.lineTo(4.5f * s, -7f * s)
+                p.lineTo(0f, 1f * s)
+                p.lineTo(-4.5f * s, -7f * s)
+                p.close()
                 fill.color = withAlpha(accent, alphaInt)
-                canvas.drawPath(tie, fill)
+                canvas.drawPath(p, fill)
             }
             HumanCostumeStyle.SPORT_ATHLETIC -> {
                 fill.color = withAlpha(skin, alphaInt)
-                val vNeck = Path().apply {
-                    moveTo(-9f * s, -35f * s)
-                    lineTo(9f * s, -35f * s)
-                    lineTo(0f, -23f * s)
-                    close()
-                }
-                canvas.drawPath(vNeck, fill)
+                p.reset()
+                p.moveTo(-9f * s, -35f * s)
+                p.lineTo(9f * s, -35f * s)
+                p.lineTo(0f, -23f * s)
+                p.close()
+                canvas.drawPath(p, fill)
                 fill.color = withAlpha(accent, alphaInt)
                 canvas.drawRect(-waistHalf * 0.94f, -12f * s, waistHalf * 0.94f, -4f * s, fill)
             }
             HumanCostumeStyle.HOODIE_STREET -> {
-                val cordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = withAlpha(0xFFF8FAFC.toInt(), alphaInt)
-                    strokeWidth = 2.2f * s
-                    strokeCap = Paint.Cap.ROUND
-                }
+                val cordPaint = scratch.stroke
+                cordPaint.color = withAlpha(0xFFF8FAFC.toInt(), alphaInt)
+                cordPaint.strokeWidth = 2.2f * s
                 canvas.drawLine(-5f * s, -31f * s, -6f * s, -12f * s, cordPaint)
                 canvas.drawLine(5f * s, -31f * s, 6f * s, -12f * s, cordPaint)
                 fill.color = withAlpha(darken(primary, 0.82f), alphaInt)
-                canvas.drawRoundRect(RectF(-13f * s, 2f * s, 13f * s, 18f * s), 5f * s, 5f * s, fill)
-                canvas.drawRoundRect(RectF(-13f * s, 2f * s, 13f * s, 18f * s), 5f * s, 5f * s, outline)
+                scratch.rect.set(-13f * s, 2f * s, 13f * s, 18f * s)
+                canvas.drawRoundRect(scratch.rect, 5f * s, 5f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 5f * s, 5f * s, outline)
             }
             HumanCostumeStyle.VILLAGE_DHOTI -> {
                 fill.color = withAlpha(accent, alphaInt)
-                canvas.drawRoundRect(RectF(-waistHalf * 1.05f, 10f * s, waistHalf * 1.05f, 19f * s), 4f * s, 4f * s, fill)
-                val fold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = withAlpha(darken(secondary, 0.72f), alphaInt)
-                    strokeWidth = 2f * s
-                }
+                scratch.rect.set(-waistHalf * 1.05f, 10f * s, waistHalf * 1.05f, 19f * s)
+                canvas.drawRoundRect(scratch.rect, 4f * s, 4f * s, fill)
+                val fold = scratch.stroke
+                fold.color = withAlpha(darken(secondary, 0.72f), alphaInt)
+                fold.strokeWidth = 2f * s
                 canvas.drawLine(0f, 19f * s, 0f, bottomY, fold)
             }
             HumanCostumeStyle.DESI_KURTA_DHOTI -> {
-                // Authentic Desi Collared Kurta: V-neck skin opening, folded pointed shirt collar lapels,
-                // central 2-button placket, and crisp shadowed lower side slits (chaak)!
-                val detailStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = 1.25f * s
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
-                    color = withAlpha(darken(primary, 0.42f), alphaInt)
-                }
-                // Warm skin V-neck throat opening
-                val vNeck = Path().apply {
-                    moveTo(-8.2f * s, -36.5f * s)
-                    lineTo(8.2f * s, -36.5f * s)
-                    lineTo(0f, -19.5f * s)
-                    close()
-                }
+                val detailStroke = scratch.stroke
+                detailStroke.strokeWidth = 1.25f * s
+                detailStroke.color = withAlpha(darken(primary, 0.42f), alphaInt)
+                p.reset()
+                p.moveTo(-8.2f * s, -36.5f * s)
+                p.lineTo(8.2f * s, -36.5f * s)
+                p.lineTo(0f, -19.5f * s)
+                p.close()
                 fill.color = withAlpha(skin, alphaInt)
-                canvas.drawPath(vNeck, fill)
-                canvas.drawPath(vNeck, detailStroke)
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, detailStroke)
 
-                // Left & Right Folded Shirt Collar Lapels
-                val leftCollar = Path().apply {
-                    moveTo(-8.2f * s, -36.5f * s)
-                    lineTo(-14.2f * s, -24.5f * s)
-                    lineTo(-5.8f * s, -28.0f * s)
-                    lineTo(0f, -19.5f * s)
-                    close()
-                }
-                val rightCollar = Path().apply {
-                    moveTo(8.2f * s, -36.5f * s)
-                    lineTo(14.2f * s, -24.5f * s)
-                    lineTo(5.8f * s, -28.0f * s)
-                    lineTo(0f, -19.5f * s)
-                    close()
-                }
+                p.reset()
+                p.moveTo(-8.2f * s, -36.5f * s)
+                p.lineTo(-14.2f * s, -24.5f * s)
+                p.lineTo(-5.8f * s, -28.0f * s)
+                p.lineTo(0f, -19.5f * s)
+                p.close()
                 fill.color = withAlpha(darken(primary, 0.90f), alphaInt)
-                canvas.drawPath(leftCollar, fill)
-                canvas.drawPath(leftCollar, detailStroke)
-                canvas.drawPath(rightCollar, fill)
-                canvas.drawPath(rightCollar, detailStroke)
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, detailStroke)
 
-                // Central Buttoned Placket Strip + 2 Crisp Outlined Buttons
-                val placketRect = RectF(-2.5f * s, -20.5f * s, 2.5f * s, -3.5f * s)
+                p.reset()
+                p.moveTo(8.2f * s, -36.5f * s)
+                p.lineTo(14.2f * s, -24.5f * s)
+                p.lineTo(5.8f * s, -28.0f * s)
+                p.lineTo(0f, -19.5f * s)
+                p.close()
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, detailStroke)
+
+                scratch.rect.set(-2.5f * s, -20.5f * s, 2.5f * s, -3.5f * s)
                 fill.color = withAlpha(darken(primary, 0.93f), alphaInt)
-                canvas.drawRect(placketRect, fill)
-                canvas.drawRect(placketRect, detailStroke)
-                listOf(-15.5f * s, -9.2f * s).forEach { by ->
-                    fill.color = withAlpha(darken(primary, 0.78f), alphaInt)
-                    canvas.drawCircle(0f, by, 1.35f * s, fill)
-                    canvas.drawCircle(0f, by, 1.35f * s, detailStroke)
-                }
+                canvas.drawRect(scratch.rect, fill)
+                canvas.drawRect(scratch.rect, detailStroke)
+                fill.color = withAlpha(darken(primary, 0.78f), alphaInt)
+                canvas.drawCircle(0f, -15.5f * s, 1.35f * s, fill)
+                canvas.drawCircle(0f, -15.5f * s, 1.35f * s, detailStroke)
+                canvas.drawCircle(0f, -9.2f * s, 1.35f * s, fill)
+                canvas.drawCircle(0f, -9.2f * s, 1.35f * s, detailStroke)
 
-                // Authentic Lower Kurta Side Slits (Chaak) on Left & Right Hem Edges
                 val slitDark = withAlpha(darken(primary, 0.44f), alphaInt)
-                val leftSlit = Path().apply {
-                    moveTo(-waistHalf * 1.02f, 25f * s)
-                    lineTo(-waistHalf * 1.09f, bottomY + 1.2f * s)
-                    lineTo(-waistHalf * 0.88f, bottomY + 1.2f * s)
-                    close()
-                }
-                val rightSlit = Path().apply {
-                    moveTo(waistHalf * 1.02f, 25f * s)
-                    lineTo(waistHalf * 1.09f, bottomY + 1.2f * s)
-                    lineTo(waistHalf * 0.88f, bottomY + 1.2f * s)
-                    close()
-                }
                 fill.color = slitDark
-                canvas.drawPath(leftSlit, fill)
-                canvas.drawPath(leftSlit, outline)
-                canvas.drawPath(rightSlit, fill)
-                canvas.drawPath(rightSlit, outline)
+                p.reset()
+                p.moveTo(-waistHalf * 1.02f, 25f * s)
+                p.lineTo(-waistHalf * 1.09f, bottomY + 1.2f * s)
+                p.lineTo(-waistHalf * 0.88f, bottomY + 1.2f * s)
+                p.close()
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                p.reset()
+                p.moveTo(waistHalf * 1.02f, 25f * s)
+                p.lineTo(waistHalf * 1.09f, bottomY + 1.2f * s)
+                p.lineTo(waistHalf * 0.88f, bottomY + 1.2f * s)
+                p.close()
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
             }
             HumanCostumeStyle.FANTASY_ARMOR -> {
                 fill.color = withAlpha(accent, alphaInt)
-                val crest = Path().apply {
-                    moveTo(0f, -24f * s)
-                    lineTo(12f * s, -14f * s)
-                    lineTo(8f * s, 4f * s)
-                    lineTo(0f, 10f * s)
-                    lineTo(-8f * s, 4f * s)
-                    lineTo(-12f * s, -14f * s)
-                    close()
-                }
-                canvas.drawPath(crest, fill)
-                canvas.drawPath(crest, outline)
-                canvas.drawRoundRect(RectF(-waistHalf, 12f * s, waistHalf, 20f * s), 3f * s, 3f * s, fill)
+                p.reset()
+                p.moveTo(0f, -24f * s)
+                p.lineTo(12f * s, -14f * s)
+                p.lineTo(8f * s, 4f * s)
+                p.lineTo(0f, 10f * s)
+                p.lineTo(-8f * s, 4f * s)
+                p.lineTo(-12f * s, -14f * s)
+                p.close()
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                scratch.rect.set(-waistHalf, 12f * s, waistHalf, 20f * s)
+                canvas.drawRoundRect(scratch.rect, 3f * s, 3f * s, fill)
             }
         }
         canvas.restore()
@@ -949,29 +1102,17 @@ internal object HumanRigDrawer {
         fps: Int = 24,
         clipSeed: Int = 0
     ) {
+        val scratch = scratchLocal.get()!!
         val isSide = profile.orientation == CharacterOrientation.SIDE
         val faceShiftX = profile.faceShiftX * s
         val isFeminineStyle = rig.costumeStyle == HumanCostumeStyle.SAREE_DRAPE ||
             rig.accessory == CharacterAccessory.DESI_BINDI_JEWEL
         val hasDesiPagdiTilak = rig.accessory == CharacterAccessory.DESI_PAGDI_TILAK
         val hasBindi = rig.accessory == CharacterAccessory.DESI_BINDI_JEWEL
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
+        val fill = scratch.fill
+        val stroke = scratch.stroke
 
-        // Perspective-foreshortened eye placement & scale per angle
-        data class EyeSpec(val x: Float, val scaleX: Float, val isRight: Boolean)
-        val eyeSpecs = if (isSide) {
-            listOf(EyeSpec(9.2f * s, profile.rightEyeScaleX, isRight = true))
-        } else {
-            listOf(
-                EyeSpec(-7.7f * s + faceShiftX * 0.54f, profile.leftEyeScaleX, isRight = false),
-                EyeSpec(7.7f * s + faceShiftX * 0.54f, profile.rightEyeScaleX, isRight = true)
-            )
-        }
+        val eyeCount = if (isSide) 1 else 2
 
         val face = organicFace ?: FacialExpressionEngine.evaluateOrganicFace(
             activePresetId = null,
@@ -989,90 +1130,105 @@ internal object HumanRigDrawer {
         if (hasDesiPagdiTilak) {
             fill.color = withAlpha(0xFFDC2626.toInt(), alphaInt)
             val tilakRx = (if (isSide) 1.0f else 1.55f) * s
-            canvas.drawOval(
-                RectF(foreheadX - tilakRx, -15.8f * s, foreheadX + tilakRx, -8.8f * s),
-                fill
-            )
+            scratch.rect.set(foreheadX - tilakRx, -15.8f * s, foreheadX + tilakRx, -8.8f * s)
+            canvas.drawOval(scratch.rect, fill)
             fill.color = withAlpha(0xFFFB923C.toInt(), (alphaInt * 0.55f).toInt())
-            canvas.drawOval(
-                RectF(foreheadX - tilakRx * 0.42f, -14.8f * s, foreheadX + tilakRx * 0.42f, -10.5f * s),
-                fill
-            )
+            scratch.rect.set(foreheadX - tilakRx * 0.42f, -14.8f * s, foreheadX + tilakRx * 0.42f, -10.5f * s)
+            canvas.drawOval(scratch.rect, fill)
         } else if (hasBindi) {
             fill.color = withAlpha(0xFFDC2626.toInt(), alphaInt)
             canvas.drawCircle(foreheadX, -11.4f * s, 2.0f * s, fill)
         }
 
-        // 1. Bold Sculpted Organic Eyebrows (crisp cartoon clarity matching Desi studio style)
+        // 1. Bold Sculpted Organic Eyebrows (zero alloc)
         stroke.color = withAlpha(darken(hair, 0.90f), alphaInt)
         stroke.strokeWidth = (if (isFeminineStyle) 1.95f else 2.85f) * s
-        eyeSpecs.forEach { spec ->
-            val isLeft = !spec.isRight && !isSide
+        for (eyeIdx in 0 until eyeCount) {
+            val isRight = isSide || eyeIdx == 1
+            val ex = when {
+                isSide -> 9.2f * s
+                eyeIdx == 0 -> -7.7f * s + faceShiftX * 0.54f
+                else -> 7.7f * s + faceShiftX * 0.54f
+            }
+            val scaleX = if (isRight) profile.rightEyeScaleX else profile.leftEyeScaleX
+            val isLeft = !isRight && !isSide
             val lift = (if (isLeft) face.leftBrowLift else face.rightBrowLift) * 3.1f * s
             val tiltDeg = if (isLeft) face.leftBrowTiltDeg else face.rightBrowTiltDeg
             val tiltRad = tiltDeg * (Math.PI.toFloat() / 180f)
-            val halfW = 5.1f * s * spec.scaleX
+            val halfW = 5.1f * s * scaleX
             val tiltDy = kotlin.math.sin(tiltRad) * halfW
             val baseY = -9.2f * s - lift
             val outerY = baseY - tiltDy + 0.5f * s
             val innerY = baseY + tiltDy
             val archControlY = (outerY + innerY) * 0.5f - (1.85f + (if (isLeft) face.leftBrowLift else face.rightBrowLift).coerceAtLeast(0f) * 1.4f) * s
 
-            val browPath = scratchLocal.get()!!.path
+            val browPath = scratch.path
             browPath.reset()
             if (isLeft) {
-                browPath.moveTo(spec.x - halfW, outerY)
-                browPath.quadTo(spec.x, archControlY, spec.x + halfW * 0.92f, innerY)
+                browPath.moveTo(ex - halfW, outerY)
+                browPath.quadTo(ex, archControlY, ex + halfW * 0.92f, innerY)
             } else {
-                browPath.moveTo(spec.x - halfW * 0.92f, innerY)
-                browPath.quadTo(spec.x, archControlY, spec.x + halfW, outerY)
+                browPath.moveTo(ex - halfW * 0.92f, innerY)
+                browPath.quadTo(ex, archControlY, ex + halfW, outerY)
             }
             canvas.drawPath(browPath, stroke)
         }
 
-        // 2. Pixel-Perfect Expressive Almond Cartoon Eyes with Dual Catchlights & Clean Lashes
-        eyeSpecs.forEach { spec ->
-            val ex = spec.x
-            val eyeHalfW = 4.85f * s * spec.scaleX
-            val eyeClosed = if (spec.isRight) face.isBlinkingRight else face.isBlinkingLeft
-            val lidClose = if (spec.isRight) face.rightEyelidClose else face.leftEyelidClose
-            val eyeOpen = (if (spec.isRight) face.rightEyeOpenness else face.leftEyeOpenness).coerceIn(0.22f, 1.38f)
+        // 2. Pixel-Perfect Expressive Almond Cartoon Eyes with Dual Catchlights & Clean Lashes (zero alloc)
+        for (eyeIdx in 0 until eyeCount) {
+            val isRight = isSide || eyeIdx == 1
+            val ex = when {
+                isSide -> 9.2f * s
+                eyeIdx == 0 -> -7.7f * s + faceShiftX * 0.54f
+                else -> 7.7f * s + faceShiftX * 0.54f
+            }
+            val scaleX = if (isRight) profile.rightEyeScaleX else profile.leftEyeScaleX
+            val eyeHalfW = 4.85f * s * scaleX
+            val eyeClosed = if (isRight) face.isBlinkingRight else face.isBlinkingLeft
+            val lidClose = if (isRight) face.rightEyelidClose else face.leftEyelidClose
+            val eyeOpen = (if (isRight) face.rightEyeOpenness else face.leftEyeOpenness).coerceIn(0.22f, 1.38f)
 
             if (eyeClosed && face.happyEyeArc >= 0.45f) {
                 stroke.color = withAlpha(0xFF1A1512.toInt(), alphaInt)
                 stroke.strokeWidth = 2.3f * s
-                canvas.drawArc(RectF(ex - eyeHalfW, -5.0f * s, ex + eyeHalfW, 1.4f * s), 195f, 150f, false, stroke)
+                scratch.rect.set(ex - eyeHalfW, -5.0f * s, ex + eyeHalfW, 1.4f * s)
+                canvas.drawArc(scratch.rect, 195f, 150f, false, stroke)
             } else if (eyeClosed) {
                 stroke.color = withAlpha(0xFF1A1512.toInt(), alphaInt)
                 stroke.strokeWidth = 2.0f * s
-                canvas.drawArc(RectF(ex - eyeHalfW, -4.1f * s, ex + eyeHalfW, 1.0f * s), 12f, 156f, false, stroke)
+                scratch.rect.set(ex - eyeHalfW, -4.1f * s, ex + eyeHalfW, 1.0f * s)
+                canvas.drawArc(scratch.rect, 12f, 156f, false, stroke)
             } else {
                 val topY = -5.4f * s * eyeOpen.coerceIn(0.65f, 1.32f)
                 val botY = (1.9f - face.cheekSquint * 0.9f) * s
-                val scleraRect = RectF(ex - eyeHalfW, topY, ex + eyeHalfW, botY)
+                scratch.rect.set(ex - eyeHalfW, topY, ex + eyeHalfW, botY)
 
                 fill.color = withAlpha(0xFFFFFFFF.toInt(), alphaInt)
-                canvas.drawOval(scleraRect, fill)
+                canvas.drawOval(scratch.rect, fill)
 
                 canvas.save()
-                val eyeClip = Path().apply { addOval(scleraRect, Path.Direction.CW) }
+                val eyeClip = scratch.path
+                eyeClip.reset()
+                eyeClip.addOval(scratch.rect, Path.Direction.CW)
                 canvas.clipPath(eyeClip)
 
-                val gazeOffsetX = faceShiftX * 0.08f + face.eyeLookX * 1.9f * s * spec.scaleX
+                val gazeOffsetX = faceShiftX * 0.08f + face.eyeLookX * 1.9f * s * scaleX
                 val gazeOffsetY = face.eyeLookY * 1.35f * s
                 val irisR = (3.05f * face.pupilScale.coerceIn(0.76f, 1.18f)) * s
                 val cy = (topY + botY) * 0.5f + gazeOffsetY
 
                 // Rich espresso/colored iris ring
                 fill.color = withAlpha(eyeColor, alphaInt)
-                canvas.drawOval(RectF(ex + gazeOffsetX - irisR * spec.scaleX, cy - irisR, ex + gazeOffsetX + irisR * spec.scaleX, cy + irisR), fill)
+                scratch.rect2.set(ex + gazeOffsetX - irisR * scaleX, cy - irisR, ex + gazeOffsetX + irisR * scaleX, cy + irisR)
+                canvas.drawOval(scratch.rect2, fill)
                 // Deep velvety pupil
                 fill.color = withAlpha(0xFF0A0A0D.toInt(), alphaInt)
-                canvas.drawOval(RectF(ex + gazeOffsetX - irisR * 0.58f * spec.scaleX, cy - irisR * 0.58f, ex + gazeOffsetX + irisR * 0.58f * spec.scaleX, cy + irisR * 0.58f), fill)
+                scratch.rect2.set(ex + gazeOffsetX - irisR * 0.58f * scaleX, cy - irisR * 0.58f, ex + gazeOffsetX + irisR * 0.58f * scaleX, cy + irisR * 0.58f)
+                canvas.drawOval(scratch.rect2, fill)
                 // Crisp primary white catchlight + delicate secondary glint
                 fill.color = withAlpha(0xFFFFFFFF.toInt(), alphaInt)
-                canvas.drawCircle(ex + gazeOffsetX + 1.0f * s * spec.scaleX, cy - 1.15f * s, 0.98f * s, fill)
-                canvas.drawCircle(ex + gazeOffsetX - 0.85f * s * spec.scaleX, cy + 0.95f * s, 0.42f * s, fill)
+                canvas.drawCircle(ex + gazeOffsetX + 1.0f * s * scaleX, cy - 1.15f * s, 0.98f * s, fill)
+                canvas.drawCircle(ex + gazeOffsetX - 0.85f * s * scaleX, cy + 0.95f * s, 0.42f * s, fill)
 
                 if (lidClose > 0.06f) {
                     val lidBottom = topY + (botY - topY) * (lidClose * 0.92f)
@@ -1087,14 +1243,15 @@ internal object HumanRigDrawer {
                 // Crisp upper lash line + subtle lower rim
                 stroke.color = withAlpha(0xFF14100E.toInt(), alphaInt)
                 stroke.strokeWidth = (if (isFeminineStyle) 2.0f else 1.75f) * s
-                canvas.drawArc(RectF(ex - eyeHalfW, topY - 0.25f * s, ex + eyeHalfW, botY + 0.15f * s), 190f, 160f, false, stroke)
+                scratch.rect2.set(ex - eyeHalfW, topY - 0.25f * s, ex + eyeHalfW, botY + 0.15f * s)
+                canvas.drawArc(scratch.rect2, 190f, 160f, false, stroke)
                 stroke.strokeWidth = 0.85f * s
                 stroke.color = withAlpha(0xFF3E2B22.toInt(), (alphaInt * 0.65f).toInt())
-                canvas.drawArc(RectF(ex - eyeHalfW, topY, ex + eyeHalfW, botY), 18f, 144f, false, stroke)
+                scratch.rect2.set(ex - eyeHalfW, topY, ex + eyeHalfW, botY)
+                canvas.drawArc(scratch.rect2, 18f, 144f, false, stroke)
 
                 if (isFeminineStyle) {
-                    // Subtle winged outer eyelash flick
-                    val outerSign = if (!spec.isRight && !isSide) -1f else 1f
+                    val outerSign = if (!isRight && !isSide) -1f else 1f
                     stroke.color = withAlpha(0xFF14100E.toInt(), alphaInt)
                     stroke.strokeWidth = 1.4f * s
                     canvas.drawLine(
@@ -1108,19 +1265,30 @@ internal object HumanRigDrawer {
 
                 if (face.showTear && !tearsConfig.isActive) {
                     fill.color = withAlpha(0xD938BDF8.toInt(), alphaInt)
-                    canvas.drawOval(RectF(ex + 1.8f * s, botY - 0.5f * s, ex + 4.2f * s, botY + 3.8f * s), fill)
+                    scratch.rect2.set(ex + 1.8f * s, botY - 0.5f * s, ex + 4.2f * s, botY + 3.8f * s)
+                    canvas.drawOval(scratch.rect2, fill)
                 }
             }
         }
 
         // 2b. Animated Tears FX anchored smoothly under eyes
         if (tearsConfig.isActive) {
-            val tearAnchors = eyeSpecs.map { spec ->
-                val sideSign = if (isSide) 1f else if (!spec.isRight) -1f else 1f
-                ClipVisualFxEngine.TearEyeAnchor(
-                    x = spec.x + sideSign * 0.8f * s,
-                    y = 1.6f * s,
-                    sideSign = sideSign
+            val tearAnchors = scratch.tearAnchorsBuf
+            tearAnchors.clear()
+            for (eyeIdx in 0 until eyeCount) {
+                val isRight = isSide || eyeIdx == 1
+                val ex = when {
+                    isSide -> 9.2f * s
+                    eyeIdx == 0 -> -7.7f * s + faceShiftX * 0.54f
+                    else -> 7.7f * s + faceShiftX * 0.54f
+                }
+                val sideSign = if (isSide) 1f else if (!isRight) -1f else 1f
+                tearAnchors.add(
+                    ClipVisualFxEngine.TearEyeAnchor(
+                        x = ex + sideSign * 0.8f * s,
+                        y = 1.6f * s,
+                        sideSign = sideSign
+                    )
                 )
             }
             ClipVisualFxEngine.drawTearsAtEyes(
@@ -1135,31 +1303,33 @@ internal object HumanRigDrawer {
             )
         }
 
-        // 3. Clean Subtle Sculpted Nose (soft curved nostril arc + warm shadow, matching Desi cartoon style)
+        // 3. Clean Subtle Sculpted Nose (zero alloc)
         if (!isSide) {
             val noseX = faceShiftX * 0.62f
             fill.color = withAlpha(darken(skin, 0.84f), (alphaInt * 0.65f).toInt())
-            canvas.drawOval(RectF(noseX - 2.3f * s, 4.2f * s, noseX + 2.3f * s, 6.7f * s), fill)
+            scratch.rect.set(noseX - 2.3f * s, 4.2f * s, noseX + 2.3f * s, 6.7f * s)
+            canvas.drawOval(scratch.rect, fill)
             stroke.color = withAlpha(darken(skin, 0.58f), alphaInt)
             stroke.strokeWidth = 1.35f * s
-            canvas.drawArc(
-                RectF(noseX - 2.4f * s, 2.2f * s, noseX + 2.4f * s, 6.4f * s),
-                20f, 140f, false, stroke
-            )
+            scratch.rect.set(noseX - 2.4f * s, 2.2f * s, noseX + 2.4f * s, 6.4f * s)
+            canvas.drawArc(scratch.rect, 20f, 140f, false, stroke)
         }
 
-        // 4. Dynamic Duchenne Cheek Warmth
+        // 4. Dynamic Duchenne Cheek Warmth (zero alloc)
         val cheekAlpha = ((0x1A + (face.cheekSquint * 0x2C).toInt()) * alphaInt) / 255
         fill.color = Color.argb(cheekAlpha.coerceIn(0, 255), 225, 29, 72)
         val cheekLift = face.cheekSquint * 1.4f * s
         if (!isSide) {
-            canvas.drawOval(RectF(-14f * s + faceShiftX * 0.35f, 3f * s - cheekLift, -6f * s + faceShiftX * 0.35f, 8.2f * s - cheekLift), fill)
-            canvas.drawOval(RectF(6f * s + faceShiftX * 0.35f, 3f * s - cheekLift, 14f * s + faceShiftX * 0.35f, 8.2f * s - cheekLift), fill)
+            scratch.rect.set(-14f * s + faceShiftX * 0.35f, 3f * s - cheekLift, -6f * s + faceShiftX * 0.35f, 8.2f * s - cheekLift)
+            canvas.drawOval(scratch.rect, fill)
+            scratch.rect.set(6f * s + faceShiftX * 0.35f, 3f * s - cheekLift, 14f * s + faceShiftX * 0.35f, 8.2f * s - cheekLift)
+            canvas.drawOval(scratch.rect, fill)
         } else {
-            canvas.drawOval(RectF(5f * s, 3f * s - cheekLift, 11.5f * s, 8.2f * s - cheekLift), fill)
+            scratch.rect.set(5f * s, 3f * s - cheekLift, 11.5f * s, 8.2f * s - cheekLift)
+            canvas.drawOval(scratch.rect, fill)
         }
 
-        // 5. Fluid Organic Sculpted Lips & Mouth (foreshortened smoothly for Side & 3/4!)
+        // 5. Fluid Organic Sculpted Lips & Mouth (zero alloc)
         val mouthX = if (isSide) faceShiftX * 0.92f else faceShiftX * 0.55f
         val mouthY = (if (hasDesiPagdiTilak) 13.0f else 12.2f) * s - face.cheekSquint * 0.7f * s
         val angleWidthScale = if (isSide) 0.58f else if (profile.orientation == CharacterOrientation.THREE_QUARTER_FRONT) 0.90f else 1f
@@ -1170,13 +1340,11 @@ internal object HumanRigDrawer {
         if (face.showGrittedTeeth && openAmount > 0.10f) {
             val h = (2.1f + openAmount * 2.8f) * s * face.mouthScaleY.coerceIn(0.8f, 1.3f)
             fill.color = withAlpha(0xFF7F1D1D.toInt(), alphaInt)
-            val rect = RectF(mouthX - halfW, mouthY - h * 0.55f, mouthX + halfW, mouthY + h * 0.75f)
-            canvas.drawRoundRect(rect, 2.2f * s, 2.2f * s, fill)
+            scratch.rect.set(mouthX - halfW, mouthY - h * 0.55f, mouthX + halfW, mouthY + h * 0.75f)
+            canvas.drawRoundRect(scratch.rect, 2.2f * s, 2.2f * s, fill)
             fill.color = withAlpha(0xFFF8FAFC.toInt(), alphaInt)
-            canvas.drawRoundRect(
-                RectF(mouthX - halfW * 0.84f, mouthY - h * 0.36f, mouthX + halfW * 0.84f, mouthY + h * 0.45f),
-                1.4f * s, 1.4f * s, fill
-            )
+            scratch.rect.set(mouthX - halfW * 0.84f, mouthY - h * 0.36f, mouthX + halfW * 0.84f, mouthY + h * 0.45f)
+            canvas.drawRoundRect(scratch.rect, 1.4f * s, 1.4f * s, fill)
             stroke.color = withAlpha(0xFF641818.toInt(), alphaInt)
             stroke.strokeWidth = 1.2f * s
             canvas.drawLine(mouthX - halfW * 0.82f, mouthY + 0.1f * s, mouthX + halfW * 0.82f, mouthY + 0.1f * s, stroke)
@@ -1186,28 +1354,24 @@ internal object HumanRigDrawer {
             val upperMidY = mouthY - openH * 0.36f + curveY * 0.12f
             val lowerMidY = mouthY + openH * 0.92f + curveY * 0.35f
 
-            val mouthPath = Path().apply {
-                moveTo(mouthX - halfW, cornerY)
-                quadTo(mouthX, upperMidY, mouthX + halfW, cornerY)
-                quadTo(mouthX, lowerMidY, mouthX - halfW, cornerY)
-                close()
-            }
+            val mouthPath = scratch.path
+            mouthPath.reset()
+            mouthPath.moveTo(mouthX - halfW, cornerY)
+            mouthPath.quadTo(mouthX, upperMidY, mouthX + halfW, cornerY)
+            mouthPath.quadTo(mouthX, lowerMidY, mouthX - halfW, cornerY)
+            mouthPath.close()
             fill.color = withAlpha(0xFF7F1D1D.toInt(), alphaInt)
             canvas.drawPath(mouthPath, fill)
 
             canvas.save()
             canvas.clipPath(mouthPath)
             fill.color = withAlpha(0xFFE11D48.toInt(), alphaInt)
-            canvas.drawOval(
-                RectF(mouthX - halfW * 0.62f, mouthY + openH * 0.25f, mouthX + halfW * 0.62f, mouthY + openH * 1.15f),
-                fill
-            )
+            scratch.rect.set(mouthX - halfW * 0.62f, mouthY + openH * 0.25f, mouthX + halfW * 0.62f, mouthY + openH * 1.15f)
+            canvas.drawOval(scratch.rect, fill)
             if (face.showTeeth) {
                 fill.color = withAlpha(0xFFF8FAFC.toInt(), alphaInt)
-                canvas.drawRoundRect(
-                    RectF(mouthX - halfW * 0.78f, upperMidY - 0.5f * s, mouthX + halfW * 0.78f, upperMidY + 2.3f * s),
-                    1.4f * s, 1.4f * s, fill
-                )
+                scratch.rect.set(mouthX - halfW * 0.78f, upperMidY - 0.5f * s, mouthX + halfW * 0.78f, upperMidY + 2.3f * s)
+                canvas.drawRoundRect(scratch.rect, 1.4f * s, 1.4f * s, fill)
             }
             canvas.restore()
 
@@ -1215,53 +1379,48 @@ internal object HumanRigDrawer {
             stroke.strokeWidth = 1.5f * s
             canvas.drawPath(mouthPath, stroke)
         } else {
-            // Soft sculpted lower lip tint + clean mouth curve
             fill.color = withAlpha(if (isFeminineStyle) 0xFFC04258.toInt() else 0xFFA25C4A.toInt(), (alphaInt * 0.78f).toInt())
-            canvas.drawOval(
-                RectF(mouthX - halfW * 0.76f, mouthY - 0.8f * s, mouthX + halfW * 0.76f, mouthY + 2.5f * s + curveY.coerceAtLeast(0f) * 0.25f),
-                fill
-            )
+            scratch.rect.set(mouthX - halfW * 0.76f, mouthY - 0.8f * s, mouthX + halfW * 0.76f, mouthY + 2.5f * s + curveY.coerceAtLeast(0f) * 0.25f)
+            canvas.drawOval(scratch.rect, fill)
             stroke.color = withAlpha(0xFF6B2D26.toInt(), alphaInt)
             stroke.strokeWidth = 1.8f * s
             val cornerY = mouthY - curveY * 0.52f
             val midY = mouthY + curveY * 0.62f
-            val lipPath = Path().apply {
-                moveTo(mouthX - halfW, cornerY)
-                quadTo(mouthX, midY, mouthX + halfW, cornerY)
-            }
+            val lipPath = scratch.path
+            lipPath.reset()
+            lipPath.moveTo(mouthX - halfW, cornerY)
+            lipPath.quadTo(mouthX, midY, mouthX + halfW, cornerY)
             canvas.drawPath(lipPath, stroke)
         }
 
-        // 6. Iconic Curled Desi Handlebar Mustache (for DESI_PAGDI_TILAK characters; lifts slightly when talking!)
+        // 6. Iconic Curled Desi Handlebar Mustache (zero alloc)
         if (hasDesiPagdiTilak) {
             val stacheY = mouthY - 3.6f * s - openAmount * 1.2f * s
             val stacheW = 11.5f * s * angleWidthScale
-            val stachePath = Path().apply {
-                moveTo(mouthX, stacheY - 2.1f * s)
-                // Right handlebar wing curling upward at tip
-                cubicTo(
-                    mouthX + stacheW * 0.36f, stacheY - 3.0f * s,
-                    mouthX + stacheW * 0.82f, stacheY + 0.6f * s,
-                    mouthX + stacheW, stacheY - 1.8f * s
-                )
-                cubicTo(
-                    mouthX + stacheW * 1.08f, stacheY + 1.8f * s,
-                    mouthX + stacheW * 0.45f, stacheY + 3.2f * s,
-                    mouthX, stacheY + 1.0f * s
-                )
-                // Left handlebar wing curling upward at tip
-                cubicTo(
-                    mouthX - stacheW * 0.45f, stacheY + 3.2f * s,
-                    mouthX - stacheW * 1.08f, stacheY + 1.8f * s,
-                    mouthX - stacheW, stacheY - 1.8f * s
-                )
-                cubicTo(
-                    mouthX - stacheW * 0.82f, stacheY + 0.6f * s,
-                    mouthX - stacheW * 0.36f, stacheY - 3.0f * s,
-                    mouthX, stacheY - 2.1f * s
-                )
-                close()
-            }
+            val stachePath = scratch.path
+            stachePath.reset()
+            stachePath.moveTo(mouthX, stacheY - 2.1f * s)
+            stachePath.cubicTo(
+                mouthX + stacheW * 0.36f, stacheY - 3.0f * s,
+                mouthX + stacheW * 0.82f, stacheY + 0.6f * s,
+                mouthX + stacheW, stacheY - 1.8f * s
+            )
+            stachePath.cubicTo(
+                mouthX + stacheW * 1.08f, stacheY + 1.8f * s,
+                mouthX + stacheW * 0.45f, stacheY + 3.2f * s,
+                mouthX, stacheY + 1.0f * s
+            )
+            stachePath.cubicTo(
+                mouthX - stacheW * 0.45f, stacheY + 3.2f * s,
+                mouthX - stacheW * 1.08f, stacheY + 1.8f * s,
+                mouthX - stacheW, stacheY - 1.8f * s
+            )
+            stachePath.cubicTo(
+                mouthX - stacheW * 0.82f, stacheY + 0.6f * s,
+                mouthX - stacheW * 0.36f, stacheY - 3.0f * s,
+                mouthX, stacheY - 2.1f * s
+            )
+            stachePath.close()
             fill.color = withAlpha(hair, alphaInt)
             canvas.drawPath(stachePath, fill)
             stroke.color = withAlpha(darken(hair, 0.62f), alphaInt)
@@ -1281,52 +1440,46 @@ internal object HumanRigDrawer {
         alphaInt: Int
     ) {
         if (hairStyle == HumanHairStyle.NONE) return
+        val scratch = scratchLocal.get()!!
         val isBack = profile.showsBackHairFull
         val isSide = profile.orientation == CharacterOrientation.SIDE
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = withAlpha(hairColor, alphaInt)
-        }
-        val highlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2.2f * s
-            strokeCap = Paint.Cap.ROUND
-            color = withAlpha(lighten(hairColor, 1.38f), (alphaInt * 0.55f).toInt())
-        }
+        val fill = scratch.fill
+        fill.color = withAlpha(hairColor, alphaInt)
+        val highlight = scratch.stroke
+        highlight.strokeWidth = 2.2f * s
+        highlight.color = withAlpha(lighten(hairColor, 1.38f), (alphaInt * 0.55f).toInt())
 
+        val p = scratch.path
         if (isBack) {
-            // Full rear hair crown wrapping down to nape of neck (distinct for BACK vs 3/4 BACK!)
             val is3QBack = profile.orientation == CharacterOrientation.THREE_QUARTER_BACK
-            val backPath = Path().apply {
-                moveTo(-headW - 2f * s, -4f * s)
-                cubicTo(-headW - 3f * s, -27f * s, headW + 3f * s, -27f * s, headW + 2f * s, -4f * s)
-                if (is3QBack) {
-                    // Expose tiny slice of far cheek/jaw on 3/4 Back
-                    cubicTo(headW * 0.85f, 11f * s, headW * 0.25f, 16f * s, -headW * 0.35f, 15f * s)
-                    quadTo(-headW * 0.92f, 14f * s, -headW - 2f * s, -4f * s)
-                } else {
-                    cubicTo(headW + 1f * s, 12f * s, headW * 0.65f, 17f * s, 0f, 15f * s)
-                    cubicTo(-headW * 0.65f, 17f * s, -headW - 1f * s, 12f * s, -headW - 2f * s, -4f * s)
-                }
-                close()
+            p.reset()
+            p.moveTo(-headW - 2f * s, -4f * s)
+            p.cubicTo(-headW - 3f * s, -27f * s, headW + 3f * s, -27f * s, headW + 2f * s, -4f * s)
+            if (is3QBack) {
+                p.cubicTo(headW * 0.85f, 11f * s, headW * 0.25f, 16f * s, -headW * 0.35f, 15f * s)
+                p.quadTo(-headW * 0.92f, 14f * s, -headW - 2f * s, -4f * s)
+            } else {
+                p.cubicTo(headW + 1f * s, 12f * s, headW * 0.65f, 17f * s, 0f, 15f * s)
+                p.cubicTo(-headW * 0.65f, 17f * s, -headW - 1f * s, 12f * s, -headW - 2f * s, -4f * s)
             }
-            canvas.drawPath(backPath, fill)
-            canvas.drawPath(backPath, outline)
-            canvas.drawArc(RectF(-headW * 0.62f, -21f * s, headW * 0.62f, -9f * s), 200f, 140f, false, highlight)
+            p.close()
+            canvas.drawPath(p, fill)
+            canvas.drawPath(p, outline)
+            scratch.rect.set(-headW * 0.62f, -21f * s, headW * 0.62f, -9f * s)
+            canvas.drawArc(scratch.rect, 200f, 140f, false, highlight)
             if (hairStyle == HumanHairStyle.TRADITIONAL_BUN) {
                 val bunX = if (is3QBack) -headW * 0.35f else 0f
                 canvas.drawCircle(bunX, -4f * s, 11f * s, fill)
                 canvas.drawCircle(bunX, -4f * s, 11f * s, outline)
             } else if (hairStyle == HumanHairStyle.WAVY_LONG) {
-                val longDrape = Path().apply {
-                    moveTo(-headW - 1f * s, 4f * s)
-                    quadTo(-headW - 4f * s, 28f * s, -headW * 0.65f, 42f * s)
-                    quadTo(0f, 47f * s, headW * 0.65f, 42f * s)
-                    quadTo(headW + 4f * s, 28f * s, headW + 1f * s, 4f * s)
-                    close()
-                }
-                canvas.drawPath(longDrape, fill)
-                canvas.drawPath(longDrape, outline)
+                p.reset()
+                p.moveTo(-headW - 1f * s, 4f * s)
+                p.quadTo(-headW - 4f * s, 28f * s, -headW * 0.65f, 42f * s)
+                p.quadTo(0f, 47f * s, headW * 0.65f, 42f * s)
+                p.quadTo(headW + 4f * s, 28f * s, headW + 1f * s, 4f * s)
+                p.close()
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
             }
             return
         }
@@ -1334,44 +1487,50 @@ internal object HumanRigDrawer {
         when (hairStyle) {
             HumanHairStyle.SHORT_FADE -> {
                 if (isSide) {
-                    val sideHair = Path().apply {
-                        moveTo(-headW - 1f * s, 8f * s)
-                        cubicTo(-headW - 3f * s, -26f * s, headW * 0.85f, -28f * s, headW * 0.90f, -8f * s)
-                        quadTo(2f * s, -14f * s, -4f * s, -3f * s)
-                        lineTo(-6f * s, 8f * s)
-                        quadTo(-headW * 0.65f, 11f * s, -headW - 1f * s, 8f * s)
-                        close()
-                    }
-                    canvas.drawPath(sideHair, fill)
-                    canvas.drawArc(RectF(-12f * s, -20f * s, 8f * s, -8f * s), 200f, 140f, false, highlight)
+                    p.reset()
+                    p.moveTo(-headW - 1f * s, 8f * s)
+                    p.cubicTo(-headW - 3f * s, -26f * s, headW * 0.85f, -28f * s, headW * 0.90f, -8f * s)
+                    p.quadTo(2f * s, -14f * s, -4f * s, -3f * s)
+                    p.lineTo(-6f * s, 8f * s)
+                    p.quadTo(-headW * 0.65f, 11f * s, -headW - 1f * s, 8f * s)
+                    p.close()
+                    canvas.drawPath(p, fill)
+                    scratch.rect.set(-12f * s, -20f * s, 8f * s, -8f * s)
+                    canvas.drawArc(scratch.rect, 200f, 140f, false, highlight)
                 } else {
-                    canvas.drawArc(RectF(-headW - 1.5f * s, -25f * s, headW + 1.5f * s, 2f * s), 185f, 170f, true, fill)
-                    canvas.drawArc(RectF(-12f * s, -20f * s, 12f * s, -8f * s), 200f, 140f, false, highlight)
+                    scratch.rect.set(-headW - 1.5f * s, -25f * s, headW + 1.5f * s, 2f * s)
+                    canvas.drawArc(scratch.rect, 185f, 170f, true, fill)
+                    scratch.rect.set(-12f * s, -20f * s, 12f * s, -8f * s)
+                    canvas.drawArc(scratch.rect, 200f, 140f, false, highlight)
                 }
             }
             HumanHairStyle.SIDE_PART -> {
-                val path = Path().apply {
-                    moveTo(-headW - 1f * s, if (isSide) 7f * s else -4f * s)
-                    cubicTo(-headW - 3f * s, -27f * s, headW + 2f * s, -28f * s, headW * (if (isSide) 0.94f else 1.05f), -6f * s)
-                    quadTo(6f * s, -15f * s, -6f * s, -10f * s)
-                    quadTo(-15f * s, -6f * s, -headW - 1f * s, if (isSide) 7f * s else -4f * s)
-                    close()
-                }
-                canvas.drawPath(path, fill)
-                canvas.drawArc(RectF(-13f * s, -21f * s, 11f * s, -9f * s), 195f, 145f, false, highlight)
+                p.reset()
+                p.moveTo(-headW - 1f * s, if (isSide) 7f * s else -4f * s)
+                p.cubicTo(-headW - 3f * s, -27f * s, headW + 2f * s, -28f * s, headW * (if (isSide) 0.94f else 1.05f), -6f * s)
+                p.quadTo(6f * s, -15f * s, -6f * s, -10f * s)
+                p.quadTo(-15f * s, -6f * s, -headW - 1f * s, if (isSide) 7f * s else -4f * s)
+                p.close()
+                canvas.drawPath(p, fill)
+                scratch.rect.set(-13f * s, -21f * s, 11f * s, -9f * s)
+                canvas.drawArc(scratch.rect, 195f, 145f, false, highlight)
             }
             HumanHairStyle.WAVY_LONG -> {
-                canvas.drawArc(RectF(-headW - 3f * s, -26f * s, headW + 2.5f * s, 4f * s), 180f, 180f, true, fill)
-                canvas.drawOval(RectF(-headW - 4f * s, -14f * s, -headW + 8f * s, 24f * s), fill)
+                scratch.rect.set(-headW - 3f * s, -26f * s, headW + 2.5f * s, 4f * s)
+                canvas.drawArc(scratch.rect, 180f, 180f, true, fill)
+                scratch.rect.set(-headW - 4f * s, -14f * s, -headW + 8f * s, 24f * s)
+                canvas.drawOval(scratch.rect, fill)
                 if (!isSide) {
-                    canvas.drawOval(RectF(headW - 7f * s, -14f * s, headW + 4f * s, 22f * s), fill)
+                    scratch.rect.set(headW - 7f * s, -14f * s, headW + 4f * s, 22f * s)
+                    canvas.drawOval(scratch.rect, fill)
                 }
             }
             HumanHairStyle.TRADITIONAL_BUN -> {
                 val bunX = if (isSide) -headW * 0.85f else 0f
                 val bunY = if (isSide) -16f * s else -26f * s
                 canvas.drawCircle(bunX, bunY, 10.5f * s, fill)
-                canvas.drawArc(RectF(-headW - 1.5f * s, -24f * s, headW + 1.2f * s, 2f * s), 182f, 176f, true, fill)
+                scratch.rect.set(-headW - 1.5f * s, -24f * s, headW + 1.2f * s, 2f * s)
+                canvas.drawArc(scratch.rect, 182f, 176f, true, fill)
             }
             HumanHairStyle.CURLY_AFRO -> {
                 for (i in -3..3) {
@@ -1381,19 +1540,18 @@ internal object HumanRigDrawer {
                 }
             }
             HumanHairStyle.SPIKY -> {
-                val spikes = Path().apply {
-                    moveTo(-headW, -6f * s)
-                    lineTo(-headW - 4f * s, -20f * s)
-                    lineTo(-10f * s, -17f * s)
-                    lineTo(-5f * s, -30f * s)
-                    lineTo(4f * s, -19f * s)
-                    lineTo(13f * s, -28f * s)
-                    lineTo(headW + 2f * s, -14f * s)
-                    lineTo(headW, -5f * s)
-                    quadTo(0f, -14f * s, -headW, -6f * s)
-                    close()
-                }
-                canvas.drawPath(spikes, fill)
+                p.reset()
+                p.moveTo(-headW, -6f * s)
+                p.lineTo(-headW - 4f * s, -20f * s)
+                p.lineTo(-10f * s, -17f * s)
+                p.lineTo(-5f * s, -30f * s)
+                p.lineTo(4f * s, -19f * s)
+                p.lineTo(13f * s, -28f * s)
+                p.lineTo(headW + 2f * s, -14f * s)
+                p.lineTo(headW, -5f * s)
+                p.quadTo(0f, -14f * s, -headW, -6f * s)
+                p.close()
+                canvas.drawPath(p, fill)
             }
             HumanHairStyle.NONE -> Unit
         }
@@ -1411,6 +1569,7 @@ internal object HumanRigDrawer {
         cuffColor: Int?,
         skin: Int,
         outline: Paint,
+        interiorOutline: Paint,
         alphaInt: Int,
         mirrorThumb: Boolean,
         handPose: HandPoseType,
@@ -1421,9 +1580,14 @@ internal object HumanRigDrawer {
         propSwayOffsetX: Float = 0f,
         propSwayOffsetY: Float = 0f,
         limbScaleX: Float = 1f,
-        limbScaleY: Float = 1f
+        limbScaleY: Float = 1f,
+        isNearSideInProfile: Boolean = false,
+        sleevesBlendWithTorso: Boolean = true
     ) {
-        val fill = scratchLocal.get()!!.fill
+        val scratch = scratchLocal.get()!!
+        val fill = scratch.fill
+        val isContinuousSleeve = upperColor == forearmColor
+
         canvas.save()
         canvas.translate(ox, oy)
         if (limbScaleX != 1f || limbScaleY != 1f) {
@@ -1431,67 +1595,108 @@ internal object HumanRigDrawer {
         }
         canvas.rotate(upperDeg)
 
-        // Tapered Organic Upper Arm / Sleeve Path (wider deltoid tapering smoothly to elbow cap)
+        // Tapered Organic Upper Arm / Sleeve Path (reused scratch.path — zero alloc)
         val upperLen = 28f * s
         val topW = 6.2f * s
-        val elbowW = 4.6f * s
-        val upperPath = Path().apply {
-            moveTo(-topW, 2f * s)
-            quadTo(0f, -5.8f * s, topW, 2f * s)
-            cubicTo(topW * 1.05f, upperLen * 0.42f, elbowW * 1.08f, upperLen * 0.78f, elbowW, upperLen)
-            quadTo(0f, upperLen + 3.8f * s, -elbowW, upperLen)
-            cubicTo(-elbowW * 1.08f, upperLen * 0.78f, -topW * 1.05f, upperLen * 0.42f, -topW, 2f * s)
-            close()
-        }
-        // Seamless deltoid cap at shoulder socket so raised & front-layered arms blend cleanly with torso
-        val capR = topW * 0.98f
+        val elbowW = 4.7f * s
+        val upperPath = scratch.path
+        upperPath.reset()
+        upperPath.moveTo(-topW, 2f * s)
+        upperPath.quadTo(0f, -6.0f * s, topW, 2f * s)
+        upperPath.cubicTo(topW * 1.05f, upperLen * 0.42f, elbowW * 1.08f, upperLen * 0.78f, elbowW, upperLen)
+        upperPath.quadTo(0f, upperLen + 3.8f * s, -elbowW, upperLen)
+        upperPath.cubicTo(-elbowW * 1.08f, upperLen * 0.78f, -topW * 1.05f, upperLen * 0.42f, -topW, 2f * s)
+        upperPath.close()
+
+        // Seamless rounded shoulder deltoid cap + elbow joint cap so upper arm blends cleanly into torso & forearm
+        val capR = topW * 1.04f
         fill.color = withAlpha(upperColor, alphaInt)
         canvas.drawCircle(0f, 0.5f * s, capR, fill)
-        canvas.drawArc(
-            RectF(-capR, 0.5f * s - capR, capR, 0.5f * s + capR),
-            205f,
-            130f,
-            false,
-            outline
-        )
+        canvas.drawCircle(0f, upperLen - 2.2f * s, elbowW * 1.06f, fill)
         canvas.drawPath(upperPath, fill)
+
         canvas.save()
         canvas.clipPath(upperPath)
-        fill.color = withAlpha(darken(upperColor, 0.78f), alphaInt)
-        canvas.drawRect(topW * 0.2f, -6f * s, topW + 4f * s, upperLen + 6f * s, fill)
-        fill.color = withAlpha(lighten(upperColor, 1.18f), (alphaInt * 0.45f).toInt())
+        fill.color = withAlpha(darken(upperColor, 0.80f), alphaInt)
+        canvas.drawRect(topW * 0.24f, -6f * s, topW + 4f * s, upperLen + 6f * s, fill)
+        fill.color = withAlpha(lighten(upperColor, 1.18f), (alphaInt * 0.42f).toInt())
         canvas.drawRect(-topW - 2f * s, -4f * s, -topW * 0.42f, upperLen + 4f * s, fill)
         canvas.restore()
-        canvas.drawPath(upperPath, outline)
 
-        // Elbow pivot -> Rounded Joint Cap + Tapered Organic Forearm (tailored long sleeve or bare skin!)
+        // Stroke ONLY outer silhouette edges (NO closed box seam across chest/shoulder or horizontal cut across elbow!)
+        val upperStroke = scratch.path2
+        upperStroke.reset()
+        // Outer shoulder top cap arc (leaves chest-facing inner armpit edge open when sleeved near-side arm overlaps torso)
+        scratch.rect.set(-capR, 0.5f * s - capR, capR, 0.5f * s + capR)
+        if (isNearSideInProfile && sleevesBlendWithTorso) {
+            // Soft outer-top deltoid silhouette only (blends smoothly into kurta shoulder instead of boxy rectangle)
+            canvas.drawArc(scratch.rect, 212f, 112f, false, outline)
+        } else {
+            canvas.drawArc(scratch.rect, 200f, 140f, false, outline)
+        }
+        // Left & right outer sleeve edges only (open at elbow joint!)
+        upperStroke.moveTo(-topW, 2.2f * s)
+        upperStroke.cubicTo(-topW * 1.05f, upperLen * 0.42f, -elbowW * 1.08f, upperLen * 0.78f, -elbowW, upperLen - 1.5f * s)
+        upperStroke.moveTo(topW, 2.2f * s)
+        upperStroke.cubicTo(topW * 1.05f, upperLen * 0.42f, elbowW * 1.08f, upperLen * 0.78f, elbowW, upperLen - 1.5f * s)
+        canvas.drawPath(upperStroke, outline)
+
+        // Elbow pivot -> Rounded Joint Cap + Tapered Organic Forearm (seamless continuous cloth or short-sleeve hem)
         canvas.translate(0f, upperLen - 2.5f * s)
         canvas.rotate(forearmDeg)
         val foreLen = 24f * s
         val foreTopW = 4.7f * s
         val wristW = 3.2f * s
-        val forePath = Path().apply {
-            moveTo(-foreTopW, 1f * s)
-            quadTo(0f, -3.8f * s, foreTopW, 1f * s)
-            cubicTo(foreTopW * 1.05f, foreLen * 0.35f, wristW * 1.15f, foreLen * 0.75f, wristW, foreLen)
-            quadTo(0f, foreLen + 2.5f * s, -wristW, foreLen)
-            cubicTo(-wristW * 1.15f, foreLen * 0.75f, -foreTopW * 1.05f, foreLen * 0.35f, -foreTopW, 1f * s)
-            close()
-        }
+        val forePath = scratch.path
+        forePath.reset()
+        forePath.moveTo(-foreTopW, 1f * s)
+        forePath.quadTo(0f, -3.8f * s, foreTopW, 1f * s)
+        forePath.cubicTo(foreTopW * 1.05f, foreLen * 0.35f, wristW * 1.15f, foreLen * 0.75f, wristW, foreLen)
+        forePath.quadTo(0f, foreLen + 2.5f * s, -wristW, foreLen)
+        forePath.cubicTo(-wristW * 1.15f, foreLen * 0.75f, -foreTopW * 1.05f, foreLen * 0.35f, -foreTopW, 1f * s)
+        forePath.close()
+
         fill.color = withAlpha(forearmColor, alphaInt)
+        canvas.drawCircle(0f, 0.2f * s, foreTopW * 1.04f, fill)
         canvas.drawPath(forePath, fill)
+
         canvas.save()
         canvas.clipPath(forePath)
-        fill.color = withAlpha(darken(forearmColor, 0.82f), alphaInt)
-        canvas.drawRect(foreTopW * 0.22f, -4f * s, foreTopW + 3f * s, foreLen + 4f * s, fill)
-        fill.color = withAlpha(lighten(forearmColor, 1.14f), (alphaInt * 0.42f).toInt())
+        fill.color = withAlpha(darken(forearmColor, 0.83f), alphaInt)
+        canvas.drawRect(foreTopW * 0.24f, -4f * s, foreTopW + 3f * s, foreLen + 4f * s, fill)
+        fill.color = withAlpha(lighten(forearmColor, 1.14f), (alphaInt * 0.40f).toInt())
         canvas.drawRect(-foreTopW - 2f * s, -3f * s, -foreTopW * 0.38f, foreLen + 3f * s, fill)
         if (cuffColor != null) {
             fill.color = withAlpha(cuffColor, alphaInt)
             canvas.drawRect(-wristW * 1.4f, foreLen - 4.2f * s, wristW * 1.4f, foreLen + 2f * s, fill)
         }
         canvas.restore()
-        canvas.drawPath(forePath, outline)
+
+        // Stroke ONLY outer left/right forearm silhouette + wrist hem (ZERO black ring cutting across continuous elbow!)
+        val foreStroke = scratch.path2
+        foreStroke.reset()
+        foreStroke.moveTo(-foreTopW, 0.5f * s)
+        foreStroke.cubicTo(-foreTopW * 1.05f, foreLen * 0.35f, -wristW * 1.15f, foreLen * 0.75f, -wristW, foreLen)
+        foreStroke.quadTo(0f, foreLen + 2.4f * s, wristW, foreLen)
+        foreStroke.cubicTo(wristW * 1.15f, foreLen * 0.75f, foreTopW * 1.05f, foreLen * 0.35f, foreTopW, 0.5f * s)
+        canvas.drawPath(foreStroke, outline)
+
+        if (!isContinuousSleeve) {
+            // Short-sleeve cuff line where sleeve meets bare forearm skin
+            val sleeveHem = scratch.path3
+            sleeveHem.reset()
+            sleeveHem.moveTo(-foreTopW * 0.95f, 0.8f * s)
+            sleeveHem.quadTo(0f, 2.8f * s, foreTopW * 0.95f, 0.8f * s)
+            canvas.drawPath(sleeveHem, interiorOutline)
+        } else if (abs(forearmDeg) > 15f) {
+            // Delicate cloth bend crease at inner elbow only when arm bends noticeably
+            val creaseSide = if (forearmDeg < 0f) 1f else -1f
+            val crease = scratch.path3
+            crease.reset()
+            crease.moveTo(creaseSide * foreTopW * 0.12f, 0.4f * s)
+            crease.quadTo(creaseSide * foreTopW * 0.52f, 1.5f * s, creaseSide * foreTopW * 0.82f, 0.3f * s)
+            canvas.drawPath(crease, interiorOutline)
+        }
 
         // Articulated Sculpted Human Hand honoring HandPoseType (OPEN / FIST / POINT / PROP_GRIP)
         canvas.translate(0f, foreLen + 1.4f * s)
@@ -1519,94 +1724,105 @@ internal object HumanRigDrawer {
         outline: Paint,
         alphaInt: Int
     ) {
-        val fill = scratchLocal.get()!!.fill
+        val scratch = scratchLocal.get()!!
+        val fill = scratch.fill
         val thumbSign = if (mirrorThumb) 1f else -1f
         val shadowSkin = withAlpha(darken(skin, 0.84f), alphaInt)
         val mainSkin = withAlpha(skin, alphaInt)
 
         when (handPose) {
             HandPoseType.FIST -> {
-                // Compact clenched fist with knuckle ridges & folded thumb
-                val fistRect = RectF(-4.6f * s, -2.0f * s, 4.6f * s, 5.8f * s)
+                scratch.rect.set(-4.6f * s, -2.0f * s, 4.6f * s, 5.8f * s)
                 fill.color = mainSkin
-                canvas.drawRoundRect(fistRect, 3.2f * s, 3.2f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 3.2f * s, 3.2f * s, fill)
                 fill.color = shadowSkin
-                canvas.drawRoundRect(RectF(-3.8f * s, 2.2f * s, 3.8f * s, 5.4f * s), 1.8f * s, 1.8f * s, fill)
-                canvas.drawRoundRect(fistRect, 3.2f * s, 3.2f * s, outline)
-                // Tucked thumb across knuckles
-                val thumbRect = RectF(thumbSign * 1.2f * s - 2.6f * s, 0.4f * s, thumbSign * 1.2f * s + 2.6f * s, 3.8f * s)
+                scratch.rect2.set(-3.8f * s, 2.2f * s, 3.8f * s, 5.4f * s)
+                canvas.drawRoundRect(scratch.rect2, 1.8f * s, 1.8f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 3.2f * s, 3.2f * s, outline)
+                scratch.rect.set(thumbSign * 1.2f * s - 2.6f * s, 0.4f * s, thumbSign * 1.2f * s + 2.6f * s, 3.8f * s)
                 fill.color = mainSkin
-                canvas.drawRoundRect(thumbRect, 1.6f * s, 1.6f * s, fill)
-                canvas.drawRoundRect(thumbRect, 1.6f * s, 1.6f * s, outline)
+                canvas.drawRoundRect(scratch.rect, 1.6f * s, 1.6f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 1.6f * s, 1.6f * s, outline)
             }
             HandPoseType.POINT -> {
-                // Curled palm + extended tapered index finger
-                val palmRect = RectF(-4.4f * s, -2.2f * s, 4.4f * s, 5.2f * s)
+                scratch.rect.set(-4.4f * s, -2.2f * s, 4.4f * s, 5.2f * s)
                 fill.color = mainSkin
-                canvas.drawOval(palmRect, fill)
-                canvas.drawOval(palmRect, outline)
-                // Extended index finger
+                canvas.drawOval(scratch.rect, fill)
+                canvas.drawOval(scratch.rect, outline)
                 val fingerX = thumbSign * 1.6f * s
-                val fingerRect = RectF(fingerX - 1.65f * s, 3.2f * s, fingerX + 1.65f * s, 11.4f * s)
+                scratch.rect.set(fingerX - 1.65f * s, 3.2f * s, fingerX + 1.65f * s, 11.4f * s)
                 fill.color = mainSkin
-                canvas.drawRoundRect(fingerRect, 1.6f * s, 1.6f * s, fill)
-                canvas.drawRoundRect(fingerRect, 1.6f * s, 1.6f * s, outline)
-                // Thumb
-                val thumbRect = RectF(thumbSign * 3.0f * s - 1.8f * s, -0.5f * s, thumbSign * 3.0f * s + 1.8f * s, 4.0f * s)
-                canvas.drawOval(thumbRect, fill)
-                canvas.drawOval(thumbRect, outline)
+                canvas.drawRoundRect(scratch.rect, 1.6f * s, 1.6f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 1.6f * s, 1.6f * s, outline)
+                scratch.rect.set(thumbSign * 3.0f * s - 1.8f * s, -0.5f * s, thumbSign * 3.0f * s + 1.8f * s, 4.0f * s)
+                canvas.drawOval(scratch.rect, fill)
+                canvas.drawOval(scratch.rect, outline)
             }
             HandPoseType.PROP_GRIP -> {
-                // Wrapped grip hand cupping prop handle
-                val gripRect = RectF(-4.8f * s, -2.2f * s, 4.8f * s, 6.4f * s)
+                scratch.rect.set(-4.8f * s, -2.2f * s, 4.8f * s, 6.4f * s)
                 fill.color = mainSkin
-                canvas.drawRoundRect(gripRect, 3.0f * s, 3.0f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 3.0f * s, 3.0f * s, fill)
                 fill.color = shadowSkin
-                canvas.drawRoundRect(RectF(-3.4f * s, 0.6f * s, 3.4f * s, 5.2f * s), 2.0f * s, 2.0f * s, fill)
-                canvas.drawRoundRect(gripRect, 3.0f * s, 3.0f * s, outline)
-                val thumbRect = RectF(thumbSign * 2.2f * s - 2.3f * s, -0.6f * s, thumbSign * 2.2f * s + 2.3f * s, 3.6f * s)
+                scratch.rect2.set(-3.4f * s, 0.6f * s, 3.4f * s, 5.2f * s)
+                canvas.drawRoundRect(scratch.rect2, 2.0f * s, 2.0f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 3.0f * s, 3.0f * s, outline)
+                scratch.rect.set(thumbSign * 2.2f * s - 2.3f * s, -0.6f * s, thumbSign * 2.2f * s + 2.3f * s, 3.6f * s)
                 fill.color = mainSkin
-                canvas.drawRoundRect(thumbRect, 1.8f * s, 1.8f * s, fill)
-                canvas.drawRoundRect(thumbRect, 1.8f * s, 1.8f * s, outline)
+                canvas.drawRoundRect(scratch.rect, 1.8f * s, 1.8f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 1.8f * s, 1.8f * s, outline)
             }
             HandPoseType.OPEN -> {
-                // Pixel-Perfect 5-Finger Articulated Cartoon Hand (sculpted palm + curved thumb + 4 tapered fingers)
-                val fineOutline = Paint(outline).apply { strokeWidth = (outline.strokeWidth * 0.78f).coerceAtLeast(1.0f * s) }
-                val palmPath = Path().apply {
-                    moveTo(-3.4f * s, -1.6f * s)
-                    lineTo(3.4f * s, -1.6f * s)
-                    cubicTo(4.6f * s, 0.8f * s, 4.4f * s, 4.6f * s, 3.3f * s, 6.0f * s)
-                    lineTo(-3.3f * s, 6.0f * s)
-                    cubicTo(-4.4f * s, 4.6f * s, -4.6f * s, 0.8f * s, -3.4f * s, -1.6f * s)
-                    close()
+                val fineOutline = scratch.fineOutline
+                fineOutline.color = outline.color
+                fineOutline.strokeWidth = (outline.strokeWidth * 0.78f).coerceAtLeast(1.0f * s)
+                val palmPath = scratch.path
+                palmPath.reset()
+                palmPath.moveTo(-3.4f * s, -1.6f * s)
+                palmPath.lineTo(3.4f * s, -1.6f * s)
+                palmPath.cubicTo(4.6f * s, 0.8f * s, 4.4f * s, 4.6f * s, 3.3f * s, 6.0f * s)
+                palmPath.lineTo(-3.3f * s, 6.0f * s)
+                palmPath.cubicTo(-4.4f * s, 4.6f * s, -4.6f * s, 0.8f * s, -3.4f * s, -1.6f * s)
+                palmPath.close()
+
+                // 4 articulated fingers (Index, Middle, Ring, Pinky) — zero alloc
+                fill.color = mainSkin
+                for (fi in 0 until 4) {
+                    val fx = when (fi) {
+                        0 -> thumbSign * 2.35f
+                        1 -> thumbSign * 0.75f
+                        2 -> -thumbSign * 0.85f
+                        else -> -thumbSign * 2.35f
+                    }
+                    val fyEnd = when (fi) {
+                        0 -> 10.6f
+                        1 -> 11.7f
+                        2 -> 10.9f
+                        else -> 9.2f
+                    }
+                    val fw = when (fi) {
+                        0 -> 1.15f
+                        1 -> 1.18f
+                        2 -> 1.12f
+                        else -> 1.02f
+                    }
+                    scratch.rect.set((fx - fw) * s, 4.2f * s, (fx + fw) * s, fyEnd * s)
+                    canvas.drawRoundRect(scratch.rect, fw * s, fw * s, fill)
+                    canvas.drawRoundRect(scratch.rect, fw * s, fw * s, fineOutline)
                 }
-                // Draw 4 articulated fingers (Index -> Middle -> Ring -> Pinky) with natural length cascade
-                val fingerSpecs = listOf(
-                    Triple(thumbSign * 2.35f, 10.6f, 1.15f),  // Index
-                    Triple(thumbSign * 0.75f, 11.7f, 1.18f),  // Middle
-                    Triple(-thumbSign * 0.85f, 10.9f, 1.12f), // Ring
-                    Triple(-thumbSign * 2.35f, 9.2f, 1.02f)   // Pinky
-                )
-                fingerSpecs.forEach { (fx, fyEnd, fw) ->
-                    val fRect = RectF((fx - fw) * s, 4.2f * s, (fx + fw) * s, fyEnd * s)
-                    fill.color = mainSkin
-                    canvas.drawRoundRect(fRect, fw * s, fw * s, fill)
-                    canvas.drawRoundRect(fRect, fw * s, fw * s, fineOutline)
-                }
-                // Sculpted Palm over finger bases
                 fill.color = mainSkin
                 canvas.drawPath(palmPath, fill)
                 fill.color = shadowSkin
-                canvas.drawArc(RectF(-3.8f * s, -1.0f * s, 3.8f * s, 5.8f * s), -20f, 130f, false, fill)
+                scratch.rect.set(-3.8f * s, -1.0f * s, 3.8f * s, 5.8f * s)
+                canvas.drawArc(scratch.rect, -20f, 130f, false, fill)
                 canvas.drawPath(palmPath, fineOutline)
-                // Curved outward Thumb
+
                 canvas.save()
                 canvas.translate(thumbSign * 3.4f * s, 1.6f * s)
                 canvas.rotate(thumbSign * -28f)
-                val thumbRect = RectF(-1.35f * s, -1.0f * s, 1.35f * s, 5.6f * s)
+                scratch.rect.set(-1.35f * s, -1.0f * s, 1.35f * s, 5.6f * s)
                 fill.color = mainSkin
-                canvas.drawRoundRect(thumbRect, 1.3f * s, 1.3f * s, fill)
-                canvas.drawRoundRect(thumbRect, 1.3f * s, 1.3f * s, fineOutline)
+                canvas.drawRoundRect(scratch.rect, 1.3f * s, 1.3f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 1.3f * s, 1.3f * s, fineOutline)
                 canvas.restore()
             }
         }
@@ -1625,11 +1841,13 @@ internal object HumanRigDrawer {
         costumeStyle: HumanCostumeStyle,
         shoeView: ShoeAngleView,
         outline: Paint,
+        interiorOutline: Paint,
         alphaInt: Int,
         limbScaleX: Float = 1f,
         limbScaleY: Float = 1f
     ) {
-        val fill = scratchLocal.get()!!.fill
+        val scratch = scratchLocal.get()!!
+        val fill = scratch.fill
         val isDhotiStyle = costumeStyle == HumanCostumeStyle.DESI_KURTA_DHOTI ||
             costumeStyle == HumanCostumeStyle.VILLAGE_DHOTI
         canvas.save()
@@ -1639,130 +1857,169 @@ internal object HumanRigDrawer {
         }
         canvas.rotate(thighDeg)
 
-        // Tapered Organic Thigh Path (fuller pleated drape for Desi Dhoti!)
+        // Seamless Organic Thigh Path + Rounded Hip & Knee Cloth Caps (zero alloc)
         val thighLen = 32f * s
         val hipW = (if (isDhotiStyle) 9.8f else 7.6f) * s
-        val kneeW = (if (isDhotiStyle) 6.6f else 5.4f) * s
-        val thighPath = Path().apply {
-            moveTo(-hipW, 2f * s)
-            quadTo(0f, -5.2f * s, hipW, 2f * s)
-            cubicTo(hipW * 1.08f, thighLen * 0.45f, kneeW * 1.12f, thighLen * 0.80f, kneeW, thighLen)
-            quadTo(0f, thighLen + 3.8f * s, -kneeW, thighLen)
-            cubicTo(-kneeW * 1.12f, thighLen * 0.80f, -hipW * 1.08f, thighLen * 0.45f, -hipW, 2f * s)
-            close()
-        }
+        val kneeW = (if (isDhotiStyle) 6.6f else 5.6f) * s
+        val thighPath = scratch.path
+        thighPath.reset()
+        thighPath.moveTo(-hipW, 2f * s)
+        thighPath.quadTo(0f, -5.2f * s, hipW, 2f * s)
+        thighPath.cubicTo(hipW * 1.08f, thighLen * 0.45f, kneeW * 1.10f, thighLen * 0.80f, kneeW, thighLen)
+        thighPath.quadTo(0f, thighLen + 3.8f * s, -kneeW, thighLen)
+        thighPath.cubicTo(-kneeW * 1.10f, thighLen * 0.80f, -hipW * 1.08f, thighLen * 0.45f, -hipW, 2f * s)
+        thighPath.close()
+
         fill.color = withAlpha(pantColor, alphaInt)
+        canvas.drawCircle(0f, 1.0f * s, hipW * 1.02f, fill)
+        canvas.drawCircle(0f, thighLen - 2.2f * s, kneeW * 1.08f, fill)
         canvas.drawPath(thighPath, fill)
+
         canvas.save()
         canvas.clipPath(thighPath)
-        fill.color = withAlpha(darken(pantColor, if (isDhotiStyle) 0.90f else 0.76f), alphaInt)
+        fill.color = withAlpha(darken(pantColor, if (isDhotiStyle) 0.90f else 0.82f), alphaInt)
         canvas.drawRect(hipW * 0.28f, -6f * s, hipW + 4f * s, thighLen + 5f * s, fill)
         if (isDhotiStyle) {
-            // Soft curved dhoti pleat drape lines
-            val pleatPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 1.25f * s
-                strokeCap = Paint.Cap.ROUND
-                color = withAlpha(darken(pantColor, 0.82f), alphaInt)
-            }
-            val pleat = Path().apply {
-                moveTo(-hipW * 0.55f, 4f * s)
-                quadTo(0f, thighLen * 0.55f, kneeW * 0.65f, thighLen * 0.92f)
-            }
+            val pleatPaint = scratch.stroke
+            pleatPaint.strokeWidth = 1.2f * s
+            pleatPaint.color = withAlpha(darken(pantColor, 0.82f), alphaInt)
+            val pleat = scratch.path2
+            pleat.reset()
+            pleat.moveTo(-hipW * 0.55f, 4f * s)
+            pleat.quadTo(0f, thighLen * 0.55f, kneeW * 0.65f, thighLen * 0.92f)
             canvas.drawPath(pleat, pleatPaint)
         } else {
-            fill.color = withAlpha(lighten(pantColor, 1.16f), (alphaInt * 0.35f).toInt())
+            fill.color = withAlpha(lighten(pantColor, 1.14f), (alphaInt * 0.35f).toInt())
             canvas.drawRect(-hipW - 2f * s, -4f * s, -hipW * 0.40f, thighLen + 4f * s, fill)
         }
         canvas.restore()
-        canvas.drawPath(thighPath, outline)
 
-        // Knee pivot -> Tapered Organic Calf Path
+        // Stroke ONLY the outer left & right trouser edges of thigh (ZERO horizontal black ring across hip or knee!)
+        val thighStroke = scratch.path2
+        thighStroke.reset()
+        thighStroke.moveTo(-hipW, 2f * s)
+        thighStroke.cubicTo(-hipW * 1.08f, thighLen * 0.45f, -kneeW * 1.10f, thighLen * 0.80f, -kneeW, thighLen - 1.5f * s)
+        thighStroke.moveTo(hipW, 2f * s)
+        thighStroke.cubicTo(hipW * 1.08f, thighLen * 0.45f, kneeW * 1.10f, thighLen * 0.80f, kneeW, thighLen - 1.5f * s)
+        canvas.drawPath(thighStroke, outline)
+
+        // Knee pivot -> Seamless Continuous Cloth Calf (exact matching pantColor, zero robot-pipe seam!)
         canvas.translate(0f, thighLen - 2.5f * s)
         canvas.rotate(kneeDeg)
         val calfLen = 31f * s
-        val calfTopW = (if (isDhotiStyle) 6.8f else 5.7f) * s
-        val ankleW = (if (isDhotiStyle) 4.4f else 4.0f) * s
+        val calfTopW = (if (isDhotiStyle) 6.7f else 5.6f) * s
+        val ankleW = (if (isDhotiStyle) 4.4f else 4.1f) * s
         val calfClothBottom = if (isDhotiStyle) calfLen - 4.5f * s else calfLen
-        val calfBaseColor = darken(pantColor, if (isDhotiStyle) 0.96f else 0.93f)
-        val calfPath = Path().apply {
-            moveTo(-calfTopW, 1f * s)
-            quadTo(0f, -3.8f * s, calfTopW, 1f * s)
-            cubicTo(calfTopW * 1.12f, calfClothBottom * 0.35f, ankleW * 1.18f, calfClothBottom * 0.78f, ankleW, calfClothBottom)
-            quadTo(0f, calfClothBottom + 2.6f * s, -ankleW, calfClothBottom)
-            cubicTo(-ankleW * 1.12f, calfClothBottom * 0.78f, -calfTopW * 1.06f, calfClothBottom * 0.35f, -calfTopW, 1f * s)
-            close()
-        }
+        val calfBaseColor = pantColor
+        val calfPath = scratch.path
+        calfPath.reset()
+        calfPath.moveTo(-calfTopW, 0.8f * s)
+        calfPath.quadTo(0f, -3.6f * s, calfTopW, 0.8f * s)
+        calfPath.cubicTo(calfTopW * 1.10f, calfClothBottom * 0.35f, ankleW * 1.16f, calfClothBottom * 0.78f, ankleW, calfClothBottom)
+        calfPath.quadTo(0f, calfClothBottom + 2.4f * s, -ankleW, calfClothBottom)
+        calfPath.cubicTo(-ankleW * 1.12f, calfClothBottom * 0.78f, -calfTopW * 1.06f, calfClothBottom * 0.35f, -calfTopW, 0.8f * s)
+        calfPath.close()
+
         fill.color = withAlpha(calfBaseColor, alphaInt)
+        canvas.drawCircle(0f, 0.2f * s, calfTopW * 1.04f, fill)
         canvas.drawPath(calfPath, fill)
+
         canvas.save()
         canvas.clipPath(calfPath)
-        fill.color = withAlpha(darken(calfBaseColor, if (isDhotiStyle) 0.89f else 0.78f), alphaInt)
-        canvas.drawRect(calfTopW * 0.25f, -4f * s, calfTopW + 3f * s, calfClothBottom + 4f * s, fill)
+        fill.color = withAlpha(darken(calfBaseColor, if (isDhotiStyle) 0.90f else 0.82f), alphaInt)
+        canvas.drawRect(calfTopW * 0.26f, -4f * s, calfTopW + 3f * s, calfClothBottom + 4f * s, fill)
         canvas.restore()
-        canvas.drawPath(calfPath, outline)
 
-        // 5-Angle Directional Footwear: Traditional Brown Leather Chappals for Desi Dhoti, or Sculpted Sneakers
+        // Stroke ONLY outer left & right calf edges + bottom trouser cuff hem (ZERO black line across the knee!)
+        val calfStroke = scratch.path2
+        calfStroke.reset()
+        calfStroke.moveTo(-calfTopW, 0.2f * s)
+        calfStroke.cubicTo(-calfTopW * 1.06f, calfClothBottom * 0.35f, -ankleW * 1.12f, calfClothBottom * 0.78f, -ankleW, calfClothBottom)
+        calfStroke.quadTo(0f, calfClothBottom + 2.2f * s, ankleW, calfClothBottom)
+        calfStroke.cubicTo(ankleW * 1.16f, calfClothBottom * 0.78f, calfTopW * 1.10f, calfClothBottom * 0.35f, calfTopW, 0.2f * s)
+        canvas.drawPath(calfStroke, outline)
+
+        // Delicate interior cloth fold crease ONLY when knee bends noticeably (> 14°)
+        if (abs(kneeDeg) > 14f) {
+            val bendSide = if (kneeDeg > 0f) -1f else 1f
+            val kneeCrease = scratch.path3
+            kneeCrease.reset()
+            kneeCrease.moveTo(bendSide * calfTopW * 0.14f, 0.5f * s)
+            kneeCrease.quadTo(bendSide * calfTopW * 0.55f, 1.8f * s, bendSide * calfTopW * 0.85f, 0.2f * s)
+            canvas.drawPath(kneeCrease, interiorOutline)
+        }
+
+        // 5-Angle Directional Footwear: keep planted foot flat along the ground plane!
         val shoeTop = calfLen - 2f * s
+        val stanceFlatness = (1f - (abs(kneeDeg) / 28f)).coerceIn(0f, 1f)
+        val footGroundCounterRot = (-(thighDeg + kneeDeg) * stanceFlatness * 0.85f).coerceIn(-28f, 28f)
+        canvas.save()
+        canvas.translate(0f, shoeTop)
+        canvas.rotate(footGroundCounterRot)
+        canvas.translate(0f, -shoeTop)
+
         if (isDhotiStyle) {
             drawChappalFootwear(canvas, ankleW, calfClothBottom, shoeTop, shoeView, s, skin, outline, alphaInt)
         } else {
+            val shoePath = scratch.path
             when (shoeView) {
                 ShoeAngleView.FRONT_OUTWARD_LEFT -> {
-                    val shoePath = Path().apply {
-                        moveTo(ankleW * 1.18f, shoeTop)
-                        lineTo(-ankleW * 1.25f, shoeTop)
-                        quadTo(-ankleW * 2.15f, shoeTop + 2.0f * s, -ankleW * 2.05f, shoeTop + 7.2f * s)
-                        lineTo(-ankleW * 2.05f, shoeTop + 9.6f * s)
-                        lineTo(ankleW * 1.25f, shoeTop + 9.6f * s)
-                        close()
-                    }
+                    shoePath.reset()
+                    shoePath.moveTo(ankleW * 1.18f, shoeTop)
+                    shoePath.lineTo(-ankleW * 1.25f, shoeTop)
+                    shoePath.quadTo(-ankleW * 2.15f, shoeTop + 2.0f * s, -ankleW * 2.05f, shoeTop + 7.2f * s)
+                    shoePath.lineTo(-ankleW * 2.05f, shoeTop + 9.6f * s)
+                    shoePath.lineTo(ankleW * 1.25f, shoeTop + 9.6f * s)
+                    shoePath.close()
                     fill.color = withAlpha(darken(shoeColor, 0.68f), alphaInt)
                     canvas.drawPath(shoePath, fill)
                     fill.color = withAlpha(0xFFF1F5F9.toInt(), alphaInt)
-                    canvas.drawRoundRect(RectF(-ankleW * 2.08f, shoeTop + 7.0f * s, ankleW * 1.28f, shoeTop + 10.0f * s), 2f * s, 2f * s, fill)
+                    scratch.rect.set(-ankleW * 2.08f, shoeTop + 7.0f * s, ankleW * 1.28f, shoeTop + 10.0f * s)
+                    canvas.drawRoundRect(scratch.rect, 2f * s, 2f * s, fill)
                     canvas.drawPath(shoePath, outline)
                 }
                 ShoeAngleView.FRONT_OUTWARD_RIGHT -> {
-                    val shoePath = Path().apply {
-                        moveTo(-ankleW * 1.18f, shoeTop)
-                        lineTo(ankleW * 1.25f, shoeTop)
-                        quadTo(ankleW * 2.15f, shoeTop + 2.0f * s, ankleW * 2.05f, shoeTop + 7.2f * s)
-                        lineTo(ankleW * 2.05f, shoeTop + 9.6f * s)
-                        lineTo(-ankleW * 1.25f, shoeTop + 9.6f * s)
-                        close()
-                    }
+                    shoePath.reset()
+                    shoePath.moveTo(-ankleW * 1.18f, shoeTop)
+                    shoePath.lineTo(ankleW * 1.25f, shoeTop)
+                    shoePath.quadTo(ankleW * 2.15f, shoeTop + 2.0f * s, ankleW * 2.05f, shoeTop + 7.2f * s)
+                    shoePath.lineTo(ankleW * 2.05f, shoeTop + 9.6f * s)
+                    shoePath.lineTo(-ankleW * 1.25f, shoeTop + 9.6f * s)
+                    shoePath.close()
                     fill.color = withAlpha(darken(shoeColor, 0.68f), alphaInt)
                     canvas.drawPath(shoePath, fill)
                     fill.color = withAlpha(0xFFF1F5F9.toInt(), alphaInt)
-                    canvas.drawRoundRect(RectF(-ankleW * 1.28f, shoeTop + 7.0f * s, ankleW * 2.08f, shoeTop + 10.0f * s), 2f * s, 2f * s, fill)
+                    scratch.rect.set(-ankleW * 1.28f, shoeTop + 7.0f * s, ankleW * 2.08f, shoeTop + 10.0f * s)
+                    canvas.drawRoundRect(scratch.rect, 2f * s, 2f * s, fill)
                     canvas.drawPath(shoePath, outline)
                 }
                 ShoeAngleView.REAR_HEEL -> {
-                    val heelRect = RectF(-ankleW * 1.32f, shoeTop, ankleW * 1.32f, shoeTop + 9.4f * s)
+                    scratch.rect.set(-ankleW * 1.32f, shoeTop, ankleW * 1.32f, shoeTop + 9.4f * s)
                     fill.color = withAlpha(darken(shoeColor, 0.62f), alphaInt)
-                    canvas.drawRoundRect(heelRect, 3.2f * s, 3.2f * s, fill)
+                    canvas.drawRoundRect(scratch.rect, 3.2f * s, 3.2f * s, fill)
                     fill.color = withAlpha(0xFFE2E8F0.toInt(), alphaInt)
-                    canvas.drawRoundRect(RectF(-ankleW * 1.36f, shoeTop + 6.8f * s, ankleW * 1.36f, shoeTop + 9.8f * s), 1.8f * s, 1.8f * s, fill)
-                    canvas.drawRoundRect(heelRect, 3.2f * s, 3.2f * s, outline)
+                    scratch.rect2.set(-ankleW * 1.36f, shoeTop + 6.8f * s, ankleW * 1.36f, shoeTop + 9.8f * s)
+                    canvas.drawRoundRect(scratch.rect2, 1.8f * s, 1.8f * s, fill)
+                    canvas.drawRoundRect(scratch.rect, 3.2f * s, 3.2f * s, outline)
                 }
                 ShoeAngleView.PROFILE_RIGHT -> {
-                    val shoePath = Path().apply {
-                        moveTo(-ankleW * 1.35f, shoeTop)
-                        lineTo(ankleW * 1.25f, shoeTop)
-                        quadTo(ankleW * 2.85f, shoeTop + 1.5f * s, ankleW * 2.75f, shoeTop + 7.2f * s)
-                        lineTo(ankleW * 2.75f, shoeTop + 9.6f * s)
-                        lineTo(-ankleW * 1.45f, shoeTop + 9.6f * s)
-                        close()
-                    }
+                    shoePath.reset()
+                    shoePath.moveTo(-ankleW * 1.35f, shoeTop)
+                    shoePath.lineTo(ankleW * 1.25f, shoeTop)
+                    shoePath.quadTo(ankleW * 2.85f, shoeTop + 1.5f * s, ankleW * 2.75f, shoeTop + 7.2f * s)
+                    shoePath.lineTo(ankleW * 2.75f, shoeTop + 9.6f * s)
+                    shoePath.lineTo(-ankleW * 1.45f, shoeTop + 9.6f * s)
+                    shoePath.close()
                     fill.color = withAlpha(darken(shoeColor, 0.68f), alphaInt)
                     canvas.drawPath(shoePath, fill)
                     fill.color = withAlpha(0xFFF1F5F9.toInt(), alphaInt)
-                    canvas.drawRoundRect(RectF(-ankleW * 1.45f, shoeTop + 7.0f * s, ankleW * 2.78f, shoeTop + 10.0f * s), 2f * s, 2f * s, fill)
+                    scratch.rect.set(-ankleW * 1.45f, shoeTop + 7.0f * s, ankleW * 2.78f, shoeTop + 10.0f * s)
+                    canvas.drawRoundRect(scratch.rect, 2f * s, 2f * s, fill)
                     canvas.drawPath(shoePath, outline)
                 }
             }
         }
+        canvas.restore()
 
         canvas.restore()
     }
@@ -1782,106 +2039,100 @@ internal object HumanRigDrawer {
         outline: Paint,
         alphaInt: Int
     ) {
-        val fill = scratchLocal.get()!!.fill
+        val scratch = scratchLocal.get()!!
+        val fill = scratch.fill
+        val p = scratch.path
         val strapColor = withAlpha(0xFF6E472B.toInt(), alphaInt)
         val soleColor = withAlpha(0xFF4A2E1A.toInt(), alphaInt)
         val skinCol = withAlpha(skin, alphaInt)
 
-        // Bare ankle bridge peeking cleanly beneath gathered dhoti cuff
+        // Bare ankle bridge peeking cleanly beneath gathered dhoti cuff (zero alloc)
         fill.color = skinCol
-        val ankleRect = RectF(-ankleW * 0.72f, dhotiBottomY - 1.5f * s, ankleW * 0.72f, shoeTop + 3.2f * s)
-        canvas.drawRect(ankleRect, fill)
+        scratch.rect.set(-ankleW * 0.72f, dhotiBottomY - 1.5f * s, ankleW * 0.72f, shoeTop + 3.2f * s)
+        canvas.drawRect(scratch.rect, fill)
 
         when (shoeView) {
             ShoeAngleView.FRONT_OUTWARD_LEFT -> {
-                val footPath = Path().apply {
-                    moveTo(ankleW * 0.95f, shoeTop)
-                    lineTo(-ankleW * 0.75f, shoeTop)
-                    quadTo(-ankleW * 2.35f, shoeTop + 2.5f * s, -ankleW * 2.25f, shoeTop + 7.2f * s)
-                    lineTo(ankleW * 1.15f, shoeTop + 7.2f * s)
-                    close()
-                }
+                p.reset()
+                p.moveTo(ankleW * 0.95f, shoeTop)
+                p.lineTo(-ankleW * 0.75f, shoeTop)
+                p.quadTo(-ankleW * 2.35f, shoeTop + 2.5f * s, -ankleW * 2.25f, shoeTop + 7.2f * s)
+                p.lineTo(ankleW * 1.15f, shoeTop + 7.2f * s)
+                p.close()
                 fill.color = skinCol
-                canvas.drawPath(footPath, fill)
-                canvas.drawPath(footPath, outline)
-                // Brown leather diagonal sandal strap
-                val strap = Path().apply {
-                    moveTo(-ankleW * 1.65f, shoeTop + 2.4f * s)
-                    quadTo(-ankleW * 0.65f, shoeTop + 0.4f * s, ankleW * 0.25f, shoeTop + 6.8f * s)
-                    lineTo(-ankleW * 0.55f, shoeTop + 7.2f * s)
-                    quadTo(-ankleW * 1.15f, shoeTop + 3.2f * s, -ankleW * 1.85f, shoeTop + 5.2f * s)
-                    close()
-                }
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                p.reset()
+                p.moveTo(-ankleW * 1.65f, shoeTop + 2.4f * s)
+                p.quadTo(-ankleW * 0.65f, shoeTop + 0.4f * s, ankleW * 0.25f, shoeTop + 6.8f * s)
+                p.lineTo(-ankleW * 0.55f, shoeTop + 7.2f * s)
+                p.quadTo(-ankleW * 1.15f, shoeTop + 3.2f * s, -ankleW * 1.85f, shoeTop + 5.2f * s)
+                p.close()
                 fill.color = strapColor
-                canvas.drawPath(strap, fill)
-                canvas.drawPath(strap, outline)
-                // Flat brown leather sole
-                val sole = RectF(-ankleW * 2.45f, shoeTop + 6.6f * s, ankleW * 1.32f, shoeTop + 10.0f * s)
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                scratch.rect.set(-ankleW * 2.45f, shoeTop + 6.6f * s, ankleW * 1.32f, shoeTop + 10.0f * s)
                 fill.color = soleColor
-                canvas.drawRoundRect(sole, 2.2f * s, 2.2f * s, fill)
-                canvas.drawRoundRect(sole, 2.2f * s, 2.2f * s, outline)
+                canvas.drawRoundRect(scratch.rect, 2.2f * s, 2.2f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 2.2f * s, 2.2f * s, outline)
             }
             ShoeAngleView.FRONT_OUTWARD_RIGHT -> {
-                val footPath = Path().apply {
-                    moveTo(-ankleW * 0.95f, shoeTop)
-                    lineTo(ankleW * 0.75f, shoeTop)
-                    quadTo(ankleW * 2.35f, shoeTop + 2.5f * s, ankleW * 2.25f, shoeTop + 7.2f * s)
-                    lineTo(-ankleW * 1.15f, shoeTop + 7.2f * s)
-                    close()
-                }
+                p.reset()
+                p.moveTo(-ankleW * 0.95f, shoeTop)
+                p.lineTo(ankleW * 0.75f, shoeTop)
+                p.quadTo(ankleW * 2.35f, shoeTop + 2.5f * s, ankleW * 2.25f, shoeTop + 7.2f * s)
+                p.lineTo(-ankleW * 1.15f, shoeTop + 7.2f * s)
+                p.close()
                 fill.color = skinCol
-                canvas.drawPath(footPath, fill)
-                canvas.drawPath(footPath, outline)
-                val strap = Path().apply {
-                    moveTo(ankleW * 1.65f, shoeTop + 2.4f * s)
-                    quadTo(ankleW * 0.65f, shoeTop + 0.4f * s, -ankleW * 0.25f, shoeTop + 6.8f * s)
-                    lineTo(ankleW * 0.55f, shoeTop + 7.2f * s)
-                    quadTo(ankleW * 1.15f, shoeTop + 3.2f * s, ankleW * 1.85f, shoeTop + 5.2f * s)
-                    close()
-                }
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                p.reset()
+                p.moveTo(ankleW * 1.65f, shoeTop + 2.4f * s)
+                p.quadTo(ankleW * 0.65f, shoeTop + 0.4f * s, -ankleW * 0.25f, shoeTop + 6.8f * s)
+                p.lineTo(ankleW * 0.55f, shoeTop + 7.2f * s)
+                p.quadTo(ankleW * 1.15f, shoeTop + 3.2f * s, ankleW * 1.85f, shoeTop + 5.2f * s)
+                p.close()
                 fill.color = strapColor
-                canvas.drawPath(strap, fill)
-                canvas.drawPath(strap, outline)
-                val sole = RectF(-ankleW * 1.32f, shoeTop + 6.6f * s, ankleW * 2.45f, shoeTop + 10.0f * s)
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                scratch.rect.set(-ankleW * 1.32f, shoeTop + 6.6f * s, ankleW * 2.45f, shoeTop + 10.0f * s)
                 fill.color = soleColor
-                canvas.drawRoundRect(sole, 2.2f * s, 2.2f * s, fill)
-                canvas.drawRoundRect(sole, 2.2f * s, 2.2f * s, outline)
+                canvas.drawRoundRect(scratch.rect, 2.2f * s, 2.2f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 2.2f * s, 2.2f * s, outline)
             }
             ShoeAngleView.REAR_HEEL -> {
-                val heel = RectF(-ankleW * 1.15f, shoeTop + 0.8f * s, ankleW * 1.15f, shoeTop + 7.2f * s)
+                scratch.rect.set(-ankleW * 1.15f, shoeTop + 0.8f * s, ankleW * 1.15f, shoeTop + 7.2f * s)
                 fill.color = skinCol
-                canvas.drawRoundRect(heel, 2.6f * s, 2.6f * s, fill)
-                canvas.drawRoundRect(heel, 2.6f * s, 2.6f * s, outline)
-                val sole = RectF(-ankleW * 1.32f, shoeTop + 6.6f * s, ankleW * 1.32f, shoeTop + 10.0f * s)
+                canvas.drawRoundRect(scratch.rect, 2.6f * s, 2.6f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 2.6f * s, 2.6f * s, outline)
+                scratch.rect.set(-ankleW * 1.32f, shoeTop + 6.6f * s, ankleW * 1.32f, shoeTop + 10.0f * s)
                 fill.color = soleColor
-                canvas.drawRoundRect(sole, 2.0f * s, 2.0f * s, fill)
-                canvas.drawRoundRect(sole, 2.0f * s, 2.0f * s, outline)
+                canvas.drawRoundRect(scratch.rect, 2.0f * s, 2.0f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 2.0f * s, 2.0f * s, outline)
             }
             ShoeAngleView.PROFILE_RIGHT -> {
-                val footPath = Path().apply {
-                    moveTo(-ankleW * 1.15f, shoeTop)
-                    lineTo(ankleW * 0.95f, shoeTop)
-                    quadTo(ankleW * 2.85f, shoeTop + 2.2f * s, ankleW * 2.75f, shoeTop + 7.2f * s)
-                    lineTo(-ankleW * 1.35f, shoeTop + 7.2f * s)
-                    close()
-                }
+                p.reset()
+                p.moveTo(-ankleW * 1.15f, shoeTop)
+                p.lineTo(ankleW * 0.95f, shoeTop)
+                p.quadTo(ankleW * 2.85f, shoeTop + 2.2f * s, ankleW * 2.75f, shoeTop + 7.2f * s)
+                p.lineTo(-ankleW * 1.35f, shoeTop + 7.2f * s)
+                p.close()
                 fill.color = skinCol
-                canvas.drawPath(footPath, fill)
-                canvas.drawPath(footPath, outline)
-                val strap = Path().apply {
-                    moveTo(ankleW * 1.85f, shoeTop + 2.4f * s)
-                    quadTo(ankleW * 0.90f, shoeTop + 0.5f * s, ankleW * 0.05f, shoeTop + 7.0f * s)
-                    lineTo(ankleW * 0.85f, shoeTop + 7.2f * s)
-                    quadTo(ankleW * 1.35f, shoeTop + 3.2f * s, ankleW * 2.05f, shoeTop + 5.0f * s)
-                    close()
-                }
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                p.reset()
+                p.moveTo(ankleW * 1.85f, shoeTop + 2.4f * s)
+                p.quadTo(ankleW * 0.90f, shoeTop + 0.5f * s, ankleW * 0.05f, shoeTop + 7.0f * s)
+                p.lineTo(ankleW * 0.85f, shoeTop + 7.2f * s)
+                p.quadTo(ankleW * 1.35f, shoeTop + 3.2f * s, ankleW * 2.05f, shoeTop + 5.0f * s)
+                p.close()
                 fill.color = strapColor
-                canvas.drawPath(strap, fill)
-                canvas.drawPath(strap, outline)
-                val sole = RectF(-ankleW * 1.48f, shoeTop + 6.6f * s, ankleW * 2.90f, shoeTop + 10.0f * s)
+                canvas.drawPath(p, fill)
+                canvas.drawPath(p, outline)
+                scratch.rect.set(-ankleW * 1.48f, shoeTop + 6.6f * s, ankleW * 2.90f, shoeTop + 10.0f * s)
                 fill.color = soleColor
-                canvas.drawRoundRect(sole, 2.2f * s, 2.2f * s, fill)
-                canvas.drawRoundRect(sole, 2.2f * s, 2.2f * s, outline)
+                canvas.drawRoundRect(scratch.rect, 2.2f * s, 2.2f * s, fill)
+                canvas.drawRoundRect(scratch.rect, 2.2f * s, 2.2f * s, outline)
             }
         }
     }

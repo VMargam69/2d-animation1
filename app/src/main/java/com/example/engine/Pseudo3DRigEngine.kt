@@ -117,7 +117,8 @@ object Pseudo3DRigEngine {
 
     private const val TWO_PI = (PI * 2.0).toFloat()
     private const val BREATH_PERIOD_SEC = 3.2f
-    private const val HYSTERESIS_DEG = 4.0f
+    private const val HYSTERESIS_DEG = 10.0f
+    const val TURNAROUND_DELIBERATE_THRESHOLD_DEG = 38.0f
 
     // Exact 5-angle layer ordering (Guardrails #2 & #6 — never swaps arms over torso mid-stride in FRONT/BACK,
     // and enforces LEFT-near ordering in THREE_QUARTER_BACK).
@@ -891,7 +892,7 @@ object Pseudo3DRigEngine {
 
     /**
      * Resolves 5-angle turnaround orientation from an absolute turnaround angle (`0°..180°`)
-     * with `±4°` anti-flicker hysteresis around every boundary (`22.5°`, `67.5°`, `112.5°`, `157.5°`).
+     * with `±10°` anti-flicker hysteresis around every boundary (`22.5°`, `67.5°`, `112.5°`, `157.5°`).
      */
     fun resolveTurnaroundOrientationFromAngle(
         currentOrientation: CharacterOrientation,
@@ -945,17 +946,30 @@ object Pseudo3DRigEngine {
     }
 
     /**
-     * Resolves 5-angle turnaround orientation from clip base orientation + Pseudo-3D yaw/bodyTurn.
+     * Resolves 5-angle turnaround orientation from clip base orientation + explicit (non-auto-oscillated)
+     * Pseudo-3D yaw/bodyTurn.
+     *
+     * Guardrail: NEVER switches orientation unless `autoAngleSwap == true` AND the explicit turn magnitude
+     * exceeds [TURNAROUND_DELIBERATE_THRESHOLD_DEG] (`38°`), and enforces `±10°` anti-flicker hysteresis
+     * so characters walking across a scene remain 100% locked to their viewing angle.
      */
     fun resolveTurnaroundOrientation(
         baseOrientation: CharacterOrientation,
         currentOrientation: CharacterOrientation,
-        state: Pseudo3DConfig
+        state: Pseudo3DConfig,
+        hasExplicitTurnKeyframeOrInput: Boolean = true
     ): CharacterOrientation {
-        if (!state.enabled || !state.autoAngleSwap) return baseOrientation
+        if (!state.enabled || !state.autoAngleSwap || !hasExplicitTurnKeyframeOrInput) {
+            return baseOrientation
+        }
         val cfg = sanitize(state)
-        val baseAngle = orientationAnchorAngleDeg(baseOrientation)
         val delta = cfg.bodyTurnDeg + cfg.headYawDeg * 0.65f
+        val maxChannelMag = max(abs(cfg.bodyTurnDeg), abs(cfg.headYawDeg))
+        // Deliberate wide-turn threshold (> 38°): small walk/talk turns NEVER flip the character's viewing angle
+        if (abs(delta) <= TURNAROUND_DELIBERATE_THRESHOLD_DEG && maxChannelMag <= TURNAROUND_DELIBERATE_THRESHOLD_DEG) {
+            return baseOrientation
+        }
+        val baseAngle = orientationAnchorAngleDeg(baseOrientation)
         val effectiveAngle = when (baseOrientation) {
             CharacterOrientation.FRONT -> abs(delta)
             CharacterOrientation.BACK -> (180f - abs(delta)).coerceIn(0f, 180f)
@@ -979,9 +993,20 @@ object Pseudo3DRigEngine {
         rimLightIntensity: Float,
         enabled: Boolean
     ): Pseudo3DGroundShadowParams {
-        if (!enabled) return Pseudo3DGroundShadowParams.NEUTRAL
         val shift = safeClamp(hipShiftXNorm, -1f, 1f)
         val lift = safeClamp(verticalLiftNorm, 0f, 1f)
+        // Even when full 2.5D is OFF, stride vertical bob still subtly breathes the live contact shadow!
+        val scaleShrink = (1f - lift * 0.16f).coerceIn(0.72f, 1.0f)
+        val alphaFade = (1f - lift * 0.30f).coerceIn(0.55f, 1.0f)
+        if (!enabled) {
+            return Pseudo3DGroundShadowParams(
+                offsetXRatio = shift * 0.85f,
+                offsetYRatio = 0f,
+                scaleX = scaleShrink,
+                scaleY = (scaleShrink * (1f - lift * 0.06f)).coerceIn(0.68f, 1.0f),
+                alphaMultiplier = alphaFade
+            )
+        }
         val lightRad = (safeClamp(rimLightAngleDeg, -360f, 720f) * PI / 180.0).toFloat()
         val lightStrength = safeClamp(rimLightIntensity, 0f, 1f)
 
@@ -989,14 +1014,11 @@ object Pseudo3DRigEngine {
         val lightOffsetX = -cos(lightRad) * 0.14f * (0.35f + 0.65f * lightStrength)
         val lightOffsetY = sin(lightRad) * 0.04f * lightStrength
 
-        val scaleShrink = (1f - lift * 0.28f).coerceIn(0.62f, 1.0f)
-        val alphaFade = (1f - lift * 0.36f).coerceIn(0.45f, 1.0f)
-
         return Pseudo3DGroundShadowParams(
             offsetXRatio = shift * 0.85f + lightOffsetX,
             offsetYRatio = lightOffsetY,
             scaleX = scaleShrink,
-            scaleY = (scaleShrink * (1f - lift * 0.08f)).coerceIn(0.58f, 1.0f),
+            scaleY = (scaleShrink * (1f - lift * 0.08f)).coerceIn(0.66f, 1.0f),
             alphaMultiplier = alphaFade
         )
     }

@@ -546,7 +546,7 @@ data class Pseudo3DConfig(
     val rimLightIntensity: Float = 0.4f,
     val rimLightAngleDeg: Float = 35f,
     val autoDriveFromAnimation: Boolean = true,
-    val autoAngleSwap: Boolean = true
+    val autoAngleSwap: Boolean = false
 ) {
     val isActive: Boolean
         get() = enabled
@@ -555,7 +555,8 @@ data class Pseudo3DConfig(
         fun fromPreset(preset: Pseudo3DPreset): Pseudo3DConfig = when (preset) {
             Pseudo3DPreset.OFF -> Pseudo3DConfig(
                 enabled = false,
-                preset = Pseudo3DPreset.OFF
+                preset = Pseudo3DPreset.OFF,
+                autoAngleSwap = false
             )
             Pseudo3DPreset.SUBTLE_25D -> Pseudo3DConfig(
                 enabled = true,
@@ -564,10 +565,10 @@ data class Pseudo3DConfig(
                 breathingAmount = 0.40f,
                 secondarySwayAmount = 0.35f,
                 depthShadingStrength = 0.55f,
-                rimLightIntensity = 0.22f,
+                rimLightIntensity = 0.28f,
                 rimLightAngleDeg = 35f,
                 autoDriveFromAnimation = true,
-                autoAngleSwap = true
+                autoAngleSwap = false
             )
             Pseudo3DPreset.LIVE2D_STUDIO -> Pseudo3DConfig(
                 enabled = true,
@@ -575,11 +576,11 @@ data class Pseudo3DConfig(
                 depthParallaxStrength = 0.78f,
                 breathingAmount = 0.55f,
                 secondarySwayAmount = 0.62f,
-                depthShadingStrength = 0.78f,
-                rimLightIntensity = 0.40f,
+                depthShadingStrength = 0.80f,
+                rimLightIntensity = 0.48f,
                 rimLightAngleDeg = 35f,
                 autoDriveFromAnimation = true,
-                autoAngleSwap = true
+                autoAngleSwap = false
             )
             Pseudo3DPreset.CINEMATIC_25D -> Pseudo3DConfig(
                 enabled = true,
@@ -588,10 +589,10 @@ data class Pseudo3DConfig(
                 breathingAmount = 0.68f,
                 secondarySwayAmount = 0.78f,
                 depthShadingStrength = 0.95f,
-                rimLightIntensity = 0.68f,
+                rimLightIntensity = 0.72f,
                 rimLightAngleDeg = 32f,
                 autoDriveFromAnimation = true,
-                autoAngleSwap = true
+                autoAngleSwap = false
             )
         }
     }

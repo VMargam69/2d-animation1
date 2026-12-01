@@ -120,18 +120,37 @@ object ProceduralRigRenderer {
         timeSec: Float = 0f,
         pseudo3DHasKeyframedYaw: Boolean = false,
         pseudo3DHasKeyframedPitch: Boolean = false,
-        pseudo3DHasKeyframedBodyTurn: Boolean = false
+        pseudo3DHasKeyframedBodyTurn: Boolean = false,
+        drawGroundShadow: Boolean = true
     ) {
         val p = ((phase % 1f) + 1f) % 1f
         val isRunPreset = preset == AnimationPresetType.RUNNING ||
             preset == AnimationPresetType.JOGGING ||
             fullBodyAnimationId?.lowercase()?.contains("run") == true
+        // FIX 1: Evaluate turnaround orientation strictly from explicit/keyframed base pseudo3D values,
+        // NEVER from autoDriveFromAnimation walk/talk oscillations (prevents wild mid-walk angle flip-flopping).
+        val baseTurnDelta = abs(pseudo3D.bodyTurnDeg + pseudo3D.headYawDeg * 0.65f)
+        val hasDeliberateTurn = pseudo3DHasKeyframedBodyTurn ||
+            pseudo3DHasKeyframedYaw ||
+            baseTurnDelta > Pseudo3DRigEngine.TURNAROUND_DELIBERATE_THRESHOLD_DEG ||
+            abs(pseudo3D.bodyTurnDeg) > Pseudo3DRigEngine.TURNAROUND_DELIBERATE_THRESHOLD_DEG ||
+            abs(pseudo3D.headYawDeg) > Pseudo3DRigEngine.TURNAROUND_DELIBERATE_THRESHOLD_DEG
+        val effectiveOrientation = if (pseudo3D.isActive && pseudo3D.autoAngleSwap && hasDeliberateTurn) {
+            Pseudo3DRigEngine.resolveTurnaroundOrientation(
+                baseOrientation = orientation,
+                currentOrientation = orientation,
+                state = pseudo3D,
+                hasExplicitTurnKeyframeOrInput = true
+            )
+        } else {
+            orientation
+        }
         val effectivePseudo3D = if (pseudo3D.isActive) {
             Pseudo3DRigEngine.synthesizeAutoPseudo3D(
                 baseConfig = pseudo3D,
                 presetType = preset,
                 fullBodyAnimationId = fullBodyAnimationId,
-                orientation = orientation,
+                orientation = effectiveOrientation,
                 phase = p,
                 timeSec = timeSec,
                 lipSyncOpenness = organicFace?.mouthOpen ?: 0f,
@@ -141,15 +160,6 @@ object ProceduralRigRenderer {
             )
         } else {
             pseudo3D
-        }
-        val effectiveOrientation = if (effectivePseudo3D.isActive && effectivePseudo3D.autoAngleSwap) {
-            Pseudo3DRigEngine.resolveTurnaroundOrientation(
-                baseOrientation = orientation,
-                currentOrientation = orientation,
-                state = effectivePseudo3D
-            )
-        } else {
-            orientation
         }
         val swayDeg = when {
             !propSwayEnabled -> 0f
@@ -233,7 +243,8 @@ object ProceduralRigRenderer {
                 pseudo3D = effectivePseudo3D,
                 phase = p,
                 isRun = isRunPreset,
-                timeSec = timeSec
+                timeSec = timeSec,
+                drawGroundShadow = drawGroundShadow
             )
             canvas.restore()
             return
@@ -344,6 +355,7 @@ object ProceduralRigRenderer {
                 phase = p,
                 isRun = isRunPreset,
                 timeSec = timeSec,
+                drawGroundShadow = drawGroundShadow,
                 drawAccessory = { c, acc, sc, acCol, prCol, st, al ->
                     drawHeadAccessory(c, acc, sc, acCol, prCol, st, al)
                 }
@@ -1347,12 +1359,17 @@ object ProceduralRigRenderer {
             AnimationPresetType.WALK -> {
                 val stride = sin(rad)
                 val doubleBounce = (1f - cos(rad * 2f)) * 0.5f // 0 at contact, 1 at passing peak
+                // True swing-forward knee flexion: bends cleanly as each leg swings forward, lands heel-first
+                val swL = max(0f, cos(rad))
+                val swR = max(0f, -cos(rad))
+                val toeOffL = max(0f, -sin(rad - 0.55f)) * 8.5f
+                val toeOffR = max(0f, sin(rad - 0.55f)) * 8.5f
                 val arms = CharacterAngleSystem.computeLocomotionArmPose(
                     orientation = orientation,
                     rad = rad,
                     armAmpSagittal = 24f,
-                    backFlexDeg = 6f,
-                    forwardFlexDeg = 24f,
+                    backFlexDeg = 9.5f,
+                    forwardFlexDeg = 25f,
                     frontMinOutwardDeg = 4.0f,
                     frontMaxOutwardDeg = 10.0f,
                     frontBackFlexDeg = 4.5f,
@@ -1360,18 +1377,18 @@ object ProceduralRigRenderer {
                 )
                 PoseAngles(
                     bodyBobY = -doubleBounce * 6.5f,
-                    bodyTiltDeg = 3.5f + stride * 1.4f,
+                    bodyTiltDeg = 3.2f + stride * 1.4f,
                     squashX = 1.015f - doubleBounce * 0.025f,
                     squashY = 0.985f + doubleBounce * 0.025f,
-                    headNodDeg = -doubleBounce * 2.2f,
+                    headNodDeg = -doubleBounce * 2.0f,
                     leftArmDeg = arms.leftArmDeg,
                     rightArmDeg = arms.rightArmDeg,
                     leftForearmDeg = arms.leftForearmDeg,
                     rightForearmDeg = arms.rightForearmDeg,
-                    leftLegDeg = -stride * 34f,
-                    rightLegDeg = stride * 34f,
-                    leftKneeDeg = max(0f, sin(rad - 0.35f)) * 28f + 4f,
-                    rightKneeDeg = max(0f, -sin(rad - 0.35f)) * 28f + 4f,
+                    leftLegDeg = -stride * 24f,
+                    rightLegDeg = stride * 24f,
+                    leftKneeDeg = swL * 32f + toeOffL + 3f,
+                    rightKneeDeg = swR * 32f + toeOffR + 3f,
                     wingFlapDeg = stride * 28f,
                     wheelSpinDeg = phase * 360f
                 )

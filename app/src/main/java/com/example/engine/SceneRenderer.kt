@@ -149,10 +149,22 @@ class SceneRenderer(
         val rimBounds = RectF()
         val rimGradient = LinearGradient(
             -1f, 0f, 1f, 0f,
-            intArrayOf(0x70FFF3D1, 0x00000000, 0x4E1B365D),
-            floatArrayOf(0f, 0.50f, 1f),
+            intArrayOf(0xD8FFF0C2.toInt(), 0x58FFE29A, 0x00000000, 0x481B3158, 0xA8142444.toInt()),
+            floatArrayOf(0f, 0.24f, 0.52f, 0.78f, 1f),
             Shader.TileMode.CLAMP
         )
+        // Pre-allocated Live Breathing 3D Ground Contact Shadow scratch pool (zero per-frame allocations)
+        val groundShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val groundShadowMatrix = Matrix()
+        val groundShadowRect = RectF()
+        val groundShadowGradient = RadialGradient(
+            0f, 0f, 1f,
+            intArrayOf(0x66120B07, 0x3D120B07, 0x00120B07),
+            floatArrayOf(0f, 0.56f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        val blendLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val colorFilterLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     }
 
     internal data class ScaledBgEntry(
@@ -819,12 +831,12 @@ class SceneRenderer(
                 sc
             } else -1
 
-            // Optional Layer Blend Mode compositing
+            // Optional Layer Blend Mode compositing (zero per-frame Paint allocation)
             val blendSaveCount = if (layer.blendMode != LayerBlendMode.NORMAL) {
-                val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    xfermode = toPorterDuffXfermode(layer.blendMode)
-                }
-                canvas.saveLayer(0f, 0f, w, h, blendPaint)
+                scratch.blendLayerPaint.xfermode = toPorterDuffXfermode(layer.blendMode)
+                val sc = canvas.saveLayer(0f, 0f, w, h, scratch.blendLayerPaint)
+                scratch.blendLayerPaint.xfermode = null
+                sc
             } else -1
 
             // Optional Parent Layer transform inheritance
@@ -886,8 +898,10 @@ class SceneRenderer(
                 if (layer.type == LayerType.BACKGROUND) {
                     val bgColorFilter = if (tintOverlay == null) ClipVisualFxEngine.createColorAdjustFilter(clip.colorAdjust) else null
                     val bgSaveCount = if (bgColorFilter != null) {
-                        val layerPaint = Paint().apply { colorFilter = bgColorFilter }
-                        canvas.saveLayer(0f, 0f, w, h, layerPaint)
+                        scratch.colorFilterLayerPaint.colorFilter = bgColorFilter
+                        val sc = canvas.saveLayer(0f, 0f, w, h, scratch.colorFilterLayerPaint)
+                        scratch.colorFilterLayerPaint.colorFilter = null
+                        sc
                     } else -1
                     val bgMaskType = clip.effectiveMaskType
                     if (bgMaskType != ClipMaskType.NONE) {
@@ -964,8 +978,10 @@ class SceneRenderer(
                 if (layer.type == LayerType.DRAWING) {
                     val drawColorFilter = if (tintOverlay == null) ClipVisualFxEngine.createColorAdjustFilter(clip.colorAdjust) else null
                     val drawSaveCount = if (drawColorFilter != null) {
-                        val layerPaint = Paint().apply { colorFilter = drawColorFilter }
-                        canvas.saveLayer(0f, 0f, w, h, layerPaint)
+                        scratch.colorFilterLayerPaint.colorFilter = drawColorFilter
+                        val sc = canvas.saveLayer(0f, 0f, w, h, scratch.colorFilterLayerPaint)
+                        scratch.colorFilterLayerPaint.colorFilter = null
+                        sc
                     } else -1
                     drawStrokesClip(canvas, intW, intH, w, h, clip, effectiveAlpha, tintOverlay, scratch)
                     if (drawSaveCount >= 0) {
@@ -1077,8 +1093,10 @@ class SceneRenderer(
                     ClipVisualFxEngine.createColorAdjustFilter(clip.colorAdjust)
                 } else null
                 val clipColorSaveCount = if (clipColorFilter != null) {
-                    val colorPaint = Paint().apply { colorFilter = clipColorFilter }
-                    canvas.saveLayer(null, colorPaint)
+                    scratch.colorFilterLayerPaint.colorFilter = clipColorFilter
+                    val sc = canvas.saveLayer(null, scratch.colorFilterLayerPaint)
+                    scratch.colorFilterLayerPaint.colorFilter = null
+                    sc
                 } else -1
 
                 when (layer.type) {
@@ -1177,6 +1195,50 @@ class SceneRenderer(
                             }
                             val timeSec = frame.toFloat() / fps.coerceAtLeast(1).toFloat()
                             val p3dConfig = charState.pseudo3D
+
+                            // FIX 4: Live Breathing 3D Ground Contact Shadow (drawn flat under feet BEFORE rim-light saveLayer
+                            // so rim light never tints the road shadow, and renders identically in live preview + MP4 export).
+                            if (tintOverlay == null && rig.bodyType == CharacterBodyType.HUMANOID) {
+                                val shadowPose = ProceduralRigRenderer.computePoseForClip(
+                                    preset = effPreset,
+                                    fullBodyAnimationId = effFullBodyId,
+                                    phase = phase,
+                                    orientation = charState.orientation
+                                )
+                                val liveBobY = (if (multiTrack.overrideLegTrack) 0f else shadowPose.bodyBobY) + multiTrack.bodyBobDelta
+                                val liveTiltDeg = (if (multiTrack.overrideLegTrack) 0f else shadowPose.bodyTiltDeg) + blendedPoseOffsets.torsoTiltOffset
+                                val jumpLift = (-liveBobY).coerceAtLeast(0f)
+                                val isReclining = kotlin.math.abs(liveTiltDeg) > 45f
+                                val hipShiftNorm = if (p3dConfig.isActive) {
+                                    (p3dConfig.bodyTurnDeg / 70f) + kotlin.math.sin(phase * 2.0 * PI).toFloat() * 0.08f
+                                } else {
+                                    kotlin.math.sin(phase * 2.0 * PI).toFloat() * 0.06f
+                                }
+                                val shadow3D = Pseudo3DRigEngine.computeGroundShadowParams(
+                                    hipShiftXNorm = hipShiftNorm,
+                                    verticalLiftNorm = (jumpLift / 22f).coerceIn(0f, 1f),
+                                    rimLightAngleDeg = p3dConfig.rimLightAngleDeg,
+                                    rimLightIntensity = p3dConfig.rimLightIntensity,
+                                    enabled = p3dConfig.isActive
+                                )
+                                val baseRx = if (isReclining) 68f * baseScale else 44f * baseScale
+                                val baseRy = if (isReclining) 11.5f * baseScale else 10.5f * baseScale
+                                val shRx = (baseRx * shadow3D.scaleX).coerceAtLeast(4f)
+                                val shRy = (baseRy * shadow3D.scaleY).coerceAtLeast(2f)
+                                val shCx = shadow3D.offsetXRatio * 34f * baseScale
+                                val shCy = (if (isReclining) 50f else 91f) * baseScale + shadow3D.offsetYRatio * 10f * baseScale
+                                val shadowAlpha = (effectiveAlpha * shadow3D.alphaMultiplier * 245f).toInt().coerceIn(0, 255)
+                                scratch.groundShadowMatrix.reset()
+                                scratch.groundShadowMatrix.postScale(shRx, shRy)
+                                scratch.groundShadowMatrix.postTranslate(shCx, shCy)
+                                scratch.groundShadowGradient.setLocalMatrix(scratch.groundShadowMatrix)
+                                scratch.groundShadowPaint.shader = scratch.groundShadowGradient
+                                scratch.groundShadowPaint.alpha = shadowAlpha
+                                scratch.groundShadowRect.set(shCx - shRx, shCy - shRy, shCx + shRx, shCy + shRy)
+                                canvas.drawOval(scratch.groundShadowRect, scratch.groundShadowPaint)
+                                scratch.groundShadowPaint.shader = null
+                            }
+
                             val applyRimLight = p3dConfig.isActive &&
                                 p3dConfig.rimLightIntensity > 0.005f &&
                                 tintOverlay == null
@@ -1221,18 +1283,21 @@ class SceneRenderer(
                                 timeSec = timeSec,
                                 pseudo3DHasKeyframedYaw = charState.pseudo3DHasKeyframedYaw,
                                 pseudo3DHasKeyframedPitch = charState.pseudo3DHasKeyframedPitch,
-                                pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn
+                                pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn,
+                                drawGroundShadow = (tintOverlay != null || rig.bodyType != CharacterBodyType.HUMANOID)
                             )
 
                             if (rimSaveCount >= 0) {
-                                val gradHalfSpan = 95f * baseScale
+                                // FIX 5: Tight silhouette-matched gradient span (34f * baseScale) + warm golden rim / cool ambient shadow
+                                val gradHalfSpan = 34f * baseScale
                                 scratch.rimMatrix.reset()
                                 scratch.rimMatrix.postScale(gradHalfSpan, gradHalfSpan)
                                 scratch.rimMatrix.postRotate(p3dConfig.rimLightAngleDeg)
-                                scratch.rimMatrix.postTranslate(0f, -18f * baseScale)
+                                scratch.rimMatrix.postTranslate(0f, -14f * baseScale)
                                 scratch.rimGradient.setLocalMatrix(scratch.rimMatrix)
                                 scratch.rimShaderPaint.shader = scratch.rimGradient
-                                scratch.rimShaderPaint.alpha = (p3dConfig.rimLightIntensity * effectiveAlpha * 255f).toInt().coerceIn(0, 255)
+                                val perceptualRim = (0.35f + 0.65f * p3dConfig.rimLightIntensity.coerceIn(0f, 1f))
+                                scratch.rimShaderPaint.alpha = (perceptualRim * effectiveAlpha * 255f).toInt().coerceIn(0, 255)
                                 canvas.drawRect(scratch.rimBounds, scratch.rimShaderPaint)
                                 scratch.rimShaderPaint.shader = null
                                 canvas.restoreToCount(rimSaveCount)

@@ -397,7 +397,7 @@ object FullBodyAnimationCatalog {
             }
             else -> when (orientation) {
                 CharacterOrientation.FRONT, CharacterOrientation.BACK -> 0.46f
-                CharacterOrientation.THREE_QUARTER_FRONT, CharacterOrientation.THREE_QUARTER_BACK -> 0.86f
+                CharacterOrientation.THREE_QUARTER_FRONT, CharacterOrientation.THREE_QUARTER_BACK -> 0.78f
                 CharacterOrientation.SIDE -> 1.0f
             }
         }
@@ -445,17 +445,17 @@ object FullBodyAnimationCatalog {
 
     private fun walkBaseImpl(
         rad: Float,
-        strideAmp: Float = 34f,
+        strideAmp: Float = 24f,
         armAmp: Float = 24f,
         bounceAmp: Float = 6.5f,
-        leanDeg: Float = 3.5f,
-        kneeLift: Float = 28f,
+        leanDeg: Float = 3.2f,
+        kneeLift: Float = 32f,
         foreBase: Float = 14f,
         crouchOffsetY: Float = 0f,
         def: FullBodyAnimationDef,
         orientation: CharacterOrientation,
-        backFlexDeg: Float = (foreBase * 0.45f).coerceIn(4f, 52f),
-        forwardFlexDeg: Float = (foreBase + 10f).coerceIn(backFlexDeg + 6f, 84f),
+        backFlexDeg: Float = (foreBase * 0.65f).coerceIn(6f, 52f),
+        forwardFlexDeg: Float = (foreBase + 11f).coerceIn(backFlexDeg + 6f, 84f),
         frontMinOutwardDeg: Float = 4.0f,
         frontMaxOutwardDeg: Float = 10.0f,
         frontBackFlexDeg: Float = 4.5f,
@@ -463,6 +463,12 @@ object FullBodyAnimationCatalog {
     ): FullBodyMotionSample {
         val stride = sin(rad)
         val doubleBounce = (1f - cos(rad * 2f)) * 0.5f
+        // True swing-forward knee flexion: swL peaks at rad=0 (left leg swinging forward),
+        // swR peaks at rad=PI (right leg swinging forward), landing heel-first without stiff /\ splay.
+        val swL = max(0f, cos(rad))
+        val swR = max(0f, -cos(rad))
+        val toeOffL = max(0f, -sin(rad - 0.55f)) * 8.5f
+        val toeOffR = max(0f, sin(rad - 0.55f)) * 8.5f
         val arms = CharacterAngleSystem.computeLocomotionArmPose(
             orientation = orientation,
             rad = rad,
@@ -476,18 +482,18 @@ object FullBodyAnimationCatalog {
         )
         return FullBodyMotionSample(
             bodyBobY = crouchOffsetY - doubleBounce * bounceAmp,
-            bodyTiltDeg = leanDeg + stride * 1.5f,
+            bodyTiltDeg = leanDeg + stride * 1.4f,
             squashX = 1.015f - doubleBounce * 0.025f,
             squashY = 0.985f + doubleBounce * 0.025f,
-            headNodDeg = -doubleBounce * 2.2f,
+            headNodDeg = -doubleBounce * 2.0f,
             leftArmDeg = arms.leftArmDeg,
             rightArmDeg = arms.rightArmDeg,
             leftForearmDeg = arms.leftForearmDeg,
             rightForearmDeg = arms.rightForearmDeg,
             leftLegDeg = -stride * strideAmp,
             rightLegDeg = stride * strideAmp,
-            leftKneeDeg = max(0f, sin(rad - 0.35f)) * kneeLift + 4f,
-            rightKneeDeg = max(0f, -sin(rad - 0.35f)) * kneeLift + 4f,
+            leftKneeDeg = swL * kneeLift + toeOffL + 3f,
+            rightKneeDeg = swR * kneeLift + toeOffR + 3f,
             wingFlapDeg = stride * 26f,
             wheelSpinDeg = (rad / (2f * PI.toFloat())) * 360f,
             facialExpression = def.defaultExpression,
@@ -613,8 +619,8 @@ object FullBodyAnimationCatalog {
             "fb_idle_angry_no_movement" -> base(bodyBobY = 0f, bodyTiltDeg = 4f, headNodDeg = 5f, leftArmDeg = 22f, rightArmDeg = -22f, leftForearmDeg = -26f, rightForearmDeg = 26f, blinkClosed = false)
 
             "fb_walk" -> walkBase(
-                rad, 34f, 24f, 6.5f, 3.5f, 28f, 14f, 0f, def,
-                backFlexDeg = 6f, forwardFlexDeg = 24f,
+                rad, 24f, 24f, 6.5f, 3.2f, 32f, 14f, 0f, def,
+                backFlexDeg = 9.5f, forwardFlexDeg = 25f,
                 frontMinOutwardDeg = 4.0f, frontMaxOutwardDeg = 10.0f,
                 frontBackFlexDeg = 4.5f, frontForwardFlexDeg = 10.5f
             )
