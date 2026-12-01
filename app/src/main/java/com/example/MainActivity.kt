@@ -125,14 +125,22 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 },
                 onImportCharacterPack = { uri, onMsg -> viewModel.importCharacterPackUri(uri, onMsg) },
                 isReplaceMode = isReplacingChar,
+                projectCount = state.projects.size,
                 onClose = { viewModel.navigateBack() }
             )
         }
 
         is HashRoute.CharacterSetup -> {
             CharacterSetupScreen(
+                assetStorage = viewModel.assetStorage,
                 onCreateWithPose = { pose -> viewModel.openCharacterMaker(pose) },
                 onImportCharacterPack = { uri, onMsg -> viewModel.importCharacterPackUri(uri, onMsg) },
+                onOpenKaitoDemo = { pose ->
+                    viewModel.openCharacterMaker(
+                        pose = pose,
+                        editCharacterId = com.example.data.KaitoCyberRunnerSvgCatalog.CHARACTER_ID
+                    )
+                },
                 onBack = { viewModel.navigateBack() }
             )
         }

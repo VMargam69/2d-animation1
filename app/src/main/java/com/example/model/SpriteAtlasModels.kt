@@ -6,36 +6,74 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 enum class AtlasPoseTemplate(
     val id: String,
     val displayName: String,
+    val shortLabel: String,
     val subtitle: String,
     val badgeText: String,
     val defaultOrientation: CharacterOrientation
 ) {
-    THREE_QUARTER_FRONT(
-        id = "three_quarter_front",
-        displayName = "3-4 Front",
-        subtitle = "Dynamic cartoon storytelling angle with natural depth layering & expressive face rig.",
-        badgeText = "Recommended",
-        defaultOrientation = CharacterOrientation.THREE_QUARTER_FRONT
-    ),
     FRONT(
         id = "front",
         displayName = "Front",
+        shortLabel = "Front",
         subtitle = "Symmetrical straight-on pose ideal for dialogue, lip-sync closeups, and presenter scenes.",
         badgeText = "Dialogue Rig",
         defaultOrientation = CharacterOrientation.FRONT
     ),
-    BACK_SIDE(
-        id = "back_side",
-        displayName = "Back / Side",
-        subtitle = "Profile & over-the-shoulder action rig built for walk cycles, running, and turns.",
+    THREE_QUARTER_FRONT(
+        id = "three_quarter_front",
+        displayName = "3/4 Front",
+        shortLabel = "3/4 F",
+        subtitle = "Dynamic cartoon storytelling angle with natural depth layering & expressive face rig.",
+        badgeText = "Recommended",
+        defaultOrientation = CharacterOrientation.THREE_QUARTER_FRONT
+    ),
+    SIDE(
+        id = "side",
+        displayName = "Side Profile",
+        shortLabel = "Side",
+        subtitle = "Crisp profile rig built for smooth walk cycles, running strides, and side-scrolling action.",
         badgeText = "Action Walk",
         defaultOrientation = CharacterOrientation.SIDE
+    ),
+    THREE_QUARTER_BACK(
+        id = "three_quarter_back",
+        displayName = "3/4 Back",
+        shortLabel = "3/4 B",
+        subtitle = "Over-the-shoulder cinematic angle for dramatic reveals, chases, and depth shots.",
+        badgeText = "Over-Shoulder",
+        defaultOrientation = CharacterOrientation.THREE_QUARTER_BACK
+    ),
+    BACK(
+        id = "back",
+        displayName = "Back View",
+        shortLabel = "Back",
+        subtitle = "Full rear turnaround angle showcasing hair flow, capes, scarves, and hero exits.",
+        badgeText = "Turnaround",
+        defaultOrientation = CharacterOrientation.BACK
     );
 
     companion object {
-        fun fromId(raw: String?): AtlasPoseTemplate =
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
-                ?: THREE_QUARTER_FRONT
+        fun fromId(raw: String?): AtlasPoseTemplate {
+            val clean = raw?.trim()?.lowercase() ?: return THREE_QUARTER_FRONT
+            return when (clean) {
+                "back_side", "side_profile", "profile" -> SIDE
+                "3_4_front", "3/4 front", "3-4 front", "three_quarter_front" -> THREE_QUARTER_FRONT
+                "3_4_back", "3/4 back", "3-4 back", "three_quarter_back" -> THREE_QUARTER_BACK
+                "front" -> FRONT
+                "back", "rear" -> BACK
+                else -> entries.firstOrNull {
+                    it.id.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
+                } ?: THREE_QUARTER_FRONT
+            }
+        }
+
+        fun fromOrientation(orientation: CharacterOrientation): AtlasPoseTemplate = when (orientation) {
+            CharacterOrientation.FRONT -> FRONT
+            CharacterOrientation.THREE_QUARTER_FRONT -> THREE_QUARTER_FRONT
+            CharacterOrientation.SIDE -> SIDE
+            CharacterOrientation.THREE_QUARTER_BACK -> THREE_QUARTER_BACK
+            CharacterOrientation.BACK -> BACK
+        }
     }
 }
 
@@ -277,9 +315,9 @@ object AtlasSchemaEngine {
         AtlasPartSlot.HEAD to AtlasSlotBox(40f, 40f, 320f, 420f),
         AtlasPartSlot.NECK to AtlasSlotBox(400f, 150f, 140f, 210f),
         AtlasPartSlot.CHEST_BODY to AtlasSlotBox(580f, 30f, 380f, 450f),
-        AtlasPartSlot.HAIR_FRONT to AtlasSlotBox(988f, 20f, 288f, 254f),
+        AtlasPartSlot.HAIR_FRONT to AtlasSlotBox(980f, 4f, 300f, 272f),
         AtlasPartSlot.EAR to AtlasSlotBox(1000f, 280f, 140f, 160f),
-        AtlasPartSlot.HAIR_BACK to AtlasSlotBox(1290f, 40f, 280f, 420f),
+        AtlasPartSlot.HAIR_BACK to AtlasSlotBox(1284f, 40f, 294f, 420f),
         AtlasPartSlot.ACCESSORY to AtlasSlotBox(1610f, 40f, 390f, 200f),
         AtlasPartSlot.ACCESSORY_BODY to AtlasSlotBox(1610f, 265f, 390f, 215f),
 
@@ -531,7 +569,9 @@ data class SpriteAtlasRigConfig(
     val faceBakedInHead: Boolean = false,
     val schemaType: String = AtlasSchemaType.OFFICIAL_FC_30.id,
     val rigFit: RigFitConfig = RigFitConfig(),
-    val slotBoxes: Map<String, AtlasSlotBox> = emptyMap()
+    val slotBoxes: Map<String, AtlasSlotBox> = emptyMap(),
+    val angleAtlasPaths: Map<String, String> = emptyMap(),
+    val angleInlineSvgs: Map<String, String> = emptyMap()
 ) {
     val resolvedSchema: AtlasSchemaType
         get() = AtlasSchemaType.fromId(schemaType)
@@ -544,7 +584,57 @@ data class SpriteAtlasRigConfig(
     val isSvgMode: Boolean
         get() = renderMode.equals("SVG", ignoreCase = true) ||
             importedFullSheetPath?.endsWith(".svg", ignoreCase = true) == true ||
-            !inlineAtlasSvg.isNullOrBlank()
+            !inlineAtlasSvg.isNullOrBlank() ||
+            angleAtlasPaths.values.any { it.endsWith(".svg", ignoreCase = true) }
+
+    val hasMultiAngleAtlases: Boolean
+        get() = angleAtlasPaths.values.count { it.isNotBlank() } >= 2
+
+    fun resolveAtlasPathFor(
+        orientation: CharacterOrientation,
+        fallbackPath: String? = importedFullSheetPath
+    ): String? {
+        angleAtlasPaths[orientation.name]?.takeIf { it.isNotBlank() }?.let { return it }
+        val base = fallbackPath?.takeIf { it.isNotBlank() } ?: importedFullSheetPath
+        if (!base.isNullOrBlank() && base.startsWith("asset://characters/hd_kaito_cyberrunner/")) {
+            val fileName = when (orientation) {
+                CharacterOrientation.FRONT -> "atlas.svg"
+                CharacterOrientation.THREE_QUARTER_FRONT -> "atlas_34_front.svg"
+                CharacterOrientation.SIDE -> "atlas_side.svg"
+                CharacterOrientation.THREE_QUARTER_BACK -> "atlas_34_back.svg"
+                CharacterOrientation.BACK -> "atlas_back.svg"
+            }
+            return "asset://characters/hd_kaito_cyberrunner/$fileName"
+        }
+        return base
+    }
+
+    fun resolveInlineSvgFor(orientation: CharacterOrientation): String? {
+        angleInlineSvgs[orientation.name]?.takeIf { it.isNotBlank() }?.let { return it }
+        return if (poseTemplate.defaultOrientation == orientation) inlineAtlasSvg else null
+    }
+
+    fun withAngleAtlas(
+        orientation: CharacterOrientation,
+        path: String?,
+        inlineSvg: String? = null
+    ): SpriteAtlasRigConfig {
+        val nextPaths = LinkedHashMap(angleAtlasPaths)
+        if (!path.isNullOrBlank()) {
+            nextPaths[orientation.name] = path
+        }
+        val nextSvgs = LinkedHashMap(angleInlineSvgs)
+        if (!inlineSvg.isNullOrBlank()) {
+            nextSvgs[orientation.name] = inlineSvg
+        }
+        return copy(
+            poseTemplate = AtlasPoseTemplate.fromOrientation(orientation),
+            importedFullSheetPath = path ?: importedFullSheetPath,
+            inlineAtlasSvg = inlineSvg ?: if (path == importedFullSheetPath) this.inlineAtlasSvg else null,
+            angleAtlasPaths = nextPaths,
+            angleInlineSvgs = nextSvgs
+        )
+    }
 }
 
 /**
@@ -581,7 +671,8 @@ data class FrameCraftCharacterCode(
     val faceBakedInHead: Boolean = false,
     val atlasSchema: String = AtlasSchemaType.OFFICIAL_FC_30.id,
     val rigFit: RigFitConfig? = null,
-    val slotBoxes: Map<String, AtlasSlotBox> = emptyMap()
+    val slotBoxes: Map<String, AtlasSlotBox> = emptyMap(),
+    val angleAtlasFiles: Map<String, String> = emptyMap()
 )
 
 object CharacterCodeCodec {
@@ -652,14 +743,16 @@ object CharacterCodeCodec {
             faceBakedInHead = config.faceBakedInHead,
             atlasSchema = config.schemaType,
             rigFit = config.rigFit.sanitized(),
-            slotBoxes = config.slotBoxes
+            slotBoxes = config.slotBoxes,
+            angleAtlasFiles = config.angleAtlasPaths.mapValues { it.value.substringAfterLast('/') }
         )
     }
 
     fun toRigConfig(
         code: FrameCraftCharacterCode,
         resolvedAtlasPath: String? = null,
-        resolvedSlotPaths: Map<String, String> = emptyMap()
+        resolvedSlotPaths: Map<String, String> = emptyMap(),
+        resolvedAngleAtlasPaths: Map<String, String> = emptyMap()
     ): SpriteAtlasRigConfig {
         val placements = LinkedHashMap<String, AtlasPartPlacement>()
         for ((slotId, slotData) in code.slots) {
@@ -684,6 +777,10 @@ object CharacterCodeCodec {
         } else {
             code.atlasSchema.ifBlank { AtlasSchemaType.OFFICIAL_FC_30.id }
         }
+        val mergedAngles = LinkedHashMap<String, String>(resolvedAngleAtlasPaths)
+        if (!resolvedAtlasPath.isNullOrBlank() && mergedAngles[pose.defaultOrientation.name].isNullOrBlank()) {
+            mergedAngles[pose.defaultOrientation.name] = resolvedAtlasPath
+        }
         return SpriteAtlasRigConfig(
             poseTemplate = pose,
             resolutionPx = if (code.atlasSize >= 4096) 4096 else 2048,
@@ -695,7 +792,8 @@ object CharacterCodeCodec {
             faceBakedInHead = code.faceBakedInHead,
             schemaType = detectedSchema,
             rigFit = (code.rigFit ?: RigFitConfig()).sanitized(),
-            slotBoxes = code.slotBoxes
+            slotBoxes = code.slotBoxes,
+            angleAtlasPaths = mergedAngles
         )
     }
 }

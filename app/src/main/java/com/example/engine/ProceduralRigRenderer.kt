@@ -212,11 +212,7 @@ object ProceduralRigRenderer {
 
         if (rig.spriteAtlasRig != null || rig.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO) {
             val resolvedSlices = atlasSlices ?: emptyMap()
-            val poseTemplate = rig.spriteAtlasRig?.poseTemplate ?: when (effectiveOrientation) {
-                CharacterOrientation.FRONT -> AtlasPoseTemplate.FRONT
-                CharacterOrientation.SIDE, CharacterOrientation.BACK, CharacterOrientation.THREE_QUARTER_BACK -> AtlasPoseTemplate.BACK_SIDE
-                CharacterOrientation.THREE_QUARTER_FRONT -> AtlasPoseTemplate.THREE_QUARTER_FRONT
-            }
+            val poseTemplate = AtlasPoseTemplate.fromOrientation(effectiveOrientation)
             SpriteAtlasRigRenderer.drawSpriteAtlasRig(
                 canvas = canvas,
                 slices = resolvedSlices,

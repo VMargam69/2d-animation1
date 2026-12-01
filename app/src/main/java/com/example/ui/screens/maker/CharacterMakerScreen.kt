@@ -72,14 +72,19 @@ fun CharacterMakerScreen(
     val scope = rememberCoroutineScope()
 
     var config by remember(existingCharacter?.id, initialPose) {
+        val isBundledKaito = existingCharacter?.id == com.example.data.KaitoCyberRunnerSvgCatalog.CHARACTER_ID
         val existingAtlas = existingCharacter?.spriteAtlasRig
         mutableStateOf(
-            existingAtlas ?: SpriteAtlasRigConfig(
-                poseTemplate = initialPose,
-                resolutionPx = 2048,
-                textureName = existingCharacter?.name?.ifBlank { "CustomHero" } ?: "CustomHero",
-                importedFullSheetPath = existingCharacter?.customImagePath
-            )
+            when {
+                isBundledKaito -> com.example.data.KaitoCyberRunnerSvgCatalog.buildRigConfig(initialPose.defaultOrientation)
+                existingAtlas != null -> existingAtlas.copy(poseTemplate = initialPose)
+                else -> SpriteAtlasRigConfig(
+                    poseTemplate = initialPose,
+                    resolutionPx = 2048,
+                    textureName = existingCharacter?.name?.ifBlank { "CustomHero" } ?: "CustomHero",
+                    importedFullSheetPath = existingCharacter?.customImagePath
+                )
+            }
         )
     }
 
@@ -117,6 +122,35 @@ fun CharacterMakerScreen(
     var importedSheetBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var importedSheetSlices by remember { mutableStateOf<Map<AtlasPartSlot, Bitmap>>(emptyMap()) }
     var individualPartBitmaps by remember { mutableStateOf<Map<AtlasPartSlot, Bitmap>>(emptyMap()) }
+
+    var activeAngle by remember(existingCharacter?.id, initialPose) {
+        mutableStateOf(initialPose.defaultOrientation)
+    }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+
+    val isKaitoDemoLoaded = remember(config.importedFullSheetPath, config.textureName, config.angleAtlasPaths) {
+        com.example.data.KaitoCyberRunnerSvgCatalog.isKaitoAssetPath(config.importedFullSheetPath) ||
+            config.angleAtlasPaths.values.any { com.example.data.KaitoCyberRunnerSvgCatalog.isKaitoAssetPath(it) } ||
+            config.textureName.equals(com.example.data.KaitoCyberRunnerSvgCatalog.TEXTURE_NAME, ignoreCase = true)
+    }
+
+    // Auto-hydrate inlineAtlasSvg for bundled/local SVG characters so Recolor & SVG Audit work out of the box
+    LaunchedEffect(config.importedFullSheetPath) {
+        val path = config.importedFullSheetPath
+        if (!path.isNullOrBlank() && SvgAtlasRenderer.isSvgPath(path) && config.inlineAtlasSvg.isNullOrBlank()) {
+            val loadedSvg = withContext(Dispatchers.IO) {
+                assetStorage.readSvgTextFromPath(path)
+            }
+            if (!loadedSvg.isNullOrBlank()) {
+                val detected = AtlasSchemaEngine.detectSchemaFromSvg(loadedSvg)
+                config = config.copy(
+                    inlineAtlasSvg = loadedSvg,
+                    renderMode = "SVG",
+                    schemaType = detected.id
+                )
+            }
+        }
+    }
 
     // Async load imported full sprite sheet + slice cache on Dispatchers.IO (schema & fcMeta box aware)
     LaunchedEffect(config.importedFullSheetPath, selectedResolution, config.schemaType, config.slotBoxes) {
@@ -269,9 +303,11 @@ fun CharacterMakerScreen(
                         AtlasSchemaEngine.detectSchemaFromSvg(finalSvgText)
                     }
                     showImportedSheet = true
-                    config = config.copy(
-                        importedFullSheetPath = finalPath,
-                        inlineAtlasSvg = finalSvgText,
+                    config = config.withAngleAtlas(
+                        orientation = activeAngle,
+                        path = finalPath,
+                        inlineSvg = finalSvgText
+                    ).copy(
                         renderMode = "SVG",
                         schemaType = detectedSchema.id,
                         slotBoxes = emptyMap(),
@@ -295,9 +331,11 @@ fun CharacterMakerScreen(
                     showImportedSheet = true
                     if (extractedMeta != null) {
                         val restoredSchema = AtlasSchemaType.fromId(extractedMeta.schema)
-                        config = config.copy(
-                            importedFullSheetPath = imported.filePath,
-                            inlineAtlasSvg = null,
+                        config = config.withAngleAtlas(
+                            orientation = activeAngle,
+                            path = imported.filePath,
+                            inlineSvg = null
+                        ).copy(
                             renderMode = "PNG",
                             resolutionPx = validation.recommendedResolution.px,
                             textureName = extractedMeta.name.ifBlank { resolvedName },
@@ -307,9 +345,11 @@ fun CharacterMakerScreen(
                         )
                         statusBanner = "Restored lossless fcMeta PNG (${restoredSchema.displayName}, ${extractedMeta.boxes.size} exact boxes + Rig Fit)"
                     } else {
-                        config = config.copy(
-                            importedFullSheetPath = imported.filePath,
-                            inlineAtlasSvg = null,
+                        config = config.withAngleAtlas(
+                            orientation = activeAngle,
+                            path = imported.filePath,
+                            inlineSvg = null
+                        ).copy(
                             renderMode = "PNG",
                             resolutionPx = validation.recommendedResolution.px,
                             textureName = resolvedName,
@@ -397,9 +437,14 @@ fun CharacterMakerScreen(
                     } else {
                         cleanConfig.textureName
                     }
+                    val mergedAnglePaths = LinkedHashMap(cleanConfig.angleAtlasPaths).apply {
+                        put(activeAngle.name, result.internalPath)
+                    }
                     val updatedAtlasCfg = cleanConfig.copy(
+                        poseTemplate = AtlasPoseTemplate.fromOrientation(activeAngle),
                         textureName = finalCharName,
-                        importedFullSheetPath = result.internalPath
+                        importedFullSheetPath = result.internalPath,
+                        angleAtlasPaths = mergedAnglePaths
                     )
                     val baseChar = if (editingBundled || existingCharacter == null) {
                         CharacterRigDefinition(
@@ -418,12 +463,7 @@ fun CharacterMakerScreen(
                             isCustom = true,
                             isLatest = true,
                             customImagePath = result.internalPath,
-                            supportedOrientations = listOf(
-                                cleanConfig.poseTemplate.defaultOrientation,
-                                CharacterOrientation.FRONT,
-                                CharacterOrientation.THREE_QUARTER_FRONT,
-                                CharacterOrientation.SIDE
-                            ).distinct(),
+                            supportedOrientations = CharacterOrientation.entries,
                             skeletonRig = (existingCharacter?.skeletonRig ?: SkeletonRigConfig()).copy(
                                 enabled = true,
                                 rigMode = CustomRigMode.ATLAS_RIG_PRO
@@ -680,13 +720,17 @@ fun CharacterMakerScreen(
             initialRigFit = config.rigFit,
             assetStorage = assetStorage,
             onLoadedIntoRig = { atlasPath, meta, poseTemplate ->
-                config = config.copy(
+                val targetOrient = poseTemplate.defaultOrientation
+                activeAngle = targetOrient
+                config = config.withAngleAtlas(
+                    orientation = targetOrient,
+                    path = atlasPath,
+                    inlineSvg = null
+                ).copy(
                     poseTemplate = poseTemplate,
                     resolutionPx = 2048,
                     textureName = meta.name.ifBlank { config.textureName },
                     renderMode = "PNG",
-                    importedFullSheetPath = atlasPath,
-                    inlineAtlasSvg = null,
                     schemaType = AtlasSchemaType.STUDIO_V1_36.id,
                     rigFit = meta.rigFit.sanitized(),
                     slotBoxes = meta.boxes
@@ -694,11 +738,70 @@ fun CharacterMakerScreen(
                 selectedResolution = AtlasResolution.RES_2048
                 showImportedSheet = true
                 showPngSlicer = false
-                statusBanner = "Loaded ${meta.boxes.size} sliced parts into 36-slot Studio Pro Live Rig!"
+                statusBanner = "Loaded ${meta.boxes.size} sliced parts for ${targetOrient.displayName} into 36-slot Studio Pro Rig!"
             },
             onBack = { showPngSlicer = false }
         )
         return
+    }
+
+    fun loadKaitoDemoAngle(orientation: CharacterOrientation) {
+        activeAngle = orientation
+        recolorBackup = null
+        showImportedSheet = true
+        selectedResolution = AtlasResolution.RES_2048
+        config = com.example.data.KaitoCyberRunnerSvgCatalog.buildRigConfig(orientation)
+        statusBanner = "Loaded Kaito CyberRunner (${orientation.displayName} • 36-slot HD SVG)"
+    }
+
+    fun switchWorkspaceAngle(nextOrientation: CharacterOrientation) {
+        if (nextOrientation == activeAngle && config.poseTemplate == AtlasPoseTemplate.fromOrientation(nextOrientation)) return
+        // Snapshot current angle atlas before switching
+        val updatedPaths = LinkedHashMap(config.angleAtlasPaths)
+        val updatedSvgs = LinkedHashMap(config.angleInlineSvgs)
+        config.importedFullSheetPath?.takeIf { it.isNotBlank() }?.let {
+            updatedPaths[activeAngle.name] = it
+        }
+        config.inlineAtlasSvg?.takeIf { it.isNotBlank() }?.let {
+            updatedSvgs[activeAngle.name] = it
+        }
+
+        val targetPose = AtlasPoseTemplate.fromOrientation(nextOrientation)
+        val targetPath = updatedPaths[nextOrientation.name]
+            ?: if (isKaitoDemoLoaded) {
+                com.example.data.KaitoCyberRunnerSvgCatalog.assetUriForOrientation(nextOrientation)
+            } else {
+                null
+            }
+        val targetSvg = updatedSvgs[nextOrientation.name]
+            ?: if (targetPath != null && com.example.data.KaitoCyberRunnerSvgCatalog.isKaitoAssetPath(targetPath)) {
+                com.example.data.KaitoCyberRunnerSvgCatalog.generateAngleAtlasSvg(nextOrientation)
+            } else {
+                null
+            }
+
+        activeAngle = nextOrientation
+        recolorBackup = null
+        if (!targetPath.isNullOrBlank()) {
+            updatedPaths[nextOrientation.name] = targetPath
+            if (!targetSvg.isNullOrBlank()) updatedSvgs[nextOrientation.name] = targetSvg
+            config = config.copy(
+                poseTemplate = targetPose,
+                importedFullSheetPath = targetPath,
+                inlineAtlasSvg = targetSvg,
+                angleAtlasPaths = updatedPaths,
+                angleInlineSvgs = updatedSvgs
+            )
+            statusBanner = "Switched to ${nextOrientation.displayName} angle atlas"
+        } else {
+            // Keep current sheet visible so user can preview or import a dedicated sheet for this angle
+            config = config.copy(
+                poseTemplate = targetPose,
+                angleAtlasPaths = updatedPaths,
+                angleInlineSvgs = updatedSvgs
+            )
+            statusBanner = "Angle set to ${nextOrientation.displayName} — previewing live (tap Import or Slicer to assign dedicated art)"
+        }
     }
 
     Scaffold(
@@ -720,6 +823,14 @@ fun CharacterMakerScreen(
                     testAnimation = anim
                     testAnimMenuExpanded = false
                 },
+                isKaitoDemoLoaded = isKaitoDemoLoaded,
+                isSvgMode = config.isSvgMode,
+                activeAngle = activeAngle,
+                configuredAngles = config.angleAtlasPaths.filterValues { it.isNotBlank() }.keys,
+                onSelectAngle = { orient -> switchWorkspaceAngle(orient) },
+                onLoadKaitoDemo = { loadKaitoDemoAngle(activeAngle) },
+                moreMenuExpanded = moreMenuExpanded,
+                onToggleMoreMenu = { moreMenuExpanded = it },
                 isBusy = isBusy,
                 onImportTex = {
                     fullSheetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
@@ -844,6 +955,7 @@ fun CharacterMakerScreen(
                                 poseTemplate = config.poseTemplate,
                                 testAnimation = testAnimation,
                                 liveSlices = livePreviewSlices,
+                                orientation = activeAngle,
                                 skipFaceOverlays = config.faceBakedInHead,
                                 rigFit = config.rigFit,
                                 modifier = Modifier
@@ -999,6 +1111,7 @@ fun CharacterMakerScreen(
                                     poseTemplate = config.poseTemplate,
                                     testAnimation = testAnimation,
                                     liveSlices = livePreviewSlices,
+                                    orientation = activeAngle,
                                     skipFaceOverlays = config.faceBakedInHead,
                                     rigFit = config.rigFit,
                                     modifier = Modifier
@@ -1179,6 +1292,14 @@ private fun MakerTopControlBar(
     testAnimMenuExpanded: Boolean,
     onToggleTestAnimMenu: (Boolean) -> Unit,
     onSelectTestAnim: (MakerTestAnimation) -> Unit,
+    isKaitoDemoLoaded: Boolean,
+    isSvgMode: Boolean,
+    activeAngle: CharacterOrientation,
+    configuredAngles: Set<String>,
+    onSelectAngle: (CharacterOrientation) -> Unit,
+    onLoadKaitoDemo: () -> Unit,
+    moreMenuExpanded: Boolean,
+    onToggleMoreMenu: (Boolean) -> Unit,
     isBusy: Boolean,
     onImportTex: () -> Unit,
     onExportTex: () -> Unit,
@@ -1199,7 +1320,7 @@ private fun MakerTopControlBar(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Row 1: Back + Texture Name + Save Rig
+            // Row 1: Back + Clean Character Name + Save Rig + Beginner-Friendly More Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1208,7 +1329,7 @@ private fun MakerTopControlBar(
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .testTag("maker_back_btn")
                 ) {
                     Icon(
@@ -1221,10 +1342,13 @@ private fun MakerTopControlBar(
                 OutlinedTextField(
                     value = textureName,
                     onValueChange = onTextureNameChange,
-                    placeholder = { Text("Texture Name", style = MaterialTheme.typography.bodySmall) },
+                    placeholder = { Text("Character Name", style = MaterialTheme.typography.bodySmall, color = StudioTextMuted) },
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = StudioTextPrimary),
-                    shape = RoundedCornerShape(10.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = StudioTextPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = StudioPanel,
                         unfocusedContainerColor = StudioPanel,
@@ -1244,19 +1368,67 @@ private fun MakerTopControlBar(
                         containerColor = EmeraldLayer,
                         contentColor = StudioObsidian
                     ),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .height(42.dp)
+                        .height(44.dp)
                         .testTag("maker_save_character_btn")
                 ) {
                     Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Save Rig", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text("Save Rig", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { onToggleMoreMenu(true) },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("maker_more_menu_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "More studio tools",
+                            tint = StudioTextPrimary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = moreMenuExpanded,
+                        onDismissRequest = { onToggleMoreMenu(false) },
+                        containerColor = StudioPanel
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Load Kaito 5-Angle Demo", color = EmeraldLayer, fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = EmeraldLayer) },
+                            onClick = { onToggleMoreMenu(false); onLoadKaitoDemo() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export Clean Atlas PNG", color = StudioTextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Download, null, tint = ElectricCyan) },
+                            onClick = { onToggleMoreMenu(false); onExportTex() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Character Code (.fcchar.json / SVG)", color = StudioTextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Code, null, tint = EmeraldLayer) },
+                            onClick = { onToggleMoreMenu(false); onOpenCodeDialog() }
+                        )
+                        HorizontalDivider(color = StudioBorderSubtle)
+                        AtlasResolution.entries.forEach { res ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Atlas Size: ${res.label}${if (res == resolution) " ✓" else ""}",
+                                        color = if (res == resolution) ElectricCyan else StudioTextSecondary
+                                    )
+                                },
+                                onClick = { onToggleMoreMenu(false); onSelectResolution(res) }
+                            )
+                        }
+                    }
                 }
             }
 
-            // Row 2: Resolution Selector + Test Animation Dropdown + ImportTex + ExportTex
+            // Universal 5-Angle Workspace Switcher (always enabled by default for ALL characters)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1264,6 +1436,269 @@ private fun MakerTopControlBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Surface(
+                    color = if (isSvgMode) StudioBadgeEmeraldBg else StudioActivePillBlue.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSvgMode) EmeraldLayer.copy(alpha = 0.55f) else ElectricCyan.copy(alpha = 0.5f)
+                    )
+                ) {
+                    Text(
+                        text = if (isSvgMode) "5-Angle SVG" else "5-Angle Rig",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSvgMode) EmeraldLayer else ElectricCyan,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                CharacterOrientation.entries.forEach { orient ->
+                    val active = orient == activeAngle
+                    val hasDedicatedAtlas = isKaitoDemoLoaded || orient.name in configuredAngles
+                    Surface(
+                        onClick = { onSelectAngle(orient) },
+                        color = if (active) StudioActivePillBlue else StudioPanel,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                active -> ElectricCyan
+                                hasDedicatedAtlas -> EmeraldLayer.copy(alpha = 0.45f)
+                                else -> StudioBorderSubtle
+                            }
+                        ),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .testTag("maker_angle_${orient.name.lowercase()}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        ) {
+                            if (hasDedicatedAtlas) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) ElectricCyan else EmeraldLayer)
+                                )
+                            }
+                            Text(
+                                text = orient.shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) StudioTextPrimary else StudioTextSecondary,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Row 2: Beginner-Friendly Grouped Quick Studio Tools (all features 1-tap accessible)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Test Animation Dropdown (Idle, Walk, Hand Poses, MTH1-MTH4)
+                Box {
+                    OutlinedButton(
+                        onClick = { onToggleTestAnimMenu(true) },
+                        border = BorderStroke(1.dp, AmberKeyframe.copy(alpha = 0.8f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = StudioBadgeAmberBg.copy(alpha = 0.7f),
+                            contentColor = AmberKeyframe
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("maker_test_anim_dropdown")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, tint = AmberKeyframe, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(testAnimation.displayName, style = MaterialTheme.typography.labelSmall, color = AmberKeyframe, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.ArrowDropDown, null, tint = AmberKeyframe, modifier = Modifier.size(16.dp))
+                    }
+                    DropdownMenu(
+                        expanded = testAnimMenuExpanded,
+                        onDismissRequest = { onToggleTestAnimMenu(false) },
+                        containerColor = StudioPanel
+                    ) {
+                        MakerTestAnimation.entries.forEach { anim ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        anim.displayName,
+                                        color = if (anim == testAnimation) ElectricCyan else StudioTextPrimary,
+                                        fontWeight = if (anim == testAnimation) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = { onSelectTestAnim(anim) },
+                                modifier = Modifier.testTag("maker_test_anim_${anim.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                // 1-Tap Kaito Demo shortcut if not already loaded
+                if (!isKaitoDemoLoaded) {
+                    OutlinedButton(
+                        onClick = onLoadKaitoDemo,
+                        enabled = !isBusy,
+                        border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.85f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = StudioBadgeEmeraldBg.copy(alpha = 0.65f),
+                            contentColor = EmeraldLayer
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("maker_load_kaito_demo_btn")
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Kaito Demo", style = MaterialTheme.typography.labelSmall, color = EmeraldLayer, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // ImportTex
+                OutlinedButton(
+                    onClick = onImportTex,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, ElectricCyan),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_import_tex_btn")
+                ) {
+                    Icon(Icons.Rounded.UploadFile, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Import", style = MaterialTheme.typography.labelSmall, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Smart PNG Slicer Studio
+                OutlinedButton(
+                    onClick = onOpenPngSlicer,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, VioletLayer),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_png_slicer_btn")
+                ) {
+                    Icon(Icons.Rounded.ContentCut, null, tint = VioletLayer, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("PNG Slicer", style = MaterialTheme.typography.labelSmall, color = VioletLayer, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Slot Editor Pro 520x520
+                OutlinedButton(
+                    onClick = onOpenSlotEditorPro,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, PinkLayer),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_slot_editor_pro_btn")
+                ) {
+                    Icon(Icons.Rounded.Brush, null, tint = PinkLayer, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit Slot", style = MaterialTheme.typography.labelSmall, color = PinkLayer, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Skin & Outfit Recolor Suite
+                OutlinedButton(
+                    onClick = onOpenRecolor,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, OrangeLayer),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_recolor_btn")
+                ) {
+                    Icon(Icons.Rounded.Palette, null, tint = OrangeLayer, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Recolor", style = MaterialTheme.typography.labelSmall, color = OrangeLayer, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Rig Fit & Concentric Ball-Joint Inspector
+                OutlinedButton(
+                    onClick = onOpenRigFit,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, AmberKeyframe),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_rig_fit_btn")
+                ) {
+                    Icon(Icons.Rounded.Tune, null, tint = AmberKeyframe, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Rig Fit", style = MaterialTheme.typography.labelSmall, color = AmberKeyframe, fontWeight = FontWeight.SemiBold)
+                }
+
+                // 8-Category Slot Audit + AndroidSVG 1.4 Compliance Check
+                OutlinedButton(
+                    onClick = onOpenAudit,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, EmeraldLayer),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_audit_btn")
+                ) {
+                    Icon(Icons.Rounded.Verified, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Audit", style = MaterialTheme.typography.labelSmall, color = EmeraldLayer, fontWeight = FontWeight.SemiBold)
+                }
+
+                // ExportTex
+                Button(
+                    onClick = onExportTex,
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricCyan,
+                        contentColor = StudioObsidian
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_export_tex_btn")
+                ) {
+                    Icon(Icons.Rounded.Download, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Export", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+
+                // Code (.fcchar.json / .svg)
+                OutlinedButton(
+                    onClick = onOpenCodeDialog,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, EmeraldLayer),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_code_dialog_btn")
+                ) {
+                    Icon(Icons.Rounded.Code, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Code", style = MaterialTheme.typography.labelSmall, color = EmeraldLayer, fontWeight = FontWeight.SemiBold)
+                }
+
                 // Resolution Selector (2048x2048 / 4096x4096)
                 AtlasResolution.entries.forEach { res ->
                     val active = res == resolution
@@ -1285,179 +1720,6 @@ private fun MakerTopControlBar(
                         ),
                         modifier = Modifier.testTag("maker_res_${res.px}")
                     )
-                }
-
-                // Test Animation Dropdown (Idle, Walk, Hand Poses, MTH1-MTH4)
-                Box {
-                    OutlinedButton(
-                        onClick = { onToggleTestAnimMenu(true) },
-                        border = BorderStroke(1.dp, AmberKeyframe.copy(alpha = 0.7f)),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .testTag("maker_test_anim_dropdown")
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null, tint = AmberKeyframe, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(testAnimation.displayName, style = MaterialTheme.typography.labelSmall, color = AmberKeyframe)
-                        Icon(Icons.Rounded.ArrowDropDown, null, tint = AmberKeyframe, modifier = Modifier.size(16.dp))
-                    }
-                    DropdownMenu(
-                        expanded = testAnimMenuExpanded,
-                        onDismissRequest = { onToggleTestAnimMenu(false) },
-                        containerColor = StudioPanel
-                    ) {
-                        MakerTestAnimation.entries.forEach { anim ->
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            anim.displayName,
-                                            color = if (anim == testAnimation) ElectricCyan else StudioTextPrimary,
-                                            fontWeight = if (anim == testAnimation) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    }
-                                },
-                                onClick = { onSelectTestAnim(anim) },
-                                modifier = Modifier.testTag("maker_test_anim_${anim.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-
-                // ImportTex
-                OutlinedButton(
-                    onClick = onImportTex,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, ElectricCyan),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_import_tex_btn")
-                ) {
-                    Icon(Icons.Rounded.UploadFile, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("ImportTex", style = MaterialTheme.typography.labelSmall, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
-                }
-
-                // ExportTex
-                Button(
-                    onClick = onExportTex,
-                    enabled = !isBusy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ElectricCyan,
-                        contentColor = StudioObsidian
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_export_tex_btn")
-                ) {
-                    Icon(Icons.Rounded.Download, null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("ExportTex", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                }
-
-                // Slot Editor Pro 520x520
-                OutlinedButton(
-                    onClick = onOpenSlotEditorPro,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, Color(0xFFF472B6)),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_slot_editor_pro_btn")
-                ) {
-                    Icon(Icons.Rounded.Brush, null, tint = Color(0xFFF472B6), modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Edit Slot", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF472B6), fontWeight = FontWeight.SemiBold)
-                }
-
-                // Smart PNG Slicer Studio (1-Tap Pick + 9-Pin Auto-Cut + 5-View Split)
-                OutlinedButton(
-                    onClick = onOpenPngSlicer,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, Color(0xFFA78BFA)),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_png_slicer_btn")
-                ) {
-                    Icon(Icons.Rounded.ContentCut, null, tint = Color(0xFFA78BFA), modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("PNG Slicer", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA78BFA), fontWeight = FontWeight.SemiBold)
-                }
-
-                // Rig Fit & Concentric Ball-Joint Inspector
-                OutlinedButton(
-                    onClick = onOpenRigFit,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, AmberKeyframe),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_rig_fit_btn")
-                ) {
-                    Icon(Icons.Rounded.Tune, null, tint = AmberKeyframe, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Rig Fit", style = MaterialTheme.typography.labelSmall, color = AmberKeyframe, fontWeight = FontWeight.SemiBold)
-                }
-
-                // Skin & Outfit Recolor Suite (Hue-Cone + Power-Curve)
-                OutlinedButton(
-                    onClick = onOpenRecolor,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, Color(0xFFFB7185)),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_recolor_btn")
-                ) {
-                    Icon(Icons.Rounded.Palette, null, tint = Color(0xFFFB7185), modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Recolor", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFB7185), fontWeight = FontWeight.SemiBold)
-                }
-
-                // 8-Category Slot Audit + AndroidSVG 1.4 Compliance Check
-                OutlinedButton(
-                    onClick = onOpenAudit,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, Color(0xFF2DD4BF)),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_audit_btn")
-                ) {
-                    Icon(Icons.Rounded.Verified, null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Audit", style = MaterialTheme.typography.labelSmall, color = Color(0xFF2DD4BF), fontWeight = FontWeight.SemiBold)
-                }
-
-                // Import / Export Character Code (.fcchar.json / .svg)
-                OutlinedButton(
-                    onClick = onOpenCodeDialog,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, EmeraldLayer),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_code_dialog_btn")
-                ) {
-                    Icon(Icons.Rounded.Code, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Code", style = MaterialTheme.typography.labelSmall, color = EmeraldLayer, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

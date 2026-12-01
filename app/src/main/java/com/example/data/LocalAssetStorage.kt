@@ -335,7 +335,9 @@ class LocalAssetStorage(private val context: Context) {
                 val rigPath = rig?.customImagePath
                 if (!rigPath.isNullOrBlank()) {
                     if (rig.spriteAtlasRig != null || rig.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO) {
-                        if (loadOrSliceAtlasBlocking(rigPath) != null) loadedAny = true
+                        val resolvedAtlasPath = rig.spriteAtlasRig?.resolveAtlasPathFor(clip.orientation, rigPath)
+                            ?: KaitoCyberRunnerSvgCatalog.resolveAngleAtlasPath(rigPath, clip.orientation)
+                        if (loadOrSliceAtlasBlocking(resolvedAtlasPath) != null) loadedAny = true
                     } else if (loadBitmapFromFile(rigPath) != null) {
                         loadedAny = true
                     }

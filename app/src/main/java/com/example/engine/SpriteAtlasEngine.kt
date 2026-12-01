@@ -96,6 +96,7 @@ object SpriteAtlasEngine {
         val w = atlasBitmap.width
         val h = atlasBitmap.height
         val result = LinkedHashMap<AtlasPartSlot, Bitmap>(activeSlots.size)
+        var rowBuf = IntArray(0)
         for (slot in activeSlots) {
             val box = AtlasSchemaEngine.boxForSlot(slot, schema, customBoxes)
             val sx = (box.u0 * w).roundToInt().coerceIn(0, w - 1)
@@ -104,12 +105,37 @@ object SpriteAtlasEngine {
             val ey = (box.v1 * h).roundToInt().coerceIn(sy + 1, h)
             val sw = (ex - sx).coerceAtLeast(1)
             val sh = (ey - sy).coerceAtLeast(1)
-            val cropped = runCatching { Bitmap.createBitmap(atlasBitmap, sx, sy, sw, sh) }.getOrNull() ?: continue
-            if (hasVisiblePixels(cropped)) {
-                result[slot] = cropped
-            } else {
-                cropped.recycle()
+            val need = sw * sh
+            if (rowBuf.size < need) {
+                rowBuf = IntArray(need)
             }
+            atlasBitmap.getPixels(rowBuf, 0, sw, sx, sy, sw, sh)
+            var minX = sw
+            var minY = sh
+            var maxX = -1
+            var maxY = -1
+            var idx = 0
+            for (py in 0 until sh) {
+                for (px in 0 until sw) {
+                    if ((rowBuf[idx++] ushr 24) > 10) {
+                        if (px < minX) minX = px
+                        if (px > maxX) maxX = px
+                        if (py < minY) minY = py
+                        if (py > maxY) maxY = py
+                    }
+                }
+            }
+            if (maxX < minX || maxY < minY) continue
+            // Keep a tiny 2px anti-aliasing bleed pad clamped cleanly inside the slot rect
+            val pad = (min(sw, sh) / 64).coerceIn(1, 3)
+            val tx0 = (sx + (minX - pad).coerceAtLeast(0)).coerceIn(0, w - 1)
+            val ty0 = (sy + (minY - pad).coerceAtLeast(0)).coerceIn(0, h - 1)
+            val tx1 = (sx + (maxX + 1 + pad).coerceAtMost(sw)).coerceIn(tx0 + 1, w)
+            val ty1 = (sy + (maxY + 1 + pad).coerceAtMost(sh)).coerceIn(ty0 + 1, h)
+            val cropped = runCatching {
+                Bitmap.createBitmap(atlasBitmap, tx0, ty0, (tx1 - tx0).coerceAtLeast(1), (ty1 - ty0).coerceAtLeast(1))
+            }.getOrNull() ?: continue
+            result[slot] = cropped
         }
         return result
     }
@@ -245,8 +271,11 @@ object SpriteAtlasEngine {
         val xBias = when (pose) {
             AtlasPoseTemplate.FRONT -> 0f
             AtlasPoseTemplate.THREE_QUARTER_FRONT -> 0.08f
-            AtlasPoseTemplate.BACK_SIDE -> 0.14f
+            AtlasPoseTemplate.SIDE -> 0.14f
+            AtlasPoseTemplate.THREE_QUARTER_BACK -> -0.08f
+            AtlasPoseTemplate.BACK -> 0f
         }
+        val isBackPose = pose == AtlasPoseTemplate.BACK || pose == AtlasPoseTemplate.THREE_QUARTER_BACK
 
         for (slot in AtlasSchemaEngine.slotsForSchema(schema)) {
             val box = AtlasSchemaEngine.boxForSlot(slot, schema)
@@ -261,12 +290,14 @@ object SpriteAtlasEngine {
 
             when (slot) {
                 AtlasPartSlot.HEAD -> {
-                    fill.color = skinGuide
+                    fill.color = if (isBackPose) hairGuide else skinGuide
                     val rad = min(sw, sh) * 0.34f
                     val headRect = RectF(cx - rad * 0.88f, cy - rad, cx + rad * 0.88f, cy + rad)
                     canvas.drawOval(headRect, fill)
                     canvas.drawOval(headRect, stroke)
-                    canvas.drawLine(cx + sw * xBias, cy - rad * 0.9f, cx + sw * xBias, cy + rad * 0.9f, stroke)
+                    if (!isBackPose) {
+                        canvas.drawLine(cx + sw * xBias, cy - rad * 0.9f, cx + sw * xBias, cy + rad * 0.9f, stroke)
+                    }
                 }
                 AtlasPartSlot.NECK -> {
                     fill.color = skinGuide
@@ -294,7 +325,7 @@ object SpriteAtlasEngine {
                 }
                 AtlasPartSlot.CHEST_BODY -> {
                     fill.color = suitGuide
-                    val bodyW = if (pose == AtlasPoseTemplate.BACK_SIDE) sw * 0.42f else sw * 0.58f
+                    val bodyW = if (pose == AtlasPoseTemplate.SIDE) sw * 0.42f else sw * 0.58f
                     val bodyRect = RectF(cx - bodyW * 0.5f, t + sh * 0.16f, cx + bodyW * 0.5f, b - sh * 0.14f)
                     canvas.drawRoundRect(bodyRect, sw * 0.12f, sw * 0.12f, fill)
                     canvas.drawRoundRect(bodyRect, sw * 0.12f, sw * 0.12f, stroke)
@@ -417,20 +448,4 @@ object SpriteAtlasEngine {
         }
     }
 
-    private fun hasVisiblePixels(bmp: Bitmap): Boolean {
-        val w = bmp.width
-        val h = bmp.height
-        val stepX = (w / 14).coerceAtLeast(1)
-        val stepY = (h / 14).coerceAtLeast(1)
-        var y = 0
-        while (y < h) {
-            var x = 0
-            while (x < w) {
-                if (Color.alpha(bmp.getPixel(x, y)) > 12) return true
-                x += stepX
-            }
-            y += stepY
-        }
-        return false
-    }
 }

@@ -110,22 +110,29 @@ object SpriteAtlasRigRenderer {
         }
         paint.colorFilter = baseTintFilter
 
-        val isBackSide = poseTemplate == AtlasPoseTemplate.BACK_SIDE
-        val isThreeQuarter = poseTemplate == AtlasPoseTemplate.THREE_QUARTER_FRONT
-        val shoulderSpread = (when (poseTemplate) {
-            AtlasPoseTemplate.FRONT -> 28f
-            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 22f
-            AtlasPoseTemplate.BACK_SIDE -> 7f
+        val effectiveOrientation = orientation ?: poseTemplate.defaultOrientation
+        val isSide = effectiveOrientation == CharacterOrientation.SIDE
+        val isThreeQuarterFront = effectiveOrientation == CharacterOrientation.THREE_QUARTER_FRONT
+        val isThreeQuarterBack = effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK
+        val isBack = effectiveOrientation == CharacterOrientation.BACK
+        val isBackView = isBack || isThreeQuarterBack
+
+        val shoulderSpread = (when (effectiveOrientation) {
+            CharacterOrientation.FRONT, CharacterOrientation.BACK -> 22.5f
+            CharacterOrientation.THREE_QUARTER_FRONT, CharacterOrientation.THREE_QUARTER_BACK -> 18.5f
+            CharacterOrientation.SIDE -> 4.0f
         } + fit.shoulderX * 0.45f) * s
-        val hipSpread = (when (poseTemplate) {
-            AtlasPoseTemplate.FRONT -> 15f
-            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 13f
-            AtlasPoseTemplate.BACK_SIDE -> 7f
+        val hipSpread = (when (effectiveOrientation) {
+            CharacterOrientation.FRONT, CharacterOrientation.BACK -> 13.0f
+            CharacterOrientation.THREE_QUARTER_FRONT, CharacterOrientation.THREE_QUARTER_BACK -> 11.0f
+            CharacterOrientation.SIDE -> 4.5f
         } + fit.hipX * 0.40f) * s
-        val faceShiftX = when (poseTemplate) {
-            AtlasPoseTemplate.FRONT -> 0f
-            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 4.5f * s
-            AtlasPoseTemplate.BACK_SIDE -> 9.0f * s
+        val faceShiftX = when (effectiveOrientation) {
+            CharacterOrientation.FRONT -> 0f
+            CharacterOrientation.THREE_QUARTER_FRONT -> 5.0f * s
+            CharacterOrientation.SIDE -> 14.0f * s
+            CharacterOrientation.THREE_QUARTER_BACK -> -5.0f * s
+            CharacterOrientation.BACK -> 0f
         }
         val shoulderOffsetY = fit.shoulderY * 0.35f * s
         val hipOffsetY = fit.hipY * 0.35f * s
@@ -135,7 +142,10 @@ object SpriteAtlasRigRenderer {
         val eyeGapFit = fit.eyeGap * 0.28f * s
         val mouthOffsetYFit = fit.mouthY * 0.25f * s
 
-        val effectiveOrientation = orientation ?: poseTemplate.defaultOrientation
+        val hasSeparateNeck = slices[AtlasPartSlot.NECK]?.let { !it.isRecycled } == true
+        val hasSeparateFeet = (slices[AtlasPartSlot.R_FOOT] ?: slices[AtlasPartSlot.L_FOOT])?.let { !it.isRecycled } == true
+        val headPivotY = (if (hasSeparateNeck) -38.5f else -36f) * s + neckOffsetY
+
         val p3dActive = pseudo3D.isActive
         val isMoving = kotlin.math.abs(pose.leftLegDeg - pose.rightLegDeg) > 4f ||
             kotlin.math.abs(pose.leftArmDeg - pose.rightArmDeg) > 4f ||
@@ -150,8 +160,8 @@ object SpriteAtlasRigRenderer {
             isMoving = isMoving
         )
         val breath = Pseudo3DRigEngine.computeBreathingWave(timeSec, pseudo3D.breathingAmount, p3dActive)
-        val headBoxW = 64f * s
-        val headBoxH = 68f * s
+        val headBoxW = 56f * s
+        val headBoxH = 65f * s
         val headTx = Pseudo3DRigEngine.computeSlotTransform("head", effectiveOrientation, pseudo3D, timeSec)
         val torsoTx = Pseudo3DRigEngine.computeSlotTransform("chest_body", effectiveOrientation, pseudo3D, timeSec)
         val hairBackTx = Pseudo3DRigEngine.computeSlotTransform("hair_back", effectiveOrientation, pseudo3D, timeSec)
@@ -171,8 +181,6 @@ object SpriteAtlasRigRenderer {
         val headNodTotal = pose.headNodDeg + (organicFace?.headMicroNodDeg ?: 0f) + limbFX.headCounterRotDeg
         val hasAnyPart = slices.isNotEmpty()
         val showGuide = drawGhostFallbackWhenEmpty && !hasAnyPart
-
-        val isBackView = effectiveOrientation == CharacterOrientation.BACK || effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK
 
         // 1. Floor-pinned dynamic soft radial-gradient ground contact shadow (zero alloc)
         if (drawGroundShadow) {
@@ -200,7 +208,8 @@ object SpriteAtlasRigRenderer {
                 canvas.rotate(-pose.bodyTiltDeg)
             }
             val cx = shOffX
-            val cy = if (isReclining) (46f - pose.bodyBobY * 0.25f) * s + shOffY else (88f - pose.bodyBobY) * s + shOffY
+            val baseGroundY = if (hasSeparateFeet) 94f else 90f
+            val cy = if (isReclining) (46f - pose.bodyBobY * 0.25f) * s + shOffY else (baseGroundY - pose.bodyBobY) * s + shOffY
             val drawRx = if (isReclining) 68f * s * shadowScale else shRx
             val drawRy = if (isReclining) 11f * s * shadowScale else shRy
             scratch.shadowMatrix.reset()
@@ -234,11 +243,13 @@ object SpriteAtlasRigRenderer {
                 canvas.save()
                 canvas.translate(
                     (headTx.dx + hairBackTx.dx) * headBoxW,
-                    -36f * s + (headTx.dy + hairBackTx.dy) * headBoxH - breath.verticalLiftNorm * 14f * s
+                    headPivotY + (headTx.dy + hairBackTx.dy) * headBoxH - breath.verticalLiftNorm * 14f * s
                 )
                 canvas.rotate(headNodTotal + hairBackTx.rotationDeltaDeg)
                 canvas.scale(hairBackTx.scaleX, hairBackTx.scaleY)
-                drawBitmapAnchored(canvas, hairBackBmp, 74f * s, 74f * s, 0.50f, 0.78f, paint, scratch.dst)
+                // Crown-anchored so short & long back hair always hug the top of the skull seamlessly
+                canvas.translate(0f, -58f * s)
+                drawBitmapAnchored(canvas, hairBackBmp, 70f * s, 82f * s, 0.50f, 0.14f, paint, scratch.dst)
                 canvas.restore()
                 paint.colorFilter = baseTintFilter
             }
@@ -267,7 +278,7 @@ object SpriteAtlasRigRenderer {
             drawArmChain(
                 canvas = canvas,
                 originX = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -30.5f * s + shoulderOffsetY + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
                 upperBmp = upperBmp,
@@ -311,7 +322,7 @@ object SpriteAtlasRigRenderer {
             drawArmChain(
                 canvas = canvas,
                 originX = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -30.5f * s + shoulderOffsetY + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],
@@ -354,7 +365,7 @@ object SpriteAtlasRigRenderer {
             drawLegChain(
                 canvas = canvas,
                 originX = -hipSpread,
-                originY = 18f * s + hipOffsetY,
+                originY = 23f * s + hipOffsetY,
                 upperDeg = pose.leftLegDeg,
                 lowerDeg = pose.leftKneeDeg,
                 upperBmp = upperBmp,
@@ -382,7 +393,7 @@ object SpriteAtlasRigRenderer {
             drawLegChain(
                 canvas = canvas,
                 originX = hipSpread,
-                originY = 18f * s + hipOffsetY,
+                originY = 23f * s + hipOffsetY,
                 upperDeg = pose.rightLegDeg,
                 lowerDeg = pose.rightKneeDeg,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_LEG],
@@ -406,8 +417,8 @@ object SpriteAtlasRigRenderer {
             val neckBmp = slices[AtlasPartSlot.NECK] ?: return
             if (neckBmp.isRecycled) return
             canvas.save()
-            canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.5f - breath.verticalLiftNorm * 10f * s)
-            drawBitmapAnchored(canvas, neckBmp, 20f * s, 22f * s, 0.50f, 0.72f, paint, scratch.dst)
+            canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.45f - breath.verticalLiftNorm * 10f * s)
+            drawBitmapAnchored(canvas, neckBmp, 16.5f * s, 22f * s, 0.50f, 0.72f, paint, scratch.dst)
             canvas.restore()
         }
 
@@ -415,13 +426,18 @@ object SpriteAtlasRigRenderer {
             val bodyAccBmp = slices[AtlasPartSlot.ACCESSORY_BODY] ?: return
             if (bodyAccBmp.isRecycled) return
             canvas.save()
+            canvas.translate(
+                torsoTx.dx * 42f * s,
+                -33.5f * s + neckOffsetY * 0.25f + torsoTx.dy * 42f * s - breath.verticalLiftNorm * 10f * s
+            )
             if (p3dActive) {
-                canvas.translate(torsoTx.dx * 48f * s, torsoTx.dy * 48f * s)
                 canvas.rotate(torsoTx.rotationDeltaDeg + pose.accessoryFlutterDeg * 0.20f)
                 canvas.scale(torsoTx.scaleX, torsoTx.scaleY)
+            } else if (pose.accessoryFlutterDeg != 0f) {
+                canvas.rotate(pose.accessoryFlutterDeg * 0.14f)
             }
-            val bodyW = if (isBackSide) 54f * s else 68f * s
-            drawBitmapAnchored(canvas, bodyAccBmp, bodyW, 56f * s, 0.50f, 0.35f, paint, scratch.dst)
+            val bodyW = if (isSide) 46f * s else 60f * s
+            drawBitmapAnchored(canvas, bodyAccBmp, bodyW, 40f * s, 0.50f, 0.26f, paint, scratch.dst)
             canvas.restore()
         }
 
@@ -434,31 +450,43 @@ object SpriteAtlasRigRenderer {
                 canvas.scale(torsoTx.scaleX, torsoTx.scaleY)
             }
             if (bodyBmp != null && !bodyBmp.isRecycled) {
-                val bodyW = if (isBackSide) 52f * s else 66f * s
-                drawBitmapAnchored(canvas, bodyBmp, bodyW, 66f * s, 0.50f, 0.56f, paint, scratch.dst)
+                val bodyW = if (isSide) 44f * s else 58f * s
+                drawBitmapAnchored(canvas, bodyBmp, bodyW, 68f * s, 0.50f, 0.54f, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostCapsule(canvas, 0f, -6f * s, if (isBackSide) 36f * s else 50f * s, 58f * s, 0x4438BDF8, alphaInt, scratch)
+                drawGhostCapsule(canvas, 0f, -4f * s, if (isSide) 36f * s else 50f * s, 60f * s, 0x4438BDF8, alphaInt, scratch)
             }
             canvas.restore()
         }
 
         fun drawHeadGroup() {
-            // Anchored directly to CHEST_BODY's top-neck pivot (-36f * s) + RigFit neckY offset
+            // Anchored directly to neck/collar pivot + RigFit neckY offset
             canvas.save()
             canvas.translate(
                 headTx.dx * headBoxW,
-                -36f * s + neckOffsetY + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
+                headPivotY + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
             )
             canvas.rotate(headNodTotal)
 
-            // Optional dedicated studio_v1 EAR slot behind/side of head
-            val earBmp = slices[AtlasPartSlot.EAR]
-            if (earBmp != null && !earBmp.isRecycled && !isBackView) {
-                canvas.save()
-                val earX = if (isBackSide) -12f * s else -24f * s
-                canvas.translate(earX, -24f * s)
-                drawBitmapAnchored(canvas, earBmp, 16f * s, 20f * s, 0.50f, 0.50f, paint, scratch.dst)
-                canvas.restore()
+            // Optional dedicated studio_v1 EAR slot behind cranium on Front / 3-4 / Back views
+            val earBmp = slices[AtlasPartSlot.EAR]?.takeIf { !it.isRecycled }
+            if (earBmp != null && !isSide) {
+                if (effectiveOrientation == CharacterOrientation.FRONT || isBack) {
+                    canvas.save()
+                    canvas.translate(-25.5f * s, -22.5f * s)
+                    drawBitmapAnchored(canvas, earBmp, 12f * s, 16f * s, 0.50f, 0.50f, paint, scratch.dst)
+                    canvas.restore()
+
+                    canvas.save()
+                    canvas.translate(25.5f * s, -22.5f * s)
+                    drawBitmapAnchoredMirrored(canvas, earBmp, 12f * s, 16f * s, 0.50f, 0.50f, true, paint, scratch.dst)
+                    canvas.restore()
+                } else {
+                    canvas.save()
+                    val earX = if (isThreeQuarterFront) -24.5f * s else -23.0f * s
+                    canvas.translate(earX, -22.5f * s)
+                    drawBitmapAnchored(canvas, earBmp, 12f * s, 16f * s, 0.50f, 0.50f, paint, scratch.dst)
+                    canvas.restore()
+                }
             }
 
             val headBmp = slices[AtlasPartSlot.HEAD]
@@ -472,7 +500,7 @@ object SpriteAtlasRigRenderer {
                         boxW = headBoxW,
                         boxH = headBoxH,
                         pivotU = 0.50f,
-                        pivotV = 0.86f,
+                        pivotV = 0.88f,
                         pseudo3D = pseudo3D,
                         paint = paint,
                         verts = scratch.headMeshVerts
@@ -482,25 +510,37 @@ object SpriteAtlasRigRenderer {
                     if (p3dActive) {
                         canvas.scale(headTx.scaleX, headTx.scaleY)
                     }
-                    drawBitmapAnchored(canvas, headBmp, headBoxW, headBoxH, 0.50f, 0.86f, paint, scratch.dst)
+                    drawBitmapAnchored(canvas, headBmp, headBoxW, headBoxH, 0.50f, 0.88f, paint, scratch.dst)
                     canvas.restore()
                 }
             } else if (showGuide) {
                 drawGhostHead(canvas, s, alphaInt, scratch)
             }
 
-            val eyeY = -27f * s + eyeOffsetYFit + eyeWhiteTx.dy * headBoxH
+            // On SIDE profile, ear sits cleanly ON TOP of the side jaw/cranium
+            if (earBmp != null && isSide) {
+                canvas.save()
+                canvas.translate(-6.5f * s, -22f * s)
+                drawBitmapAnchored(canvas, earBmp, 12f * s, 16f * s, 0.50f, 0.50f, paint, scratch.dst)
+                canvas.restore()
+            }
+
+            val eyeY = -24.5f * s + eyeOffsetYFit + eyeWhiteTx.dy * headBoxH
             val eyeParallaxX = eyeWhiteTx.dx * headBoxW
-            val eyeOffsets = if (isBackSide) {
-                listOf(faceShiftX + eyeParallaxX)
-            } else if (isThreeQuarter) {
-                listOf(-8f * s - eyeGapFit + faceShiftX + eyeParallaxX, 11f * s + eyeGapFit + faceShiftX + eyeParallaxX)
-            } else {
-                listOf(-11f * s - eyeGapFit + eyeParallaxX, 11f * s + eyeGapFit + eyeParallaxX)
+            val eyeOffsets = when {
+                isSide -> listOf(faceShiftX + eyeParallaxX)
+                isThreeQuarterFront -> listOf(
+                    -6.5f * s - eyeGapFit + faceShiftX + eyeParallaxX,
+                    13.5f * s + eyeGapFit + faceShiftX + eyeParallaxX
+                )
+                else -> listOf(
+                    -11.5f * s - eyeGapFit + eyeParallaxX,
+                    11.5f * s + eyeGapFit + eyeParallaxX
+                )
             }
 
             if (!skipFaceOverlays && !isBackView) {
-                // Eyes (Eye White -> Clipped Eyeball -> Eyelid / Organic Asymmetric Blink & Squint)
+                // Eyes (Eye White -> Clipped Eyeball -> Blink/Squint Eyelid ONLY when closing or closed!)
                 val eyeWhite = slices[AtlasPartSlot.EYE_WHITE]?.takeIf { !it.isRecycled }
                 val eyeball = slices[AtlasPartSlot.EYEBALL]?.takeIf { !it.isRecycled }
                 val eyelid = slices[AtlasPartSlot.EYELID]?.takeIf { !it.isRecycled }
@@ -508,7 +548,7 @@ object SpriteAtlasRigRenderer {
 
                 if (hasAnyEyeSlice) {
                     eyeOffsets.forEachIndexed { idx, ex ->
-                        val isRightEye = idx == 1 || (isBackSide && idx == 0)
+                        val isRightEye = idx == 1 || (isSide && idx == 0)
                         val eyeClosed = when {
                             blinkOverride != null -> blinkOverride
                             organicFace != null -> if (isRightEye) organicFace.isBlinkingRight else organicFace.isBlinkingLeft
@@ -524,6 +564,14 @@ object SpriteAtlasRigRenderer {
                             else -> 1f
                         }
                         val happyArc = organicFace?.happyEyeArc ?: 0f
+                        val eyeForeshortenX = when {
+                            isSide -> 0.78f
+                            isThreeQuarterFront && idx == 1 -> 0.86f
+                            else -> 1f
+                        }
+                        val mirrorEyeShell = !isSide && idx == 0
+                        val eyeW = 13.5f * s * faceScaleMul * eyeForeshortenX
+                        val eyeH = 10.5f * s * faceScaleMul
 
                         canvas.save()
                         canvas.translate(ex, eyeY)
@@ -532,52 +580,53 @@ object SpriteAtlasRigRenderer {
                         }
                         if (eyeClosed) {
                             if (eyelid != null) {
-                                val closedY = if (happyArc > 0.5f) -1.2f * s else 0.6f * s
+                                val closedY = if (happyArc > 0.5f) -0.8f * s else 0.8f * s
                                 canvas.translate(0f, closedY)
-                                drawBitmapAnchored(canvas, eyelid, 16.5f * s, 9.2f * s, 0.50f, 0.50f, paint, scratch.dst)
+                                drawBitmapAnchoredMirrored(canvas, eyelid, eyeW * 1.12f, eyeH * 0.72f, 0.50f, 0.50f, mirrorEyeShell, paint, scratch.dst)
                             } else if (eyeWhite != null || eyeball != null) {
                                 scratch.guideStroke.color = Color.argb(alphaInt, 24, 24, 36)
-                                scratch.guideStroke.strokeWidth = 2.4f * s
+                                scratch.guideStroke.strokeWidth = 2.2f * s
                                 if (happyArc > 0.45f) {
-                                    scratch.dst.set(-5.8f * s, -3.2f * s, 5.8f * s, 3.6f * s)
+                                    scratch.dst.set(-5.2f * s, -2.8f * s, 5.2f * s, 3.2f * s)
                                     canvas.drawArc(scratch.dst, 195f, 150f, false, scratch.guideStroke)
                                 } else {
-                                    canvas.drawLine(-6f * s, 0f, 6f * s, 0f, scratch.guideStroke)
+                                    canvas.drawLine(-5.5f * s, 0f, 5.5f * s, 0f, scratch.guideStroke)
                                 }
                             }
                         } else {
                             if (eyeWhite != null) {
                                 canvas.save()
                                 canvas.scale(1f, eyeOpenScaleY)
-                                drawBitmapAnchored(canvas, eyeWhite, 15f * s, 12f * s, 0.50f, 0.50f, paint, scratch.dst)
+                                drawBitmapAnchoredMirrored(canvas, eyeWhite, eyeW, eyeH, 0.50f, 0.50f, mirrorEyeShell, paint, scratch.dst)
                                 canvas.restore()
                             }
                             if (eyeball != null) {
-                                val baseLookX = if (isThreeQuarter || isBackSide) 1.5f * s else 0f
+                                val baseLookX = if (isThreeQuarterFront || isSide) 1.2f * s else 0f
                                 val extraP3dLookX = if (p3dActive) (eyeballTx.dx - eyeWhiteTx.dx) * headBoxW else 0f
                                 val extraP3dLookY = if (p3dActive) (eyeballTx.dy - eyeWhiteTx.dy) * headBoxH else 0f
-                                val lookX = baseLookX + (organicFace?.eyeLookX ?: 0f) * 2.4f * s + extraP3dLookX
-                                val lookY = (organicFace?.eyeLookY ?: 0f) * 1.8f * s + extraP3dLookY
+                                val lookX = baseLookX + (organicFace?.eyeLookX ?: 0f) * 2.0f * s + extraP3dLookX
+                                val lookY = (organicFace?.eyeLookY ?: 0f) * 1.5f * s + extraP3dLookY
                                 val pScale = (organicFace?.pupilScale ?: 1f).coerceIn(0.72f, 1.24f)
                                 canvas.save()
-                                // Clip eyeball cleanly inside eye_white oval when 2.5D parallax shifts gaze
-                                if (p3dActive && eyeWhite != null) {
-                                    scratch.dst.set(-7.5f * s, -6f * s * eyeOpenScaleY, 7.5f * s, 6f * s * eyeOpenScaleY)
+                                // Clip eyeball cleanly inside eye_white oval
+                                if (eyeWhite != null) {
+                                    scratch.dst.set(-eyeW * 0.46f, -eyeH * 0.45f * eyeOpenScaleY, eyeW * 0.46f, eyeH * 0.45f * eyeOpenScaleY)
                                     scratch.eyeClipPath.reset()
                                     scratch.eyeClipPath.addOval(scratch.dst, Path.Direction.CW)
                                     canvas.clipPath(scratch.eyeClipPath)
                                 }
-                                canvas.translate(lookX, lookY)
+                                canvas.translate(lookX, lookY + 0.4f * s)
                                 canvas.scale(pScale, pScale * eyeOpenScaleY.coerceAtMost(1.05f))
-                                drawBitmapAnchored(canvas, eyeball, 9.5f * s, 9.5f * s, 0.50f, 0.50f, paint, scratch.dst)
+                                drawBitmapAnchored(canvas, eyeball, eyeW * 0.64f, eyeH * 0.86f, 0.50f, 0.50f, paint, scratch.dst)
                                 canvas.restore()
                             }
-                            if (eyelid != null) {
-                                val lidY = (-4.8f + lidClose * 4.2f) * s + (eyelidTx.dy - eyeWhiteTx.dy) * headBoxH
-                                val lidH = (6.4f + lidClose * 3.4f) * s
+                            // Only draw eyelid overlay when actively squinting/closing (never float blink-arc over open eyes!)
+                            if (eyelid != null && lidClose >= 0.18f) {
+                                val lidY = (-3.6f + lidClose * 3.8f) * s + (eyelidTx.dy - eyeWhiteTx.dy) * headBoxH
+                                val lidH = (4.8f + lidClose * 3.2f) * s * faceScaleMul
                                 canvas.save()
                                 canvas.translate(0f, lidY)
-                                drawBitmapAnchored(canvas, eyelid, 16f * s, lidH, 0.50f, 0.50f, paint, scratch.dst)
+                                drawBitmapAnchoredMirrored(canvas, eyelid, eyeW * 1.08f, lidH, 0.50f, 0.50f, mirrorEyeShell, paint, scratch.dst)
                                 canvas.restore()
                             }
                         }
@@ -586,13 +635,13 @@ object SpriteAtlasRigRenderer {
                 }
             }
 
-            // Animated Tears FX anchored beneath 2.5D-shifted Sprite Atlas eye coordinates (works even when faceBakedInHead is true!)
+            // Animated Tears FX anchored beneath Sprite Atlas eye coordinates (works even when faceBakedInHead is true!)
             if (!isBackView && tearsConfig.isActive) {
                 val tearAnchors = eyeOffsets.mapIndexed { idx, ex ->
-                    val sideSign = if (isBackSide) 1f else if (idx == 0) -1f else 1f
+                    val sideSign = if (isSide) 1f else if (idx == 0) -1f else 1f
                     ClipVisualFxEngine.TearEyeAnchor(
                         x = ex,
-                        y = eyeY + 5.2f * s,
+                        y = eyeY + 5.0f * s,
                         sideSign = sideSign
                     )
                 }
@@ -617,32 +666,34 @@ object SpriteAtlasRigRenderer {
                     browSlotOverride = organicFace?.resolvedBrowSlot
                 )
                 if (browBmp != null && !browBmp.isRecycled) {
-                    val baseBrowY = -37f * s + browTx.dy * headBoxH
+                    val baseBrowY = -34.5f * s + eyeOffsetYFit + browTx.dy * headBoxH
                     val browExtraX = (browTx.dx - eyeWhiteTx.dx) * headBoxW
-                    val leftLiftY = -(organicFace?.leftBrowLift ?: 0f) * 3.2f * s
-                    val rightLiftY = -(organicFace?.rightBrowLift ?: 0f) * 3.2f * s
+                    val leftLiftY = -(organicFace?.leftBrowLift ?: 0f) * 3.0f * s
+                    val rightLiftY = -(organicFace?.rightBrowLift ?: 0f) * 3.0f * s
                     val leftTilt = (organicFace?.leftBrowTiltDeg ?: 0f) * 0.55f
                     val rightTilt = -(organicFace?.rightBrowTiltDeg ?: 0f) * 0.55f
-                    if (isBackSide) {
+                    val browW = 14.0f * s * faceScaleMul
+                    val browH = 5.2f * s * faceScaleMul
+                    if (isSide) {
                         canvas.save()
                         canvas.translate(faceShiftX + browTx.dx * headBoxW, baseBrowY + rightLiftY)
                         canvas.rotate(rightTilt)
-                        canvas.scale(browTx.scaleX, browTx.scaleY)
-                        drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                        canvas.scale(browTx.scaleX * 0.80f, browTx.scaleY)
+                        drawBitmapAnchored(canvas, browBmp, browW, browH, 0.50f, 0.50f, paint, scratch.dst)
                         canvas.restore()
                     } else {
                         canvas.save()
                         canvas.translate(eyeOffsets.first() + browExtraX, baseBrowY + leftLiftY)
                         canvas.rotate(leftTilt)
                         canvas.scale(browTx.scaleX, browTx.scaleY)
-                        drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                        drawBitmapAnchored(canvas, browBmp, browW, browH, 0.50f, 0.50f, paint, scratch.dst)
                         canvas.restore()
 
                         canvas.save()
                         canvas.translate(eyeOffsets.last() + browExtraX, baseBrowY + rightLiftY)
                         canvas.rotate(rightTilt)
                         canvas.scale(-browTx.scaleX, browTx.scaleY)
-                        drawBitmapAnchored(canvas, browBmp, 16f * s, 8f * s, 0.50f, 0.50f, paint, scratch.dst)
+                        drawBitmapAnchored(canvas, browBmp, browW, browH, 0.50f, 0.50f, paint, scratch.dst)
                         canvas.restore()
                     }
                 }
@@ -661,49 +712,52 @@ object SpriteAtlasRigRenderer {
                     canvas.save()
                     val cheekLiftY = -(organicFace?.cheekSquint ?: 0f) * 0.9f * s
                     canvas.translate(
-                        faceShiftX * 0.85f + lipTx.dx * headBoxW,
-                        -11.5f * s + mouthOffsetYFit + cheekLiftY + lipTx.dy * headBoxH
+                        faceShiftX * 0.92f + lipTx.dx * headBoxW,
+                        -7.5f * s + mouthOffsetYFit + cheekLiftY + lipTx.dy * headBoxH
                     )
-                    val sxMouth = (organicFace?.mouthScaleX ?: 1f) * lipTx.scaleX * faceScaleMul
+                    val sxMouth = (organicFace?.mouthScaleX ?: 1f) * lipTx.scaleX * faceScaleMul * (if (isSide) 0.72f else 1f)
                     val syMouth = (organicFace?.mouthScaleY ?: if (mouthSlotOverride == null && pose.mouthOpen > 0.15f) {
                         1f + pose.mouthOpen * 0.35f
                     } else 1f) * lipTx.scaleY * faceScaleMul
                     canvas.scale(sxMouth, syMouth)
-                    drawBitmapAnchored(canvas, mouthBmp, 20f * s, 13f * s, 0.50f, 0.50f, paint, scratch.dst)
+                    drawBitmapAnchored(canvas, mouthBmp, 14.5f * s, 9.5f * s, 0.50f, 0.50f, paint, scratch.dst)
                     canvas.restore()
                 }
             }
 
-            // HAIR_FRONT & ACCESSORY (on top of head & face with 0.08s phase-lagged secondary sway)
+            // HAIR_FRONT (Crown-anchored so short hair, bangs, side-locks & back-view crown hair all fit pixel-perfectly!)
             val hairFrontBmp = slices[AtlasPartSlot.HAIR_FRONT]
             if (hairFrontBmp != null && !hairFrontBmp.isRecycled) {
                 canvas.save()
-                canvas.translate(hairFrontTx.dx * headBoxW, -37f * s + hairFrontTx.dy * headBoxH)
+                canvas.translate(hairFrontTx.dx * headBoxW, -58.0f * s + hairFrontTx.dy * headBoxH)
                 if (hairFrontTx.rotationDeltaDeg != 0f) {
                     canvas.rotate(hairFrontTx.rotationDeltaDeg)
                 }
                 canvas.scale(hairFrontTx.scaleX, hairFrontTx.scaleY)
-                drawBitmapAnchored(canvas, hairFrontBmp, 72f * s, 54f * s, 0.50f, 0.50f, paint, scratch.dst)
+                drawBitmapAnchored(canvas, hairFrontBmp, 66f * s, 58f * s, 0.50f, 0.14f, paint, scratch.dst)
                 canvas.restore()
             }
 
+            // ACCESSORY (Headphones / Hat / Crown — Crown-anchored over hair & ears)
             val accBmp = slices[AtlasPartSlot.ACCESSORY]
             if (accBmp != null && !accBmp.isRecycled) {
                 canvas.save()
-                canvas.translate(accTx.dx * headBoxW, -49f * s + accTx.dy * headBoxH)
+                val accSideShiftX = if (isSide) -4.5f * s else 0f
+                canvas.translate(accSideShiftX + accTx.dx * headBoxW, -58.5f * s + accTx.dy * headBoxH)
                 val accRot = pose.accessoryFlutterDeg * 0.25f + accTx.rotationDeltaDeg
                 if (accRot != 0f) {
                     canvas.rotate(accRot)
                 }
                 canvas.scale(accTx.scaleX, accTx.scaleY)
-                drawBitmapAnchored(canvas, accBmp, 64f * s, 44f * s, 0.50f, 0.72f, paint, scratch.dst)
+                val accW = if (isSide) 36f * s else 66f * s
+                drawBitmapAnchored(canvas, accBmp, accW, 44f * s, 0.50f, 0.18f, paint, scratch.dst)
                 canvas.restore()
             }
 
             // Head-socket Stage Prop
             if (propType != CharacterPropType.NONE && propAttachment == PropAttachmentPoint.HEAD) {
                 canvas.save()
-                canvas.translate(accTx.dx * headBoxW, -51f * s + accTx.dy * headBoxH)
+                canvas.translate(accTx.dx * headBoxW, -58f * s + accTx.dy * headBoxH)
                 PropAndModularChartRenderer.drawPropAtSocket(
                     canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg * 0.78f, alphaInt,
                     pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
@@ -779,14 +833,14 @@ object SpriteAtlasRigRenderer {
         lowerMirrorX: Boolean = false,
         handMirrorX: Boolean = false
     ) {
-        val upperBoxW = 22f * s
-        val upperBoxH = 35f * s
-        val lowerBoxW = 20f * s
-        val lowerBoxH = 30.5f * s
+        val upperBoxW = 20f * s
+        val upperBoxH = 34f * s
+        val lowerBoxW = 17.5f * s
+        val lowerBoxH = 31f * s
         val upperGeo = ConcentricBallJointMath.computeLimbJointGeometry(upperBoxW, upperBoxH, rigFit, s)
         val lowerGeo = ConcentricBallJointMath.computeLimbJointGeometry(lowerBoxW, lowerBoxH, rigFit, s)
-        val upperLen = if (rigFit.overlap != 0f) upperGeo.boneSpanPx else 28f * s
-        val lowerLen = if (rigFit.overlap != 0f) lowerGeo.boneSpanPx else 25f * s
+        val upperLen = if (rigFit.overlap != 0f) upperGeo.boneSpanPx else 27.5f * s
+        val lowerLen = if (rigFit.overlap != 0f) lowerGeo.boneSpanPx else 24.5f * s
         val upperPivotV = if (rigFit.overlap != 0f) upperGeo.anchorYNorm else 0.14f
         val lowerPivotV = if (rigFit.overlap != 0f) lowerGeo.anchorYNorm else 0.14f
 
@@ -809,7 +863,7 @@ object SpriteAtlasRigRenderer {
 
             canvas.translate(0f, lowerLen)
             if (handBmp != null && !handBmp.isRecycled) {
-                drawBitmapAnchoredMirrored(canvas, handBmp, 22f * s, 22f * s, 0.50f, 0.18f, handMirrorX, paint, scratch.dst)
+                drawBitmapAnchoredMirrored(canvas, handBmp, 18.5f * s, 20f * s, 0.50f, 0.16f, handMirrorX, paint, scratch.dst)
             } else if (showGuide) {
                 scratch.guideFill.color = Color.argb((alphaInt * 0.35f).toInt(), 45, 212, 191)
                 canvas.drawCircle(0f, 4f * s, 6.5f * s, scratch.guideFill)
@@ -870,14 +924,15 @@ object SpriteAtlasRigRenderer {
         footMirrorX: Float = 1f,
         rigFit: RigFitConfig = RigFitConfig()
     ) {
-        val upperBoxW = 26f * s
-        val upperBoxH = 41.25f * s
-        val lowerBoxW = 24f * s
-        val lowerBoxH = 42.5f * s
+        val hasFoot = footBmp != null && !footBmp.isRecycled
+        val upperBoxW = 23f * s
+        val upperBoxH = 39f * s
+        val lowerBoxW = 20f * s
+        val lowerBoxH = if (hasFoot) 37.5f * s else 41f * s
         val upperGeo = ConcentricBallJointMath.computeLimbJointGeometry(upperBoxW, upperBoxH, rigFit, s)
         val lowerGeo = ConcentricBallJointMath.computeLimbJointGeometry(lowerBoxW, lowerBoxH, rigFit, s)
-        val upperLen = if (rigFit.overlap != 0f) upperGeo.boneSpanPx else 33f * s
-        val lowerLen = if (rigFit.overlap != 0f) lowerGeo.boneSpanPx else 34f * s
+        val upperLen = if (rigFit.overlap != 0f) upperGeo.boneSpanPx else 31f * s
+        val lowerLen = if (rigFit.overlap != 0f) lowerGeo.boneSpanPx else if (hasFoot) 30f * s else 33f * s
         val upperPivotV = if (rigFit.overlap != 0f) upperGeo.anchorYNorm else 0.14f
         val lowerPivotV = if (rigFit.overlap != 0f) lowerGeo.anchorYNorm else 0.14f
 
@@ -897,9 +952,9 @@ object SpriteAtlasRigRenderer {
             } else if (showGuide) {
                 drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 13f * s, lowerLen, 0x35A78BFA, alphaInt, scratch)
             }
-            if (footBmp != null && !footBmp.isRecycled) {
-                canvas.translate(0f, lowerLen * 0.92f)
-                drawBitmapAnchoredMirrored(canvas, footBmp, 24f * s, 16f * s, 0.42f, 0.25f, footMirrorX < 0f, paint, scratch.dst)
+            if (hasFoot) {
+                canvas.translate(0f, lowerLen * 0.90f)
+                drawBitmapAnchoredMirrored(canvas, footBmp, 24f * s, 16.5f * s, 0.36f, 0.24f, footMirrorX < 0f, paint, scratch.dst)
             }
             canvas.restore()
         }

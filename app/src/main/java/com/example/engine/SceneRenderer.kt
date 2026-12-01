@@ -1155,7 +1155,14 @@ class SceneRenderer(
                             val phase = if (clip.loopAnimation) rawPhase % 1f else rawPhase.coerceIn(0f, 0.999f)
                             val isAtlasPro = rig.spriteAtlasRig != null || rig.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO
                             val customBmp = if (isAtlasPro) null else bitmapProvider(rig.customImagePath, null)
-                            val atlasSlices = if (isAtlasPro) atlasSlicesProvider?.invoke(rig.customImagePath) else null
+                            val resolvedAtlasPath = rig.spriteAtlasRig?.resolveAtlasPathFor(
+                                charState.orientation,
+                                rig.customImagePath
+                            ) ?: com.example.data.KaitoCyberRunnerSvgCatalog.resolveAngleAtlasPath(
+                                rig.customImagePath,
+                                charState.orientation
+                            )
+                            val atlasSlices = if (isAtlasPro) atlasSlicesProvider?.invoke(resolvedAtlasPath) else null
                             val customPropBmp = if (clip.propType == CharacterPropType.CUSTOM_PNG) {
                                 bitmapProvider(clip.customPropImagePath, null)
                             } else null

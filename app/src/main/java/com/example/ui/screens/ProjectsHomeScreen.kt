@@ -82,6 +82,7 @@ fun ProjectsHomeScreen(
             // Studio Header Banner
             item {
                 StudioHeaderCard(
+                    projectCount = projects.size,
                     hasRecoverableProject = hasRecoverableProject,
                     onRecoverLastProject = onRecoverLastProject,
                     onOpenCharacterLibrary = onOpenCharacterLibrary,
@@ -222,15 +223,16 @@ fun ProjectsHomeScreen(
 
 @Composable
 private fun StudioHeaderCard(
+    projectCount: Int,
     hasRecoverableProject: Boolean,
     onRecoverLastProject: () -> Unit,
     onOpenCharacterLibrary: () -> Unit,
     onOpenMediaLibrary: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, StudioBorder),
-        color = StudioPanel,
+        color = StudioHeroNavy,
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(
@@ -238,45 +240,83 @@ private fun StudioHeaderCard(
                 .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
-                        listOf(Color(0xFF172034), Color(0xFF131826), Color(0xFF1B1F30))
+                        listOf(StudioHeroNavy, StudioHeroDeep, Color(0xFF10192D))
                     )
                 )
-                .padding(18.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Subtle right-side glowing isometric 2D rig illustration smoothly blended
+            Image(
+                painter = painterResource(R.drawable.banner_character_studio_hero),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .fillMaxWidth(0.52f)
+                    .height(176.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to StudioHeroNavy,
+                            0.44f to StudioHeroNavy.copy(alpha = 0.94f),
+                            0.68f to StudioHeroNavy.copy(alpha = 0.45f),
+                            1.0f to StudioHeroNavy.copy(alpha = 0.15f)
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = StudioBadgeAmberBg,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, StudioFlameStart.copy(alpha = 0.65f))
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(ElectricCyan)
-                            )
                             Text(
-                                text = "FRAMECRAFT STUDIO",
+                                text = "STUDIO 2D",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ElectricCyan
+                                color = StudioFlameStart,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
                         }
-                        Text(
-                            text = "Offline 2D Animator",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = StudioTextPrimary
-                        )
-                        Text(
-                            text = "Manual rigs, keyframe timeline, onion skin & local MP4/GIF export",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StudioTextSecondary
-                        )
+                        Surface(
+                            color = StudioBadgeEmeraldBg,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "$projectCount PROJECTS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldLayer,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
                     }
+
+                    Text(
+                        text = "FrameCraft",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = StudioTextPrimary
+                    )
+                    Text(
+                        text = "2D Custom Character & Keyframe Studio",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioTextSecondary
+                    )
                 }
 
                 Row(
@@ -284,48 +324,74 @@ private fun StudioHeaderCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (hasRecoverableProject) {
-                        Button(
-                            onClick = onRecoverLastProject,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = AmberKeyframe,
-                                contentColor = StudioObsidian
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("resume_last_project_btn")
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    Brush.horizontalGradient(listOf(StudioFlameStart, StudioFlameEnd))
+                                )
+                                .clickable(onClick = onRecoverLastProject)
+                                .testTag("resume_last_project_btn"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Resume", fontWeight = FontWeight.Bold, maxLines = 1)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = StudioObsidian,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    "Resume",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = StudioObsidian,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                     OutlinedButton(
                         onClick = onOpenCharacterLibrary,
-                        border = BorderStroke(1.dp, StudioBorder),
+                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = StudioHeroDeep.copy(alpha = 0.72f),
+                            contentColor = StudioTextPrimary
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .height(46.dp)
                             .testTag("home_characters_btn")
                     ) {
                         Icon(Icons.Outlined.Groups, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Characters", color = StudioTextPrimary, maxLines = 1)
+                        Text("Characters", color = StudioTextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onOpenMediaLibrary,
                         border = BorderStroke(1.dp, StudioBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = StudioHeroDeep.copy(alpha = 0.72f),
+                            contentColor = StudioTextPrimary
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .height(46.dp)
                             .testTag("home_media_btn")
                     ) {
                         Icon(Icons.Outlined.PermMedia, contentDescription = null, tint = VioletLayer, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Media", color = StudioTextPrimary, maxLines = 1)
+                        Text("Media", color = StudioTextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }

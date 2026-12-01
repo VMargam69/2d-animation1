@@ -49,8 +49,16 @@ class StudioRepository(
         if (bundledPacks.isNotEmpty()) {
             bundledPacks.forEach { pack ->
                 pack.spriteAtlasRig?.let { cfg ->
-                    if (assetStorage.loadAtlasSidecarConfig(pack.id) == null) {
-                        assetStorage.saveAtlasSidecarConfig(pack.id, cfg)
+                    val existing = assetStorage.loadAtlasSidecarConfig(pack.id)
+                    val needsMultiAngleRefresh = existing == null ||
+                        (cfg.angleAtlasPaths.size > existing.angleAtlasPaths.size)
+                    if (needsMultiAngleRefresh) {
+                        assetStorage.saveAtlasSidecarConfig(
+                            pack.id,
+                            existing?.copy(
+                                angleAtlasPaths = cfg.angleAtlasPaths + existing.angleAtlasPaths
+                            ) ?: cfg
+                        )
                     }
                 }
             }

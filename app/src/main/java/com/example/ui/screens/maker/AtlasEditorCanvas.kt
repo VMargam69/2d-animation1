@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.ProceduralRigRenderer
 import com.example.engine.SpriteAtlasEngine
@@ -493,6 +494,7 @@ fun LiveRigPreviewPanel(
     poseTemplate: AtlasPoseTemplate,
     testAnimation: MakerTestAnimation,
     liveSlices: Map<AtlasPartSlot, Bitmap>,
+    orientation: CharacterOrientation = poseTemplate.defaultOrientation,
     skipFaceOverlays: Boolean = false,
     rigFit: RigFitConfig = RigFitConfig(),
     modifier: Modifier = Modifier
@@ -540,7 +542,7 @@ fun LiveRigPreviewPanel(
                 val basePose = ProceduralRigRenderer.computePose(
                     preset = testAnimation.preset,
                     phase = phase,
-                    orientation = poseTemplate.defaultOrientation
+                    orientation = orientation
                 )
                 val posed = basePose.withOffsets(PoseKeyframeOffsets(), testAnimation.expression, swayDeg = 0f)
 
@@ -562,6 +564,7 @@ fun LiveRigPreviewPanel(
                     mouthSlotOverride = testAnimation.mouthSlotOverride,
                     drawGhostFallbackWhenEmpty = true,
                     skipFaceOverlays = skipFaceOverlays,
+                    orientation = orientation,
                     rigFit = rigFit
                 )
                 nc.restore()
@@ -577,10 +580,12 @@ fun LiveRigPreviewPanel(
                 .padding(6.dp)
         ) {
             Text(
-                text = "Live Rig • ${testAnimation.displayName}",
+                text = "Live • ${orientation.shortLabel} • ${testAnimation.displayName}",
                 style = MaterialTheme.typography.labelSmall,
                 color = EmeraldLayer,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
             )
         }

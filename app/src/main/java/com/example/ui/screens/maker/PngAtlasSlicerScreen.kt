@@ -290,11 +290,7 @@ fun PngAtlasSlicerScreen(
                     statusText = "Failed to export packed 2048×2048 studio_v1 atlas."
                     return@launch
                 }
-                val poseTemplate = when (activeOrientation) {
-                    CharacterOrientation.FRONT -> AtlasPoseTemplate.FRONT
-                    CharacterOrientation.BACK, CharacterOrientation.THREE_QUARTER_BACK, CharacterOrientation.SIDE -> AtlasPoseTemplate.BACK_SIDE
-                    else -> AtlasPoseTemplate.THREE_QUARTER_FRONT
-                }
+                val poseTemplate = AtlasPoseTemplate.fromOrientation(activeOrientation)
                 onLoadedIntoRig(packed.first, packed.second, poseTemplate)
             } finally {
                 isBusy = false

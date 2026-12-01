@@ -53,13 +53,104 @@ object SvgAtlasRenderer {
         return true
     }
 
+    private val rgbaAttrRegex = Regex(
+        """\b(fill|stroke|stop-color)\s*=\s*["']\s*rgba?\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)\s*["']""",
+        RegexOption.IGNORE_CASE
+    )
+    private val rgbaStylePropRegex = Regex(
+        """\b(fill|stroke|stop-color)\s*:\s*rgba?\(\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})\s*,\s*([0-9]{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val bareHrefRegex = Regex(
+        """(?<![a-zA-Z0-9_:-])\bhref\s*=\s*(["'](?:#|data:)[^"']+["'])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Normalizes incoming SVG markup (including SVGs exported from web/HTML studio tools, Figma,
+     * Inkscape, or AI generators) for 100% crisp AndroidSVG 1.4 rendering:
+     * - Converts CSS `rgba(r,g,b,a)` in `fill`, `stroke`, `stop-color`, and inline `style` into
+     *   pure `#RRGGBB` + `fill-opacity`/`stroke-opacity`/`stop-opacity` (AndroidSVG 1.4 ignores `rgba()`).
+     * - Ensures root `<svg>` declares `xmlns` and `xmlns:xlink`.
+     * - Mirrors SVG2 bare `href="#..."` / `href="data:..."` into `xlink:href=` for AndroidSVG 1.4.
+     */
+    internal fun normalizeSvgForAndroidSvg(svgContent: String): String {
+        var out = svgContent.trimStart('\uFEFF').trim()
+        if (out.contains("rgb(", ignoreCase = true) || out.contains("rgba(", ignoreCase = true)) {
+            out = rgbaAttrRegex.replace(out) { m ->
+                val attr = m.groupValues[1].lowercase()
+                val r = m.groupValues[2].toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val g = m.groupValues[3].toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val b = m.groupValues[4].toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val aRaw = m.groupValues[5]
+                val hex = String.format(java.util.Locale.US, "#%02X%02X%02X", r, g, b)
+                if (aRaw.isBlank()) {
+                    """$attr="$hex""""
+                } else {
+                    val alpha = aRaw.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+                    val opAttr = when (attr) {
+                        "stroke" -> "stroke-opacity"
+                        "stop-color" -> "stop-opacity"
+                        else -> "fill-opacity"
+                    }
+                    val alphaStr = String.format(java.util.Locale.US, "%.3f", alpha).trimEnd('0').trimEnd('.')
+                    """$attr="$hex" $opAttr="$alphaStr""""
+                }
+            }
+            out = rgbaStylePropRegex.replace(out) { m ->
+                val prop = m.groupValues[1].lowercase()
+                val r = m.groupValues[2].toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val g = m.groupValues[3].toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val b = m.groupValues[4].toIntOrNull()?.coerceIn(0, 255) ?: 0
+                val aRaw = m.groupValues[5]
+                val hex = String.format(java.util.Locale.US, "#%02X%02X%02X", r, g, b)
+                if (aRaw.isBlank()) {
+                    "$prop:$hex"
+                } else {
+                    val alpha = aRaw.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+                    val opProp = when (prop) {
+                        "stroke" -> "stroke-opacity"
+                        "stop-color" -> "stop-opacity"
+                        else -> "fill-opacity"
+                    }
+                    val alphaStr = String.format(java.util.Locale.US, "%.3f", alpha).trimEnd('0').trimEnd('.')
+                    "$prop:$hex;$opProp:$alphaStr"
+                }
+            }
+        }
+        if (out.contains("href=", ignoreCase = true)) {
+            out = bareHrefRegex.replace(out) { m ->
+                "xlink:href=${m.groupValues[1]}"
+            }
+        }
+        val svgStart = out.indexOf("<svg", ignoreCase = true)
+        if (svgStart >= 0) {
+            val tagEnd = out.indexOf('>', startIndex = svgStart)
+            if (tagEnd > svgStart) {
+                val openTag = out.substring(svgStart, tagEnd)
+                val needsXmlns = !openTag.contains("xmlns=", ignoreCase = true)
+                val needsXlink = out.contains("xlink:href", ignoreCase = true) &&
+                    !openTag.contains("xmlns:xlink", ignoreCase = true)
+                if (needsXmlns || needsXlink) {
+                    val inject = buildString {
+                        if (needsXmlns) append(""" xmlns="http://www.w3.org/2000/svg"""")
+                        if (needsXlink) append(""" xmlns:xlink="http://www.w3.org/1999/xlink"""")
+                    }
+                    out = out.substring(0, tagEnd) + inject + out.substring(tagEnd)
+                }
+            }
+        }
+        return out
+    }
+
     fun parseSvgSafe(svgContent: String, cacheKey: String? = null): SVG? {
         if (!isSafeSvgContent(svgContent)) return null
         if (cacheKey != null) {
             parsedSvgCache.get(cacheKey)?.let { return it }
         }
+        val normalized = normalizeSvgForAndroidSvg(svgContent)
         return runCatching {
-            val svg = SVG.getFromString(svgContent)
+            val svg = SVG.getFromString(normalized)
             if (cacheKey != null) {
                 parsedSvgCache.put(cacheKey, svg)
             }

@@ -186,20 +186,16 @@ object IkRigSolver {
     ): RigBoneGeometry {
         val isAtlasPro = rig.spriteAtlasRig != null || rig.skeletonRig?.rigMode == CustomRigMode.ATLAS_RIG_PRO
         if (isAtlasPro) {
-            val poseTemplate = rig.spriteAtlasRig?.poseTemplate ?: when (clip.orientation) {
-                CharacterOrientation.FRONT -> AtlasPoseTemplate.FRONT
-                CharacterOrientation.SIDE, CharacterOrientation.BACK, CharacterOrientation.THREE_QUARTER_BACK -> AtlasPoseTemplate.BACK_SIDE
-                CharacterOrientation.THREE_QUARTER_FRONT -> AtlasPoseTemplate.THREE_QUARTER_FRONT
-            }
+            val poseTemplate = AtlasPoseTemplate.fromOrientation(clip.orientation)
             val shoulderHalf = when (poseTemplate) {
-                AtlasPoseTemplate.FRONT -> 29f * baseScale
-                AtlasPoseTemplate.THREE_QUARTER_FRONT -> 24f * baseScale
-                AtlasPoseTemplate.BACK_SIDE -> 11f * baseScale
+                AtlasPoseTemplate.FRONT, AtlasPoseTemplate.BACK -> 22.5f * baseScale
+                AtlasPoseTemplate.THREE_QUARTER_FRONT, AtlasPoseTemplate.THREE_QUARTER_BACK -> 18.5f * baseScale
+                AtlasPoseTemplate.SIDE -> 6f * baseScale
             }
             val hipHalf = when (poseTemplate) {
-                AtlasPoseTemplate.FRONT -> 15f * baseScale
-                AtlasPoseTemplate.THREE_QUARTER_FRONT -> 13f * baseScale
-                AtlasPoseTemplate.BACK_SIDE -> 7f * baseScale
+                AtlasPoseTemplate.FRONT, AtlasPoseTemplate.BACK -> 13f * baseScale
+                AtlasPoseTemplate.THREE_QUARTER_FRONT, AtlasPoseTemplate.THREE_QUARTER_BACK -> 11f * baseScale
+                AtlasPoseTemplate.SIDE -> 5f * baseScale
             }
             return RigBoneGeometry(
                 shoulderHalf = shoulderHalf,

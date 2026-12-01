@@ -74,10 +74,16 @@ object CharacterPackImporter {
             val isSvg = atlasFile.endsWith(".svg", ignoreCase = true) ||
                 parsedCode?.renderMode.equals("SVG", ignoreCase = true)
 
+            val discoveredAnglePaths = discoverMultiAngleAtlasPaths(
+                fileNames = files,
+                pathResolver = { name -> "$ASSET_URI_PREFIX$folder/$name" },
+                declaredAngleFiles = parsedCode?.angleAtlasFiles.orEmpty()
+            )
             val atlasRigConfig = if (parsedCode != null) {
                 CharacterCodeCodec.toRigConfig(
                     code = parsedCode,
-                    resolvedAtlasPath = atlasAssetUri
+                    resolvedAtlasPath = atlasAssetUri,
+                    resolvedAngleAtlasPaths = discoveredAnglePaths
                 ).copy(renderMode = if (isSvg) "SVG" else "PNG")
             } else {
                 SpriteAtlasRigConfig(
@@ -85,21 +91,19 @@ object CharacterPackImporter {
                     resolutionPx = 2048,
                     textureName = rigName,
                     renderMode = if (isSvg) "SVG" else "PNG",
-                    importedFullSheetPath = atlasAssetUri
+                    importedFullSheetPath = atlasAssetUri,
+                    angleAtlasPaths = discoveredAnglePaths
                 )
             }
 
+            val hasMultiAngleSvgs = discoveredAnglePaths.size >= 2
             loaded += CharacterRigDefinition(
                 id = rigId,
                 name = rigName,
                 category = category,
                 bodyType = CharacterBodyType.HUMANOID,
-                supportedOrientations = listOf(
-                    pose.defaultOrientation,
-                    CharacterOrientation.FRONT,
-                    CharacterOrientation.THREE_QUARTER_FRONT,
-                    CharacterOrientation.SIDE
-                ).distinct(),
+                supportedOrientations = CharacterOrientation.entries,
+                isPinned = hasMultiAngleSvgs,
                 isCustom = false,
                 isLatest = true,
                 customImagePath = atlasAssetUri,
@@ -350,12 +354,7 @@ object CharacterPackImporter {
             name = resolvedName,
             category = category,
             bodyType = CharacterBodyType.HUMANOID,
-            supportedOrientations = listOf(
-                rigConfig.poseTemplate.defaultOrientation,
-                CharacterOrientation.FRONT,
-                CharacterOrientation.THREE_QUARTER_FRONT,
-                CharacterOrientation.SIDE
-            ).distinct(),
+            supportedOrientations = CharacterOrientation.entries,
             isCustom = true,
             isLatest = true,
             customImagePath = resolvedAtlasFile?.absolutePath,
@@ -497,11 +496,20 @@ object CharacterPackImporter {
             defaultFallback = "Imported Character"
         )
 
+        val discoveredAnglePaths = discoverMultiAngleAtlasPaths(
+            fileNames = files.map { it.name },
+            pathResolver = { targetName ->
+                files.firstOrNull { it.name.equals(targetName, ignoreCase = true) }?.absolutePath.orEmpty()
+            },
+            declaredAngleFiles = parsedCode?.angleAtlasFiles.orEmpty()
+        ).filterValues { it.isNotBlank() }
+
         val rigConfig = if (parsedCode != null) {
             CharacterCodeCodec.toRigConfig(
                 code = parsedCode,
                 resolvedAtlasPath = atlasFile?.absolutePath,
-                resolvedSlotPaths = resolvedSlots
+                resolvedSlotPaths = resolvedSlots,
+                resolvedAngleAtlasPaths = discoveredAnglePaths
             ).copy(
                 textureName = resolvedName,
                 renderMode = if (isSvgPack) "SVG" else "PNG"
@@ -516,7 +524,8 @@ object CharacterPackImporter {
                 textureName = resolvedName,
                 renderMode = if (isSvgPack) "SVG" else "PNG",
                 importedFullSheetPath = atlasFile?.absolutePath,
-                placements = placements
+                placements = placements,
+                angleAtlasPaths = discoveredAnglePaths
             )
         }
 
@@ -535,12 +544,7 @@ object CharacterPackImporter {
             name = resolvedName,
             category = category,
             bodyType = CharacterBodyType.HUMANOID,
-            supportedOrientations = listOf(
-                rigConfig.poseTemplate.defaultOrientation,
-                CharacterOrientation.FRONT,
-                CharacterOrientation.THREE_QUARTER_FRONT,
-                CharacterOrientation.SIDE
-            ).distinct(),
+            supportedOrientations = CharacterOrientation.entries,
             isCustom = true,
             isLatest = true,
             customImagePath = atlasFile?.absolutePath ?: resolvedSlots.values.firstOrNull(),
@@ -565,6 +569,42 @@ object CharacterPackImporter {
             baos.write(buf, 0, read)
         }
         return baos.toString(Charsets.UTF_8.name())
+    }
+
+    internal fun discoverMultiAngleAtlasPaths(
+        fileNames: List<String>,
+        pathResolver: (String) -> String,
+        declaredAngleFiles: Map<String, String> = emptyMap()
+    ): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        declaredAngleFiles.forEach { (angleKey, fileRef) ->
+            val orient = runCatching { CharacterOrientation.valueOf(angleKey.uppercase()) }.getOrNull()
+                ?: return@forEach
+            val base = fileRef.substringAfterLast('/')
+            val matched = fileNames.firstOrNull { it.equals(base, ignoreCase = true) }
+            if (matched != null) {
+                val resolved = pathResolver(matched)
+                if (resolved.isNotBlank()) result[orient.name] = resolved
+            }
+        }
+        val conventions: List<Pair<CharacterOrientation, List<String>>> = listOf(
+            CharacterOrientation.FRONT to listOf("atlas_front.svg", "atlas_front.png", "atlas.svg", "atlas.png"),
+            CharacterOrientation.THREE_QUARTER_FRONT to listOf("atlas_34_front.svg", "atlas_34_front.png", "atlas_three_quarter_front.svg", "atlas_three_quarter_front.png"),
+            CharacterOrientation.SIDE to listOf("atlas_side.svg", "atlas_side.png"),
+            CharacterOrientation.THREE_QUARTER_BACK to listOf("atlas_34_back.svg", "atlas_34_back.png", "atlas_three_quarter_back.svg", "atlas_three_quarter_back.png"),
+            CharacterOrientation.BACK to listOf("atlas_back.svg", "atlas_back.png")
+        )
+        for ((orient, candidates) in conventions) {
+            if (result[orient.name] != null) continue
+            val matched = candidates.firstNotNullOfOrNull { cand ->
+                fileNames.firstOrNull { it.equals(cand, ignoreCase = true) }
+            }
+            if (matched != null) {
+                val resolved = pathResolver(matched)
+                if (resolved.isNotBlank()) result[orient.name] = resolved
+            }
+        }
+        return result
     }
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {

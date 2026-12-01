@@ -28,3 +28,13 @@ val VioletLayer = Color(0xFFA78BFA)
 val SkyLayer = Color(0xFF38BDF8)
 val OrangeLayer = Color(0xFFFB923C)
 val PinkLayer = Color(0xFFF472B6)
+
+// Hero Banner & Warm Studio CTA Tokens
+val StudioHeroNavy = Color(0xFF0E1525)
+val StudioHeroDeep = Color(0xFF0A0F1B)
+val StudioStageInset = Color(0xFF101624)
+val StudioFlameStart = Color(0xFFFF8333)
+val StudioFlameEnd = Color(0xFFFF5C1A)
+val StudioBadgeAmberBg = Color(0xFF2B1C12)
+val StudioBadgeEmeraldBg = Color(0xFF0E2926)
+val StudioActivePillBlue = Color(0xFF1D4E89)

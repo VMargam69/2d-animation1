@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "bundled_hd_kaito_cyberrunner",
+  "name": "Kaito CyberRunner (HD SVG)",
+  "category": "WESTERN",
+  "orientation": "FRONT",
+  "poseTemplate": "front",
+  "atlasSize": 2048,
+  "renderMode": "SVG",
+  "atlasSchema": "studio_v1",
+  "atlasFile": "atlas.svg",
+  "animations": ["idle", "walk", "run", "eyeclose", "talk1", "talk2", "mth1", "mth2", "mth3", "mth4"]
+}
