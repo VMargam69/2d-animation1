@@ -827,15 +827,17 @@ object Pseudo3DRigEngine {
         val cfg = sanitize(baseConfig)
         if (!cfg.autoDriveFromAnimation) return cfg
 
-        val t = if (timeSec.isFinite()) timeSec else 0f
+        val rawT = if (timeSec.isFinite()) timeSec else 0f
         val w = (if (phase.isFinite()) phase else 0f) * TWO_PI
+        // Fallback smoothly to phase-derived cycle time when preview canvases only supply normalized phase (0..1)
+        val t = if (abs(rawT) > 1e-4f) rawT else (if (phase.isFinite()) phase else 0f) * 2.4f
         val lip = safeClamp(lipSyncOpenness, 0f, 1f)
         val angleScale = when (orientation) {
             CharacterOrientation.FRONT -> 1.0f
-            CharacterOrientation.THREE_QUARTER_FRONT -> 0.85f
-            CharacterOrientation.THREE_QUARTER_BACK -> 0.75f
-            CharacterOrientation.SIDE -> 0.60f
-            CharacterOrientation.BACK -> 0.55f
+            CharacterOrientation.THREE_QUARTER_FRONT -> 0.88f
+            CharacterOrientation.THREE_QUARTER_BACK -> 0.78f
+            CharacterOrientation.SIDE -> 0.64f
+            CharacterOrientation.BACK -> 0.58f
         }
 
         val idLower = fullBodyAnimationId?.lowercase().orEmpty()
@@ -844,51 +846,83 @@ object Pseudo3DRigEngine {
         var autoBody = 0f
 
         when {
-            idLower.contains("run") || presetType == AnimationPresetType.RUNNING || presetType == AnimationPresetType.JOGGING -> {
-                autoYaw = sin(w) * 4.5f * angleScale
-                autoPitch = -3.5f + abs(sin(w)) * 3.0f
-                autoBody = sin(w) * 7.5f * angleScale
+            idLower.contains("run") || idLower.contains("sprint") || idLower.contains("jog") ||
+                presetType == AnimationPresetType.RUNNING || presetType == AnimationPresetType.JOGGING -> {
+                autoYaw = sin(w) * 5.8f * angleScale
+                autoPitch = -3.8f + abs(sin(w)) * 3.6f
+                autoBody = sin(w) * 9.2f * angleScale
             }
-            idLower.contains("walk") || presetType == AnimationPresetType.WALK -> {
-                autoYaw = sin(w) * 3.2f * angleScale
-                autoPitch = abs(sin(w)) * 1.8f
-                autoBody = sin(w) * 5.2f * angleScale
+            idLower.contains("walk") || idLower.contains("march") || idLower.contains("stroll") ||
+                presetType == AnimationPresetType.WALK -> {
+                autoYaw = sin(w) * 4.4f * angleScale
+                autoPitch = -0.8f + abs(sin(w)) * 2.4f
+                autoBody = sin(w) * 6.8f * angleScale
             }
-            idLower.contains("talk") || presetType == AnimationPresetType.TALKING || lip > 0.08f -> {
-                autoYaw = sin(t * 2.1f) * 5.5f * angleScale
-                autoPitch = sin(t * 3.4f) * 2.5f + lip * 4.2f
-                autoBody = sin(t * 1.4f) * 3.0f * angleScale
+            idLower.contains("jump") || idLower.contains("leap") || idLower.contains("hop") ||
+                presetType == AnimationPresetType.JUMPING -> {
+                autoYaw = sin(w) * 5.2f * angleScale
+                autoPitch = -6.5f * sin(w) + 1.5f
+                autoBody = sin(w) * 7.0f * angleScale
             }
-            idLower.contains("dance") || presetType == AnimationPresetType.DANCING -> {
-                autoYaw = sin(w) * 9.0f * angleScale
-                autoPitch = cos(w * 2f) * 4.5f
-                autoBody = sin(w) * 11.0f * angleScale
+            idLower.contains("sit") || idLower.contains("crouch") || idLower.contains("kneel") ||
+                presetType == AnimationPresetType.SITTING -> {
+                autoYaw = sin(t * 1.4f) * 4.8f * angleScale
+                autoPitch = 2.8f + sin(t * 1.1f) * 2.2f
+                autoBody = sin(t * 0.9f) * 3.0f * angleScale
             }
-            idLower.contains("fight") || idLower.contains("punch") || presetType == AnimationPresetType.FIGHTING -> {
-                autoYaw = sin(w) * 7.5f * angleScale
-                autoPitch = -2.5f + sin(w) * 3.0f
-                autoBody = sin(w) * 12.0f * angleScale
+            idLower.contains("talk") || idLower.contains("sing") || idLower.contains("shout") ||
+                presetType == AnimationPresetType.TALKING || lip > 0.08f -> {
+                autoYaw = sin(t * 2.2f) * 6.8f * angleScale
+                autoPitch = sin(t * 3.4f) * 2.8f + lip * 4.6f
+                autoBody = sin(t * 1.45f) * 4.2f * angleScale
             }
-            idLower.contains("wave") || presetType == AnimationPresetType.WAVING || presetType == AnimationPresetType.IDLE_HAPPY -> {
-                autoYaw = sin(t * 1.8f) * 5.0f * angleScale
-                autoPitch = sin(t * 2.4f) * 2.5f
-                autoBody = sin(t * 1.3f) * 3.5f * angleScale
+            idLower.contains("dance") || idLower.contains("groove") || idLower.contains("party") ||
+                presetType == AnimationPresetType.DANCING -> {
+                autoYaw = sin(w) * 10.5f * angleScale
+                autoPitch = cos(w * 2f) * 5.0f
+                autoBody = sin(w) * 12.5f * angleScale
+            }
+            idLower.contains("fight") || idLower.contains("punch") || idLower.contains("kick") ||
+                idLower.contains("attack") || idLower.contains("sword") ||
+                presetType == AnimationPresetType.FIGHTING -> {
+                autoYaw = sin(w) * 8.5f * angleScale
+                autoPitch = -2.8f + sin(w) * 3.6f
+                autoBody = sin(w) * 13.5f * angleScale
+            }
+            idLower.contains("laugh") || idLower.contains("happy") || idLower.contains("cheer") ||
+                idLower.contains("celebrate") || idLower.contains("clap") ||
+                presetType == AnimationPresetType.IDLE_HAPPY -> {
+                autoYaw = sin(w) * 6.5f * angleScale
+                autoPitch = -2.2f + cos(w * 2f) * 3.8f
+                autoBody = sin(w) * 5.8f * angleScale
+            }
+            idLower.contains("cry") || idLower.contains("sad") || idLower.contains("scared") ||
+                idLower.contains("shiver") -> {
+                autoYaw = sin(w * 2f) * 4.2f * angleScale
+                autoPitch = 5.5f + sin(w) * 2.4f
+                autoBody = sin(w) * 3.2f * angleScale
+            }
+            idLower.contains("wave") || idLower.contains("point") || idLower.contains("salute") ||
+                presetType == AnimationPresetType.WAVING -> {
+                autoYaw = sin(w) * 6.2f * angleScale
+                autoPitch = -1.2f + sin(w * 2f) * 2.4f
+                autoBody = sin(w) * 4.8f * angleScale
             }
             idLower.contains("think") || presetType == AnimationPresetType.THINKING -> {
-                autoYaw = (6.5f + sin(t * 1.1f) * 2.5f) * angleScale
-                autoPitch = -4.0f + sin(t * 0.9f) * 1.5f
-                autoBody = 3.0f * angleScale
+                autoYaw = (7.2f + sin(t * 1.1f) * 2.8f) * angleScale
+                autoPitch = -4.2f + sin(t * 0.9f) * 1.8f
+                autoBody = 3.5f * angleScale
             }
             idLower.contains("sleep") || presetType == AnimationPresetType.SLEEPING -> {
-                autoYaw = sin(t * 0.7f) * 2.0f
-                autoPitch = 6.5f + sin(t * 1.2f) * 1.2f
+                autoYaw = sin(t * 0.7f) * 2.2f
+                autoPitch = 6.8f + sin(t * 1.2f) * 1.4f
                 autoBody = 0f
             }
             else -> {
-                // Gentle living idle micro-motion
-                autoYaw = sin(t * 1.15f) * 3.2f * angleScale
-                autoPitch = sin(t * 0.85f) * 1.8f
-                autoBody = sin(t * 0.75f) * 1.8f * angleScale
+                // Smooth living breathing + subtle 2.5D head-look & chest parallax for Idle and custom loops
+                autoYaw = (sin(t * 1.35f) * 4.5f + sin(w) * 1.8f) * angleScale
+                autoPitch = sin(t * 0.95f) * 2.2f + cos(w) * 0.9f
+                autoBody = (sin(t * 0.85f) * 2.8f + sin(w) * 1.2f) * angleScale
             }
         }
 

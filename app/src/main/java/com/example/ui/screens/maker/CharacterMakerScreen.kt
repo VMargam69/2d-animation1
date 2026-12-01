@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -487,11 +486,16 @@ fun CharacterMakerScreen(
 
     fun ensureRecolorBackup(): RecolorBackupSnapshot {
         val existing = recolorBackup
-        if (existing != null) return existing
+        if (existing != null && existing.angleKey == activeAngle.name) return existing
+        val resolvedOrigSvg = config.inlineAtlasSvg
+            ?: config.angleInlineSvgs[activeAngle.name]
+            ?: config.importedFullSheetPath?.takeIf { SvgAtlasRenderer.isSvgPath(it) }?.let {
+                assetStorage.readSvgTextFromPath(it)
+            }
         val snap = RecolorBackupSnapshot(
-            angleKey = config.poseTemplate.id,
+            angleKey = activeAngle.name,
             originalSheetPath = config.importedFullSheetPath,
-            originalInlineSvg = config.inlineAtlasSvg,
+            originalInlineSvg = resolvedOrigSvg,
             originalSlotPaths = config.placements.mapValues { it.value.partImagePath },
             originalSlotSvgs = config.placements.mapValues { it.value.svgInline }
         )
@@ -505,22 +509,37 @@ fun CharacterMakerScreen(
         scope.launch {
             isBusy = true
             try {
-                val baseSvg = backup.originalInlineSvg
-                if (!baseSvg.isNullOrBlank()) {
+                // Prefer lossless SVG vector recolor (also loads bundled Kaito/imported .svg text on demand!)
+                val curOrOrigSvg = withContext(Dispatchers.IO) {
+                    config.inlineAtlasSvg
+                        ?: backup.originalInlineSvg
+                        ?: config.importedFullSheetPath?.takeIf { SvgAtlasRenderer.isSvgPath(it) }?.let {
+                            assetStorage.readSvgTextFromPath(it)
+                        }
+                }
+                if (!curOrOrigSvg.isNullOrBlank()) {
+                    // Apply skin change on top of current SVG (keeping any prior outfit dyes!) using original base skin
                     val recoloredSvg = withContext(Dispatchers.IO) {
-                        CharacterRecolorCore.recolorSvgSkin(baseSvg, targetHex)
+                        CharacterRecolorCore.recolorSvgSkin(curOrOrigSvg, targetHex)
                     }
                     val savedPath = assetStorage.exportCleanAtlasSvg(recoloredSvg, "${config.textureName}_skin")
-                    config = config.copy(
-                        inlineAtlasSvg = recoloredSvg,
-                        importedFullSheetPath = savedPath ?: config.importedFullSheetPath
-                    )
-                    statusBanner = "Applied Hue-Cone skin tone $targetHex to SVG atlas!"
+                    if (savedPath != null) {
+                        config = config.withAngleAtlas(
+                            orientation = activeAngle,
+                            path = savedPath,
+                            inlineSvg = recoloredSvg
+                        ).copy(renderMode = "SVG")
+                        showImportedSheet = true
+                        statusBanner = "Skin tone updated to $targetHex (hair & outlines preserved)!"
+                    } else {
+                        statusBanner = "Could not save recolored SVG — check storage."
+                    }
                 } else {
                     val updated = withContext(Dispatchers.IO) {
                         var newSheetPath = config.importedFullSheetPath
-                        if (!backup.originalSheetPath.isNullOrBlank()) {
-                            val srcSheet = assetStorage.loadBitmapFromFile(backup.originalSheetPath, maxDimension = selectedResolution.px)
+                        val srcPath = backup.originalSheetPath ?: config.importedFullSheetPath
+                        if (!srcPath.isNullOrBlank()) {
+                            val srcSheet = assetStorage.loadBitmapFromFile(srcPath, maxDimension = selectedResolution.px)
                             if (srcSheet != null && !srcSheet.isRecycled) {
                                 val recolored = CharacterRecolorAndroid.recolorBitmapSkin(srcSheet, targetHex)
                                 val saved = assetStorage.exportTransparentAtlasPng(recolored, "${config.textureName}_skin", saveToGallery = false)
@@ -542,11 +561,13 @@ fun CharacterMakerScreen(
                         }
                         newSheetPath to nextPlacements
                     }
-                    config = config.copy(
-                        importedFullSheetPath = updated.first,
-                        placements = updated.second
-                    )
-                    statusBanner = "Applied Hue-Cone skin tone $targetHex (black hair & outlines preserved)!"
+                    config = config.withAngleAtlas(
+                        orientation = activeAngle,
+                        path = updated.first ?: config.importedFullSheetPath.orEmpty(),
+                        inlineSvg = null
+                    ).copy(placements = updated.second)
+                    showImportedSheet = true
+                    statusBanner = "Skin tone updated to $targetHex (black hair & outlines preserved)!"
                 }
             } finally {
                 isBusy = false
@@ -560,17 +581,28 @@ fun CharacterMakerScreen(
         scope.launch {
             isBusy = true
             try {
-                val curSvg = config.inlineAtlasSvg
+                val curSvg = withContext(Dispatchers.IO) {
+                    config.inlineAtlasSvg
+                        ?: config.importedFullSheetPath?.takeIf { SvgAtlasRenderer.isSvgPath(it) }?.let {
+                            assetStorage.readSvgTextFromPath(it)
+                        }
+                }
                 if (!curSvg.isNullOrBlank()) {
                     val recoloredSvg = withContext(Dispatchers.IO) {
                         CharacterRecolorCore.recolorSvgGarment(curSvg, zone, targetHex, config.resolvedSchema)
                     }
                     val savedPath = assetStorage.exportCleanAtlasSvg(recoloredSvg, "${config.textureName}_${zone.id}")
-                    config = config.copy(
-                        inlineAtlasSvg = recoloredSvg,
-                        importedFullSheetPath = savedPath ?: config.importedFullSheetPath
-                    )
-                    statusBanner = "Recolored ${zone.label} -> $targetHex in SVG atlas!"
+                    if (savedPath != null) {
+                        config = config.withAngleAtlas(
+                            orientation = activeAngle,
+                            path = savedPath,
+                            inlineSvg = recoloredSvg
+                        ).copy(renderMode = "SVG")
+                        showImportedSheet = true
+                        statusBanner = "Dyed ${zone.label} -> $targetHex in HD SVG!"
+                    } else {
+                        statusBanner = "Could not save dyed SVG — check storage."
+                    }
                 } else {
                     val updated = withContext(Dispatchers.IO) {
                         var newSheetPath = config.importedFullSheetPath
@@ -590,11 +622,12 @@ fun CharacterMakerScreen(
                             }
                         }
                         val nextPlacements = LinkedHashMap(config.placements)
+                        val protectSkin = zone != OutfitGarmentZone.HAIR
                         for (slot in zone.slots) {
                             val curP = nextPlacements[slot.id] ?: continue
                             val path = curP.partImagePath ?: continue
                             val srcBmp = assetStorage.loadBitmapFromFile(path, maxDimension = 768) ?: continue
-                            val recolored = CharacterRecolorAndroid.recolorSingleSlotBitmapGarment(srcBmp, targetHex)
+                            val recolored = CharacterRecolorAndroid.recolorSingleSlotBitmapGarment(srcBmp, targetHex, protectSkin = protectSkin)
                             val saved = assetStorage.exportTransparentAtlasPng(recolored, "${config.textureName}_${slot.id}_${zone.id}", saveToGallery = false)
                             recolored.recycle()
                             if (saved != null) {
@@ -603,11 +636,13 @@ fun CharacterMakerScreen(
                         }
                         newSheetPath to nextPlacements
                     }
-                    config = config.copy(
-                        importedFullSheetPath = updated.first,
-                        placements = updated.second
-                    )
-                    statusBanner = "Recolored ${zone.label} -> $targetHex (outlines & skin protected)!"
+                    config = config.withAngleAtlas(
+                        orientation = activeAngle,
+                        path = updated.first ?: config.importedFullSheetPath.orEmpty(),
+                        inlineSvg = null
+                    ).copy(placements = updated.second)
+                    showImportedSheet = true
+                    statusBanner = "Dyed ${zone.label} -> $targetHex (outlines & skin protected)!"
                 }
             } finally {
                 isBusy = false
@@ -625,11 +660,20 @@ fun CharacterMakerScreen(
                 svgInline = snap.originalSlotSvgs[slotId]
             )
         }
-        config = config.copy(
-            importedFullSheetPath = snap.originalSheetPath,
-            inlineAtlasSvg = snap.originalInlineSvg,
-            placements = restoredPlacements
-        )
+        val origPath = snap.originalSheetPath
+        config = if (!origPath.isNullOrBlank()) {
+            config.withAngleAtlas(
+                orientation = activeAngle,
+                path = origPath,
+                inlineSvg = snap.originalInlineSvg
+            ).copy(placements = restoredPlacements)
+        } else {
+            config.copy(
+                importedFullSheetPath = snap.originalSheetPath,
+                inlineAtlasSvg = snap.originalInlineSvg,
+                placements = restoredPlacements
+            )
+        }
         recolorBackup = null
         statusBanner = "Reset All restored original character colors!"
     }
@@ -816,13 +860,6 @@ fun CharacterMakerScreen(
                     selectedResolution = res
                     config = config.copy(resolutionPx = res.px)
                 },
-                testAnimation = testAnimation,
-                testAnimMenuExpanded = testAnimMenuExpanded,
-                onToggleTestAnimMenu = { testAnimMenuExpanded = it },
-                onSelectTestAnim = { anim ->
-                    testAnimation = anim
-                    testAnimMenuExpanded = false
-                },
                 isKaitoDemoLoaded = isKaitoDemoLoaded,
                 isSvgMode = config.isSvgMode,
                 activeAngle = activeAngle,
@@ -832,15 +869,7 @@ fun CharacterMakerScreen(
                 moreMenuExpanded = moreMenuExpanded,
                 onToggleMoreMenu = { moreMenuExpanded = it },
                 isBusy = isBusy,
-                onImportTex = {
-                    fullSheetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
-                },
                 onExportTex = { runExportAtlas(saveToLibraryAfter = false) },
-                onOpenSlotEditorPro = { editingProSlot = selectedSlot ?: AtlasPartSlot.HEAD },
-                onOpenPngSlicer = { showPngSlicer = true },
-                onOpenRigFit = { showRigFitDialog = true },
-                onOpenRecolor = { showRecolorDialog = true },
-                onOpenAudit = { showAuditDialog = true },
                 onOpenCodeDialog = { showCodeDialog = true },
                 onSaveRig = { runExportAtlas(saveToLibraryAfter = true) },
                 onBack = onBack
@@ -899,213 +928,51 @@ fun CharacterMakerScreen(
                     .padding(6.dp)
             ) {
                 val isWide = maxWidth >= 740.dp
-                if (isWide) {
-                    // Wide / Tablet / Landscape 3-Pane Studio Layout
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val selectedIsLocked = selectedSlot?.let { config.isSlotLocked(it) } == true
-                        LeftToggleRail(
-                            isDragPartMode = isDragPartMode,
-                            showBgGuide = showBgGuide,
-                            showChartGrid = showChartGrid,
-                            showImportedSheet = showImportedSheet,
-                            faceBakedInHead = config.faceBakedInHead,
-                            selectedSlotLocked = selectedIsLocked,
-                            hasSelectedSlot = selectedSlot != null,
-                            canResetSelectedPart = isDragPartMode && selectedSlot != null && !selectedIsLocked,
-                            onToggleDrag = { isDragPartMode = !isDragPartMode },
-                            onToggleBg = { showBgGuide = !showBgGuide },
-                            onToggleChart = { showChartGrid = !showChartGrid },
-                            onToggleImg = { showImportedSheet = !showImportedSheet },
-                            onToggleFaceBaked = {
-                                val next = !config.faceBakedInHead
-                                config = config.copy(faceBakedInHead = next)
-                                statusBanner = if (next) {
-                                    "Face Baked in Head ON — separate eye/brow/mouth overlays hidden"
-                                } else {
-                                    "Face Baked in Head OFF — separate eye/brow/mouth slots active"
-                                }
-                            },
-                            onToggleLockSelectedPart = {
-                                selectedSlot?.let { slot ->
-                                    val cur = config.placementFor(slot)
-                                    config = config.copy(
-                                        placements = config.placements + (slot.id to cur.copy(locked = !cur.locked))
-                                    )
-                                }
-                            },
-                            onResetSelectedPart = {
-                                selectedSlot?.let { slot ->
-                                    val cur = config.placementFor(slot)
-                                    if (!cur.locked) {
-                                        config = config.copy(
-                                            placements = config.placements + (slot.id to cur.copy(
-                                                offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
-                                            ))
-                                        )
-                                    }
-                                }
-                            }
-                        )
-
-                        if (previewEnabled) {
-                            LiveRigPreviewPanel(
-                                poseTemplate = config.poseTemplate,
-                                testAnimation = testAnimation,
-                                liveSlices = livePreviewSlices,
-                                orientation = activeAngle,
-                                skipFaceOverlays = config.faceBakedInHead,
-                                rigFit = config.rigFit,
-                                modifier = Modifier
-                                    .width(220.dp)
-                                    .fillMaxHeight()
-                            )
-                        }
-
-                        AtlasWorkspaceCanvas(
-                            config = config,
-                            partBitmapsBySlot = individualPartBitmaps,
-                            importedSheetBitmap = importedSheetBitmap,
-                            selectedSlot = selectedSlot,
-                            isDragPartMode = isDragPartMode,
-                            showBgGuide = showBgGuide,
-                            showChartGrid = showChartGrid,
-                            showImportedSheet = showImportedSheet,
-                            onSelectSlot = { selectedSlot = it },
-                            onTransformSelectedSlot = { dx, dy, scaleFactor, rotDelta ->
-                                val slot = selectedSlot ?: return@AtlasWorkspaceCanvas
-                                val cur = config.placementFor(slot)
-                                if (cur.locked) return@AtlasWorkspaceCanvas
-                                config = config.copy(
-                                    placements = config.placements + (slot.id to cur.copy(
-                                        offsetX = (cur.offsetX + dx).coerceIn(-0.6f, 0.6f),
-                                        offsetY = (cur.offsetY + dy).coerceIn(-0.6f, 0.6f),
-                                        scale = (cur.scale * scaleFactor).coerceIn(0.25f, 2.8f),
-                                        rotationDeg = cur.rotationDeg + rotDelta
-                                    ))
-                                )
-                            },
-                            focusSlotTrigger = focusSlotTrigger,
-                            onEditSelectedSlotPro = { slot ->
-                                selectedSlot = slot
-                                editingProSlot = slot
-                            },
-                            onMirrorSelectedSlot = { slot -> mirrorSlotToOpposite(slot) },
-                            onClearSelectedSlot = { slot ->
-                                val cur = config.placementFor(slot)
-                                config = config.copy(
-                                    placements = config.placements + (slot.id to cur.copy(
-                                        partImagePath = null, offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
-                                    ))
-                                )
-                                statusBanner = "Cleared custom part in ${slot.label}"
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-
-                        RightPartsInspectorPanel(
-                            config = config,
-                            selectedSlot = selectedSlot,
-                            previewEnabled = previewEnabled,
-                            bodyPartsExpanded = bodyPartsExpanded,
-                            loadedSheetSlots = if (showImportedSheet) importedSheetSlices.keys else emptySet(),
-                            onTogglePreview = { previewEnabled = it },
-                            onToggleBodyParts = { bodyPartsExpanded = it },
-                            onSelectSlot = { selectedSlot = it },
-                            onToggleSlotVisible = { slot, visible ->
-                                val cur = config.placementFor(slot)
-                                config = config.copy(
-                                    placements = config.placements + (slot.id to cur.copy(visible = visible))
-                                )
-                            },
-                            onToggleSlotLocked = { slot ->
-                                val cur = config.placementFor(slot)
-                                config = config.copy(
-                                    placements = config.placements + (slot.id to cur.copy(locked = !cur.locked))
-                                )
-                            },
-                            onImportSlotPng = { slot ->
-                                pendingImportSlot = slot
-                                partAssetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
-                            },
-                            onEditSlotPro = { slot ->
-                                selectedSlot = slot
-                                editingProSlot = slot
-                            },
-                            onClearSlotPng = { slot ->
-                                val cur = config.placementFor(slot)
-                                config = config.copy(
-                                    placements = config.placements + (slot.id to cur.copy(
-                                        partImagePath = null, offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
-                                    ))
-                                )
-                            },
-                            modifier = Modifier
-                                .width(if (bodyPartsExpanded) 256.dp else 132.dp)
-                                .fillMaxHeight()
+                val selectedIsLocked = selectedSlot?.let { config.isSlotLocked(it) } == true
+                val toggleFaceBakedAction = {
+                    val next = !config.faceBakedInHead
+                    config = config.copy(faceBakedInHead = next)
+                    statusBanner = if (next) {
+                        "Face Baked in Head ON — separate eye/brow/mouth overlays hidden"
+                    } else {
+                        "Face Baked in Head OFF — separate eye/brow/mouth slots active"
+                    }
+                }
+                val toggleLockPartAction = {
+                    selectedSlot?.let { slot ->
+                        val cur = config.placementFor(slot)
+                        config = config.copy(
+                            placements = config.placements + (slot.id to cur.copy(locked = !cur.locked))
                         )
                     }
-                } else {
-                    // Compact Portrait Phone Layout: Top Live Preview + Atlas with Left Toggles, Bottom Right-Panel Dock
+                    Unit
+                }
+                val resetPartAction = {
+                    selectedSlot?.let { slot ->
+                        val cur = config.placementFor(slot)
+                        if (!cur.locked) {
+                            config = config.copy(
+                                placements = config.placements + (slot.id to cur.copy(
+                                    offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
+                                ))
+                            )
+                        }
+                    }
+                    Unit
+                }
+
+                if (isWide) {
+                    // Wide / Tablet / Landscape Layout: Full-width Stage + Bottom Horizontal Toolbars & Side Inspector
                     Column(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val selectedIsLocked = selectedSlot?.let { config.isSlotLocked(it) } == true
                         Row(
                             modifier = Modifier
-                                .weight(if (bodyPartsExpanded) 0.56f else 0.86f)
+                                .weight(1f)
                                 .fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            LeftToggleRail(
-                                isDragPartMode = isDragPartMode,
-                                showBgGuide = showBgGuide,
-                                showChartGrid = showChartGrid,
-                                showImportedSheet = showImportedSheet,
-                                faceBakedInHead = config.faceBakedInHead,
-                                selectedSlotLocked = selectedIsLocked,
-                                hasSelectedSlot = selectedSlot != null,
-                                canResetSelectedPart = isDragPartMode && selectedSlot != null && !selectedIsLocked,
-                                onToggleDrag = { isDragPartMode = !isDragPartMode },
-                                onToggleBg = { showBgGuide = !showBgGuide },
-                                onToggleChart = { showChartGrid = !showChartGrid },
-                                onToggleImg = { showImportedSheet = !showImportedSheet },
-                                onToggleFaceBaked = {
-                                    val next = !config.faceBakedInHead
-                                    config = config.copy(faceBakedInHead = next)
-                                    statusBanner = if (next) {
-                                        "Face Baked in Head ON — separate eye/brow/mouth overlays hidden"
-                                    } else {
-                                        "Face Baked in Head OFF — separate eye/brow/mouth slots active"
-                                    }
-                                },
-                                onToggleLockSelectedPart = {
-                                    selectedSlot?.let { slot ->
-                                        val cur = config.placementFor(slot)
-                                        config = config.copy(
-                                            placements = config.placements + (slot.id to cur.copy(locked = !cur.locked))
-                                        )
-                                    }
-                                },
-                                onResetSelectedPart = {
-                                    selectedSlot?.let { slot ->
-                                        val cur = config.placementFor(slot)
-                                        if (!cur.locked) {
-                                            config = config.copy(
-                                                placements = config.placements + (slot.id to cur.copy(
-                                                    offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
-                                                ))
-                                            )
-                                        }
-                                    }
-                                }
-                            )
-
                             if (previewEnabled) {
                                 LiveRigPreviewPanel(
                                     poseTemplate = config.poseTemplate,
@@ -1115,7 +982,7 @@ fun CharacterMakerScreen(
                                     skipFaceOverlays = config.faceBakedInHead,
                                     rigFit = config.rigFit,
                                     modifier = Modifier
-                                        .weight(0.42f)
+                                        .width(230.dp)
                                         .fillMaxHeight()
                                 )
                             }
@@ -1159,10 +1026,220 @@ fun CharacterMakerScreen(
                                     statusBanner = "Cleared custom part in ${slot.label}"
                                 },
                                 modifier = Modifier
-                                    .weight(if (previewEnabled) 0.58f else 1f)
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+
+                            RightPartsInspectorPanel(
+                                config = config,
+                                selectedSlot = selectedSlot,
+                                previewEnabled = previewEnabled,
+                                bodyPartsExpanded = bodyPartsExpanded,
+                                loadedSheetSlots = if (showImportedSheet) importedSheetSlices.keys else emptySet(),
+                                onTogglePreview = { previewEnabled = it },
+                                onToggleBodyParts = { bodyPartsExpanded = it },
+                                onSelectSlot = { selectedSlot = it },
+                                onToggleSlotVisible = { slot, visible ->
+                                    val cur = config.placementFor(slot)
+                                    config = config.copy(
+                                        placements = config.placements + (slot.id to cur.copy(visible = visible))
+                                    )
+                                },
+                                onToggleSlotLocked = { slot ->
+                                    val cur = config.placementFor(slot)
+                                    config = config.copy(
+                                        placements = config.placements + (slot.id to cur.copy(locked = !cur.locked))
+                                    )
+                                },
+                                onImportSlotPng = { slot ->
+                                    pendingImportSlot = slot
+                                    partAssetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
+                                },
+                                onEditSlotPro = { slot ->
+                                    selectedSlot = slot
+                                    editingProSlot = slot
+                                },
+                                onClearSlotPng = { slot ->
+                                    val cur = config.placementFor(slot)
+                                    config = config.copy(
+                                        placements = config.placements + (slot.id to cur.copy(
+                                            partImagePath = null, offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
+                                        ))
+                                    )
+                                },
+                                modifier = Modifier
+                                    .width(if (bodyPartsExpanded) 256.dp else 148.dp)
                                     .fillMaxHeight()
                             )
                         }
+
+                        HorizontalViewToggleBar(
+                            isDragPartMode = isDragPartMode,
+                            showBgGuide = showBgGuide,
+                            showChartGrid = showChartGrid,
+                            showImportedSheet = showImportedSheet,
+                            faceBakedInHead = config.faceBakedInHead,
+                            selectedSlotLocked = selectedIsLocked,
+                            hasSelectedSlot = selectedSlot != null,
+                            canResetSelectedPart = isDragPartMode && selectedSlot != null && !selectedIsLocked,
+                            onToggleDrag = { isDragPartMode = !isDragPartMode },
+                            onToggleBg = { showBgGuide = !showBgGuide },
+                            onToggleChart = { showChartGrid = !showChartGrid },
+                            onToggleImg = { showImportedSheet = !showImportedSheet },
+                            onToggleFaceBaked = toggleFaceBakedAction,
+                            onToggleLockSelectedPart = toggleLockPartAction,
+                            onResetSelectedPart = resetPartAction
+                        )
+
+                        QuickStudioToolsBar(
+                            resolution = selectedResolution,
+                            onSelectResolution = { res ->
+                                selectedResolution = res
+                                config = config.copy(resolutionPx = res.px)
+                            },
+                            testAnimation = testAnimation,
+                            testAnimMenuExpanded = testAnimMenuExpanded,
+                            onToggleTestAnimMenu = { testAnimMenuExpanded = it },
+                            onSelectTestAnim = { anim ->
+                                testAnimation = anim
+                                testAnimMenuExpanded = false
+                            },
+                            isKaitoDemoLoaded = isKaitoDemoLoaded,
+                            onLoadKaitoDemo = { loadKaitoDemoAngle(activeAngle) },
+                            isBusy = isBusy,
+                            onImportTex = {
+                                fullSheetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
+                            },
+                            onExportTex = { runExportAtlas(saveToLibraryAfter = false) },
+                            onOpenSlotEditorPro = { editingProSlot = selectedSlot ?: AtlasPartSlot.HEAD },
+                            onOpenPngSlicer = { showPngSlicer = true },
+                            onOpenRigFit = { showRigFitDialog = true },
+                            onOpenRecolor = { showRecolorDialog = true },
+                            onOpenAudit = { showAuditDialog = true },
+                            onOpenCodeDialog = { showCodeDialog = true }
+                        )
+                    }
+                } else {
+                    // Compact Portrait Phone Layout:
+                    // 1) Full-Width Live Preview + Atlas Canvas (maximum canvas breathing room!)
+                    // 2) Horizontal Compact View Toggles (Pan, BG, Chart, IMG, Face, Lock, Reset)
+                    // 3) Horizontal Quick Studio Tools (Idle, Import, PNG Slicer, Edit Slot, Recolor, Rig Fit, Audit, Export, Code)
+                    // 4) Preview & Body Parts Dock at bottom
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(if (bodyPartsExpanded) 0.52f else 0.84f)
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (previewEnabled) {
+                                LiveRigPreviewPanel(
+                                    poseTemplate = config.poseTemplate,
+                                    testAnimation = testAnimation,
+                                    liveSlices = livePreviewSlices,
+                                    orientation = activeAngle,
+                                    skipFaceOverlays = config.faceBakedInHead,
+                                    rigFit = config.rigFit,
+                                    modifier = Modifier
+                                        .weight(0.45f)
+                                        .fillMaxHeight()
+                                )
+                            }
+
+                            AtlasWorkspaceCanvas(
+                                config = config,
+                                partBitmapsBySlot = individualPartBitmaps,
+                                importedSheetBitmap = importedSheetBitmap,
+                                selectedSlot = selectedSlot,
+                                isDragPartMode = isDragPartMode,
+                                showBgGuide = showBgGuide,
+                                showChartGrid = showChartGrid,
+                                showImportedSheet = showImportedSheet,
+                                onSelectSlot = { selectedSlot = it },
+                                onTransformSelectedSlot = { dx, dy, scaleFactor, rotDelta ->
+                                    val slot = selectedSlot ?: return@AtlasWorkspaceCanvas
+                                    val cur = config.placementFor(slot)
+                                    if (cur.locked) return@AtlasWorkspaceCanvas
+                                    config = config.copy(
+                                        placements = config.placements + (slot.id to cur.copy(
+                                            offsetX = (cur.offsetX + dx).coerceIn(-0.6f, 0.6f),
+                                            offsetY = (cur.offsetY + dy).coerceIn(-0.6f, 0.6f),
+                                            scale = (cur.scale * scaleFactor).coerceIn(0.25f, 2.8f),
+                                            rotationDeg = cur.rotationDeg + rotDelta
+                                        ))
+                                    )
+                                },
+                                focusSlotTrigger = focusSlotTrigger,
+                                onEditSelectedSlotPro = { slot ->
+                                    selectedSlot = slot
+                                    editingProSlot = slot
+                                },
+                                onMirrorSelectedSlot = { slot -> mirrorSlotToOpposite(slot) },
+                                onClearSelectedSlot = { slot ->
+                                    val cur = config.placementFor(slot)
+                                    config = config.copy(
+                                        placements = config.placements + (slot.id to cur.copy(
+                                            partImagePath = null, offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
+                                        ))
+                                    )
+                                    statusBanner = "Cleared custom part in ${slot.label}"
+                                },
+                                modifier = Modifier
+                                    .weight(if (previewEnabled) 0.55f else 1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        // Compact Horizontal View Toggles (Pan, BG, Chart, IMG, Face, Lock, Reset) directly above Preview & Body Parts
+                        HorizontalViewToggleBar(
+                            isDragPartMode = isDragPartMode,
+                            showBgGuide = showBgGuide,
+                            showChartGrid = showChartGrid,
+                            showImportedSheet = showImportedSheet,
+                            faceBakedInHead = config.faceBakedInHead,
+                            selectedSlotLocked = selectedIsLocked,
+                            hasSelectedSlot = selectedSlot != null,
+                            canResetSelectedPart = isDragPartMode && selectedSlot != null && !selectedIsLocked,
+                            onToggleDrag = { isDragPartMode = !isDragPartMode },
+                            onToggleBg = { showBgGuide = !showBgGuide },
+                            onToggleChart = { showChartGrid = !showChartGrid },
+                            onToggleImg = { showImportedSheet = !showImportedSheet },
+                            onToggleFaceBaked = toggleFaceBakedAction,
+                            onToggleLockSelectedPart = toggleLockPartAction,
+                            onResetSelectedPart = resetPartAction
+                        )
+
+                        // Quick Studio Tools (Idle, Import, PNG Slicer, Edit Slot, Recolor, Rig Fit, Audit, Export, Code) directly above Preview & Body Parts
+                        QuickStudioToolsBar(
+                            resolution = selectedResolution,
+                            onSelectResolution = { res ->
+                                selectedResolution = res
+                                config = config.copy(resolutionPx = res.px)
+                            },
+                            testAnimation = testAnimation,
+                            testAnimMenuExpanded = testAnimMenuExpanded,
+                            onToggleTestAnimMenu = { testAnimMenuExpanded = it },
+                            onSelectTestAnim = { anim ->
+                                testAnimation = anim
+                                testAnimMenuExpanded = false
+                            },
+                            isKaitoDemoLoaded = isKaitoDemoLoaded,
+                            onLoadKaitoDemo = { loadKaitoDemoAngle(activeAngle) },
+                            isBusy = isBusy,
+                            onImportTex = {
+                                fullSheetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
+                            },
+                            onExportTex = { runExportAtlas(saveToLibraryAfter = false) },
+                            onOpenSlotEditorPro = { editingProSlot = selectedSlot ?: AtlasPartSlot.HEAD },
+                            onOpenPngSlicer = { showPngSlicer = true },
+                            onOpenRigFit = { showRigFitDialog = true },
+                            onOpenRecolor = { showRecolorDialog = true },
+                            onOpenAudit = { showAuditDialog = true },
+                            onOpenCodeDialog = { showCodeDialog = true }
+                        )
 
                         RightPartsInspectorPanel(
                             config = config,
@@ -1203,7 +1280,7 @@ fun CharacterMakerScreen(
                             },
                             modifier = Modifier
                                 .then(
-                                    if (bodyPartsExpanded) Modifier.weight(0.44f) else Modifier.wrapContentHeight()
+                                    if (bodyPartsExpanded) Modifier.weight(0.48f) else Modifier.wrapContentHeight()
                                 )
                                 .fillMaxWidth()
                         )
@@ -1288,10 +1365,6 @@ private fun MakerTopControlBar(
     onTextureNameChange: (String) -> Unit,
     resolution: AtlasResolution,
     onSelectResolution: (AtlasResolution) -> Unit,
-    testAnimation: MakerTestAnimation,
-    testAnimMenuExpanded: Boolean,
-    onToggleTestAnimMenu: (Boolean) -> Unit,
-    onSelectTestAnim: (MakerTestAnimation) -> Unit,
     isKaitoDemoLoaded: Boolean,
     isSvgMode: Boolean,
     activeAngle: CharacterOrientation,
@@ -1301,13 +1374,7 @@ private fun MakerTopControlBar(
     moreMenuExpanded: Boolean,
     onToggleMoreMenu: (Boolean) -> Unit,
     isBusy: Boolean,
-    onImportTex: () -> Unit,
     onExportTex: () -> Unit,
-    onOpenSlotEditorPro: () -> Unit,
-    onOpenPngSlicer: () -> Unit,
-    onOpenRigFit: () -> Unit,
-    onOpenRecolor: () -> Unit,
-    onOpenAudit: () -> Unit,
     onOpenCodeDialog: () -> Unit,
     onSaveRig: () -> Unit,
     onBack: () -> Unit
@@ -1320,7 +1387,7 @@ private fun MakerTopControlBar(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Row 1: Back + Clean Character Name + Save Rig + Beginner-Friendly More Menu
+            // Row 1: Back + Clean Character Name + Save Rig + More Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1428,7 +1495,7 @@ private fun MakerTopControlBar(
                 }
             }
 
-            // Universal 5-Angle Workspace Switcher (always enabled by default for ALL characters)
+            // Row 2: Canonical 5-Angle Workspace Switcher (F | 3/4 F | Side | 3/4 B | Back)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1453,7 +1520,8 @@ private fun MakerTopControlBar(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
-                CharacterOrientation.entries.forEach { orient ->
+                AtlasPoseTemplate.entries.forEach { poseTemplate ->
+                    val orient = poseTemplate.defaultOrientation
                     val active = orient == activeAngle
                     val hasDedicatedAtlas = isKaitoDemoLoaded || orient.name in configuredAngles
                     Surface(
@@ -1469,7 +1537,7 @@ private fun MakerTopControlBar(
                             }
                         ),
                         modifier = Modifier
-                            .height(34.dp)
+                            .height(32.dp)
                             .testTag("maker_angle_${orient.name.lowercase()}")
                     ) {
                         Row(
@@ -1486,248 +1554,27 @@ private fun MakerTopControlBar(
                                 )
                             }
                             Text(
-                                text = orient.shortLabel,
+                                text = poseTemplate.shortLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (active) StudioTextPrimary else StudioTextSecondary,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
-                }
-            }
-
-            // Row 2: Beginner-Friendly Grouped Quick Studio Tools (all features 1-tap accessible)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                // Test Animation Dropdown (Idle, Walk, Hand Poses, MTH1-MTH4)
-                Box {
-                    OutlinedButton(
-                        onClick = { onToggleTestAnimMenu(true) },
-                        border = BorderStroke(1.dp, AmberKeyframe.copy(alpha = 0.8f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = StudioBadgeAmberBg.copy(alpha = 0.7f),
-                            contentColor = AmberKeyframe
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .testTag("maker_test_anim_dropdown")
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null, tint = AmberKeyframe, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(testAnimation.displayName, style = MaterialTheme.typography.labelSmall, color = AmberKeyframe, fontWeight = FontWeight.Bold)
-                        Icon(Icons.Rounded.ArrowDropDown, null, tint = AmberKeyframe, modifier = Modifier.size(16.dp))
-                    }
-                    DropdownMenu(
-                        expanded = testAnimMenuExpanded,
-                        onDismissRequest = { onToggleTestAnimMenu(false) },
-                        containerColor = StudioPanel
-                    ) {
-                        MakerTestAnimation.entries.forEach { anim ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        anim.displayName,
-                                        color = if (anim == testAnimation) ElectricCyan else StudioTextPrimary,
-                                        fontWeight = if (anim == testAnimation) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                onClick = { onSelectTestAnim(anim) },
-                                modifier = Modifier.testTag("maker_test_anim_${anim.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-
-                // 1-Tap Kaito Demo shortcut if not already loaded
-                if (!isKaitoDemoLoaded) {
-                    OutlinedButton(
-                        onClick = onLoadKaitoDemo,
-                        enabled = !isBusy,
-                        border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.85f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = StudioBadgeEmeraldBg.copy(alpha = 0.65f),
-                            contentColor = EmeraldLayer
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .testTag("maker_load_kaito_demo_btn")
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Kaito Demo", style = MaterialTheme.typography.labelSmall, color = EmeraldLayer, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // ImportTex
-                OutlinedButton(
-                    onClick = onImportTex,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, ElectricCyan),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_import_tex_btn")
-                ) {
-                    Icon(Icons.Rounded.UploadFile, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Import", style = MaterialTheme.typography.labelSmall, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
-                }
-
-                // Smart PNG Slicer Studio
-                OutlinedButton(
-                    onClick = onOpenPngSlicer,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, VioletLayer),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_png_slicer_btn")
-                ) {
-                    Icon(Icons.Rounded.ContentCut, null, tint = VioletLayer, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("PNG Slicer", style = MaterialTheme.typography.labelSmall, color = VioletLayer, fontWeight = FontWeight.SemiBold)
-                }
-
-                // Slot Editor Pro 520x520
-                OutlinedButton(
-                    onClick = onOpenSlotEditorPro,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, PinkLayer),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_slot_editor_pro_btn")
-                ) {
-                    Icon(Icons.Rounded.Brush, null, tint = PinkLayer, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Edit Slot", style = MaterialTheme.typography.labelSmall, color = PinkLayer, fontWeight = FontWeight.SemiBold)
-                }
-
-                // Skin & Outfit Recolor Suite
-                OutlinedButton(
-                    onClick = onOpenRecolor,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, OrangeLayer),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_recolor_btn")
-                ) {
-                    Icon(Icons.Rounded.Palette, null, tint = OrangeLayer, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Recolor", style = MaterialTheme.typography.labelSmall, color = OrangeLayer, fontWeight = FontWeight.SemiBold)
-                }
-
-                // Rig Fit & Concentric Ball-Joint Inspector
-                OutlinedButton(
-                    onClick = onOpenRigFit,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, AmberKeyframe),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_rig_fit_btn")
-                ) {
-                    Icon(Icons.Rounded.Tune, null, tint = AmberKeyframe, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Rig Fit", style = MaterialTheme.typography.labelSmall, color = AmberKeyframe, fontWeight = FontWeight.SemiBold)
-                }
-
-                // 8-Category Slot Audit + AndroidSVG 1.4 Compliance Check
-                OutlinedButton(
-                    onClick = onOpenAudit,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, EmeraldLayer),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_audit_btn")
-                ) {
-                    Icon(Icons.Rounded.Verified, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Audit", style = MaterialTheme.typography.labelSmall, color = EmeraldLayer, fontWeight = FontWeight.SemiBold)
-                }
-
-                // ExportTex
-                Button(
-                    onClick = onExportTex,
-                    enabled = !isBusy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ElectricCyan,
-                        contentColor = StudioObsidian
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_export_tex_btn")
-                ) {
-                    Icon(Icons.Rounded.Download, null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Export", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                }
-
-                // Code (.fcchar.json / .svg)
-                OutlinedButton(
-                    onClick = onOpenCodeDialog,
-                    enabled = !isBusy,
-                    border = BorderStroke(1.dp, EmeraldLayer),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("maker_code_dialog_btn")
-                ) {
-                    Icon(Icons.Rounded.Code, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Code", style = MaterialTheme.typography.labelSmall, color = EmeraldLayer, fontWeight = FontWeight.SemiBold)
-                }
-
-                // Resolution Selector (2048x2048 / 4096x4096)
-                AtlasResolution.entries.forEach { res ->
-                    val active = res == resolution
-                    FilterChip(
-                        selected = active,
-                        onClick = { onSelectResolution(res) },
-                        label = { Text(res.label, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = StudioPanel,
-                            labelColor = StudioTextSecondary,
-                            selectedContainerColor = ElectricCyanDim,
-                            selectedLabelColor = ElectricCyan
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = active,
-                            borderColor = StudioBorderSubtle,
-                            selectedBorderColor = ElectricCyan
-                        ),
-                        modifier = Modifier.testTag("maker_res_${res.px}")
-                    )
                 }
             }
         }
     }
 }
 
+/**
+ * Compact Horizontal View Toggles Bar (Pan/Part, BG, Chart, IMG, Face/Baked, Lock, Reset)
+ * positioned directly above Preview & Body Parts so the Live Preview + Atlas Workspace get full screen width.
+ */
 @Composable
-private fun LeftToggleRail(
+private fun HorizontalViewToggleBar(
     isDragPartMode: Boolean,
     showBgGuide: Boolean,
     showChartGrid: Boolean,
@@ -1746,19 +1593,19 @@ private fun LeftToggleRail(
 ) {
     Surface(
         color = StudioCharcoal,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, StudioBorderSubtle),
-        modifier = Modifier.width(56.dp)
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .fillMaxHeight()
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = 6.dp, horizontal = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            RailToggleButton(
+            CompactHorizontalToggleChip(
                 label = if (isDragPartMode) "Part" else "Pan",
                 icon = if (isDragPartMode) Icons.Rounded.OpenWith else Icons.Rounded.PanTool,
                 active = isDragPartMode,
@@ -1766,7 +1613,7 @@ private fun LeftToggleRail(
                 testTag = "maker_toggle_drag",
                 onClick = onToggleDrag
             )
-            RailToggleButton(
+            CompactHorizontalToggleChip(
                 label = "BG",
                 icon = Icons.Rounded.AccessibilityNew,
                 active = showBgGuide,
@@ -1774,7 +1621,7 @@ private fun LeftToggleRail(
                 testTag = "maker_toggle_bg",
                 onClick = onToggleBg
             )
-            RailToggleButton(
+            CompactHorizontalToggleChip(
                 label = "Chart",
                 icon = Icons.Rounded.GridOn,
                 active = showChartGrid,
@@ -1782,25 +1629,24 @@ private fun LeftToggleRail(
                 testTag = "maker_toggle_chart",
                 onClick = onToggleChart
             )
-            RailToggleButton(
+            CompactHorizontalToggleChip(
                 label = "IMG",
                 icon = Icons.Rounded.Image,
                 active = showImportedSheet,
-                accentColor = Color(0xFFA78BFA),
+                accentColor = VioletLayer,
                 testTag = "maker_toggle_img",
                 onClick = onToggleImg
             )
-            RailToggleButton(
+            CompactHorizontalToggleChip(
                 label = if (faceBakedInHead) "Baked" else "Face",
                 icon = if (faceBakedInHead) Icons.Rounded.FaceRetouchingOff else Icons.Rounded.Face,
                 active = faceBakedInHead,
-                accentColor = Color(0xFFF472B6),
+                accentColor = PinkLayer,
                 testTag = "maker_toggle_face_baked",
                 onClick = onToggleFaceBaked
             )
             if (hasSelectedSlot) {
-                HorizontalDivider(color = StudioBorderSubtle, modifier = Modifier.padding(vertical = 1.dp))
-                RailToggleButton(
+                CompactHorizontalToggleChip(
                     label = if (selectedSlotLocked) "Locked" else "Lock",
                     icon = if (selectedSlotLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                     active = selectedSlotLocked,
@@ -1810,7 +1656,7 @@ private fun LeftToggleRail(
                 )
             }
             if (canResetSelectedPart) {
-                RailToggleButton(
+                CompactHorizontalToggleChip(
                     label = "Reset",
                     icon = Icons.Rounded.RestartAlt,
                     active = false,
@@ -1824,7 +1670,7 @@ private fun LeftToggleRail(
 }
 
 @Composable
-private fun RailToggleButton(
+private fun CompactHorizontalToggleChip(
     label: String,
     icon: ImageVector,
     active: Boolean,
@@ -1834,33 +1680,257 @@ private fun RailToggleButton(
 ) {
     Surface(
         onClick = onClick,
-        color = if (active) accentColor.copy(alpha = 0.22f) else StudioPanel,
-        shape = RoundedCornerShape(10.dp),
+        color = if (active) accentColor.copy(alpha = 0.20f) else StudioPanel,
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, if (active) accentColor else StudioBorderSubtle),
         modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
+            .height(32.dp)
             .testTag(testTag)
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (active) accentColor else StudioTextSecondary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(14.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (active) accentColor else StudioTextSecondary,
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
+    }
+}
+
+/**
+ * Horizontal Quick Studio Tools Strip (Idle anim, Import, PNG Slicer, Edit Slot, Recolor, Rig Fit, Audit, Export, Code, 2K/4K)
+ * positioned directly above Preview & Body Parts for one-handed thumb access.
+ */
+@Composable
+private fun QuickStudioToolsBar(
+    resolution: AtlasResolution,
+    onSelectResolution: (AtlasResolution) -> Unit,
+    testAnimation: MakerTestAnimation,
+    testAnimMenuExpanded: Boolean,
+    onToggleTestAnimMenu: (Boolean) -> Unit,
+    onSelectTestAnim: (MakerTestAnimation) -> Unit,
+    isKaitoDemoLoaded: Boolean,
+    onLoadKaitoDemo: () -> Unit,
+    isBusy: Boolean,
+    onImportTex: () -> Unit,
+    onExportTex: () -> Unit,
+    onOpenSlotEditorPro: () -> Unit,
+    onOpenPngSlicer: () -> Unit,
+    onOpenRigFit: () -> Unit,
+    onOpenRecolor: () -> Unit,
+    onOpenAudit: () -> Unit,
+    onOpenCodeDialog: () -> Unit
+) {
+    Surface(
+        color = StudioCharcoal,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, StudioBorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            // Test Animation Dropdown (Idle, Walk, Hand Poses, MTH1-MTH4)
+            Box {
+                OutlinedButton(
+                    onClick = { onToggleTestAnimMenu(true) },
+                    border = BorderStroke(1.dp, AmberKeyframe.copy(alpha = 0.8f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = StudioBadgeAmberBg.copy(alpha = 0.7f),
+                        contentColor = AmberKeyframe
+                    ),
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(33.dp)
+                        .testTag("maker_test_anim_dropdown")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, null, tint = AmberKeyframe, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text(testAnimation.displayName, style = MaterialTheme.typography.labelSmall, color = AmberKeyframe, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Rounded.ArrowDropDown, null, tint = AmberKeyframe, modifier = Modifier.size(14.dp))
+                }
+                DropdownMenu(
+                    expanded = testAnimMenuExpanded,
+                    onDismissRequest = { onToggleTestAnimMenu(false) },
+                    containerColor = StudioPanel
+                ) {
+                    MakerTestAnimation.entries.forEach { anim ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    anim.displayName,
+                                    color = if (anim == testAnimation) ElectricCyan else StudioTextPrimary,
+                                    fontWeight = if (anim == testAnimation) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = { onSelectTestAnim(anim) },
+                            modifier = Modifier.testTag("maker_test_anim_${anim.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            if (!isKaitoDemoLoaded) {
+                QuickStudioToolChip(
+                    label = "Kaito Demo",
+                    icon = Icons.Rounded.AutoAwesome,
+                    accent = EmeraldLayer,
+                    enabled = !isBusy,
+                    testTag = "maker_load_kaito_demo_btn",
+                    onClick = onLoadKaitoDemo
+                )
+            }
+
+            QuickStudioToolChip(
+                label = "Import",
+                icon = Icons.Rounded.UploadFile,
+                accent = ElectricCyan,
+                enabled = !isBusy,
+                testTag = "maker_import_tex_btn",
+                onClick = onImportTex
+            )
+            QuickStudioToolChip(
+                label = "PNG Slicer",
+                icon = Icons.Rounded.ContentCut,
+                accent = VioletLayer,
+                enabled = !isBusy,
+                testTag = "maker_png_slicer_btn",
+                onClick = onOpenPngSlicer
+            )
+            QuickStudioToolChip(
+                label = "Edit Slot",
+                icon = Icons.Rounded.Brush,
+                accent = PinkLayer,
+                enabled = !isBusy,
+                testTag = "maker_slot_editor_pro_btn",
+                onClick = onOpenSlotEditorPro
+            )
+            QuickStudioToolChip(
+                label = "Recolor",
+                icon = Icons.Rounded.Palette,
+                accent = OrangeLayer,
+                enabled = !isBusy,
+                testTag = "maker_recolor_btn",
+                onClick = onOpenRecolor
+            )
+            QuickStudioToolChip(
+                label = "Rig Fit",
+                icon = Icons.Rounded.Tune,
+                accent = AmberKeyframe,
+                enabled = !isBusy,
+                testTag = "maker_rig_fit_btn",
+                onClick = onOpenRigFit
+            )
+            QuickStudioToolChip(
+                label = "Audit",
+                icon = Icons.Rounded.Verified,
+                accent = EmeraldLayer,
+                enabled = !isBusy,
+                testTag = "maker_audit_btn",
+                onClick = onOpenAudit
+            )
+
+            Button(
+                onClick = onExportTex,
+                enabled = !isBusy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricCyan,
+                    contentColor = StudioObsidian
+                ),
+                shape = RoundedCornerShape(9.dp),
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .height(33.dp)
+                    .testTag("maker_export_tex_btn")
+            ) {
+                Icon(Icons.Rounded.Download, null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Export", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+
+            QuickStudioToolChip(
+                label = "Code",
+                icon = Icons.Rounded.Code,
+                accent = EmeraldLayer,
+                enabled = !isBusy,
+                testTag = "maker_code_dialog_btn",
+                onClick = onOpenCodeDialog
+            )
+
+            AtlasResolution.entries.forEach { res ->
+                val active = res == resolution
+                Surface(
+                    onClick = { onSelectResolution(res) },
+                    color = if (active) ElectricCyanDim else StudioPanel,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (active) ElectricCyan else StudioBorderSubtle),
+                    modifier = Modifier
+                        .height(33.dp)
+                        .testTag("maker_res_${res.px}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = res.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) ElectricCyan else StudioTextSecondary,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStudioToolChip(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    enabled: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.85f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = accent.copy(alpha = 0.10f),
+            contentColor = accent
+        ),
+        shape = RoundedCornerShape(9.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier
+            .height(33.dp)
+            .testTag(testTag)
+    ) {
+        Icon(icon, null, tint = accent, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 

@@ -619,6 +619,7 @@ object BuiltInCatalog {
                                     characterId = "char_aarav_desi",
                                     orientation = CharacterOrientation.THREE_QUARTER_FRONT,
                                     animationPresetType = AnimationPresetType.WALK,
+                                    pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                                     speedMultiplier = 1.0f,
                                     loopAnimation = true,
                                     keyframes = listOf(
@@ -689,6 +690,7 @@ object BuiltInCatalog {
                                     characterId = "char_alex_western",
                                     orientation = CharacterOrientation.THREE_QUARTER_FRONT,
                                     animationPresetType = AnimationPresetType.TALKING,
+                                    pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                                     keyframes = listOf(
                                         TransformKeyframe(frame = 0, x = 0.34f, y = 0.70f, scaleX = 1.0f, scaleY = 1.0f)
                                     )
@@ -701,6 +703,7 @@ object BuiltInCatalog {
                                     characterId = "char_meera_desi",
                                     orientation = CharacterOrientation.THREE_QUARTER_FRONT,
                                     animationPresetType = AnimationPresetType.WAVING,
+                                    pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                                     flipHorizontal = true,
                                     keyframes = listOf(
                                         TransformKeyframe(frame = 0, x = 0.66f, y = 0.70f, scaleX = 1.0f, scaleY = 1.0f)
@@ -753,6 +756,7 @@ object BuiltInCatalog {
                                     characterId = "char_mittu_bird",
                                     orientation = CharacterOrientation.FRONT,
                                     animationPresetType = AnimationPresetType.DANCING,
+                                    pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                                     keyframes = listOf(
                                         TransformKeyframe(frame = 0, x = 0.5f, y = 0.64f, scaleX = 1.15f, scaleY = 1.15f),
                                         TransformKeyframe(frame = 60, x = 0.5f, y = 0.56f, scaleX = 1.25f, scaleY = 1.25f, easing = EasingType.EASE_IN_OUT),
@@ -820,6 +824,7 @@ object BuiltInCatalog {
                                     characterId = "char_alex_western",
                                     orientation = CharacterOrientation.THREE_QUARTER_FRONT,
                                     animationPresetType = AnimationPresetType.FIGHTING,
+                                    pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                                     keyframes = listOf(
                                         TransformKeyframe(frame = 0, x = 0.28f, y = 0.70f, scaleX = 0.96f, scaleY = 0.96f, easing = EasingType.ELASTIC),
                                         TransformKeyframe(frame = 48, x = 0.52f, y = 0.68f, scaleX = 1.08f, scaleY = 1.08f, easing = EasingType.BOUNCE),
@@ -902,6 +907,7 @@ object BuiltInCatalog {
                                     characterId = "char_meera_desi",
                                     orientation = CharacterOrientation.THREE_QUARTER_FRONT,
                                     animationPresetType = AnimationPresetType.THINKING,
+                                    pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                                     keyframes = listOf(
                                         TransformKeyframe(frame = 0, x = 0.34f, y = 0.70f, scaleX = 1.0f, scaleY = 1.0f, easing = EasingType.EASE_IN_OUT)
                                     )
@@ -914,6 +920,7 @@ object BuiltInCatalog {
                                     characterId = "char_aarav_desi",
                                     orientation = CharacterOrientation.THREE_QUARTER_FRONT,
                                     animationPresetType = AnimationPresetType.CLAPPING,
+                                    pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                                     flipHorizontal = true,
                                     keyframes = listOf(
                                         TransformKeyframe(frame = 0, x = 0.68f, y = 0.70f, scaleX = 1.0f, scaleY = 1.0f, easing = EasingType.EASE_IN_OUT)

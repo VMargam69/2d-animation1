@@ -143,4 +143,137 @@ class CharacterRecolorEngineTest {
         assertEquals(45f, clampedHead.updatedOffsets.headNodOffset, 0.01f)
         assertEquals("Head: 45°", clampedHead.hudLabel)
     }
+
+    @Test
+    fun kaitoFairPeachSkinAndDefsGradientRecolorPreservesInkAndEyes() {
+        val kaitoSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2048 2048" data-schema="studio_v1">
+              <defs>
+                <linearGradient id="FRONT_skin" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#FFEAD5"/>
+                  <stop offset="65%" stop-color="#FCDAC0"/>
+                  <stop offset="100%" stop-color="#F9CFAF"/>
+                </linearGradient>
+                <linearGradient id="FRONT_jacket" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#334155"/>
+                  <stop offset="100%" stop-color="#1E293B"/>
+                </linearGradient>
+              </defs>
+              <g id="slot_head">
+                <path d="M100 100 L200 100" fill="url(#FRONT_skin)" stroke="#0F172A" stroke-width="6"/>
+                <ellipse cx="140" cy="140" rx="10" ry="12" fill="#FFFFFF"/>
+              </g>
+              <g id="slot_torso">
+                <rect x="600" y="50" width="220" height="320" fill="url(#FRONT_jacket)" stroke="#0F172A"/>
+              </g>
+            </svg>
+        """.trimIndent()
+
+        val recolored = CharacterRecolorCore.recolorSvgSkin(kaitoSvg, SkinTonePreset.DEEP.hex)
+        assertFalse("Fair peach skin highlight #FFEAD5 must be recolored", recolored.contains("#FFEAD5", ignoreCase = true))
+        assertFalse("Fair peach skin midtone #FCDAC0 must be recolored", recolored.contains("#FCDAC0", ignoreCase = true))
+        assertFalse("Fair peach skin shadow #F9CFAF must be recolored", recolored.contains("#F9CFAF", ignoreCase = true))
+        assertTrue("Dark ink outline #0F172A must be preserved", recolored.contains("#0F172A", ignoreCase = true))
+        assertTrue("Pure white eye sclera #FFFFFF must be preserved", recolored.contains("#FFFFFF", ignoreCase = true))
+        assertTrue("Jacket dark navy #334155 must stay untouched during skin recolor", recolored.contains("#334155", ignoreCase = true))
+    }
+
+    @Test
+    fun kaitoSvgDefsGarmentRecolorDyesDarkJacketPantsShoesHairAndAccessoryIndependently() {
+        val kaitoSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2048 2048" data-schema="studio_v1">
+              <defs>
+                <linearGradient id="FRONT_skin"><stop offset="0%" stop-color="#FFEAD5"/><stop offset="100%" stop-color="#F9CFAF"/></linearGradient>
+                <linearGradient id="FRONT_jacket"><stop offset="0%" stop-color="#334155"/><stop offset="100%" stop-color="#1E293B"/></linearGradient>
+                <linearGradient id="FRONT_pants"><stop offset="0%" stop-color="#273449"/><stop offset="100%" stop-color="#1A2232"/></linearGradient>
+                <linearGradient id="FRONT_shoe"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#0284C7"/></linearGradient>
+                <linearGradient id="FRONT_hair"><stop offset="0%" stop-color="#1E293B"/><stop offset="100%" stop-color="#0F172A"/></linearGradient>
+                <linearGradient id="FRONT_scarf"><stop offset="0%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#D97706"/></linearGradient>
+              </defs>
+              <g id="slot_head"><circle cx="200" cy="200" r="90" fill="url(#FRONT_skin)" stroke="#0F172A"/></g>
+              <g id="slot_hair_front"><path d="M0 0" fill="url(#FRONT_hair)" stroke="#0F172A"/></g>
+              <g id="slot_torso"><rect x="600" y="60" width="200" height="300" fill="url(#FRONT_jacket)" stroke="#0F172A"/></g>
+              <g id="slot_leg_upper"><rect x="850" y="1100" width="120" height="280" fill="url(#FRONT_pants)" stroke="#0F172A"/></g>
+              <g id="slot_foot_r"><rect x="1200" y="1400" width="140" height="90" fill="url(#FRONT_shoe)" stroke="#0F172A"/></g>
+              <g id="slot_accessory_body"><rect x="640" y="90" width="140" height="50" fill="url(#FRONT_scarf)" stroke="#0F172A"/></g>
+            </svg>
+        """.trimIndent()
+
+        // 1. Dye SHIRT crimson red -> dark navy jacket stops must change, skin/pants/scarf stay intact
+        val dyedShirt = CharacterRecolorCore.recolorSvgGarment(kaitoSvg, OutfitGarmentZone.SHIRT, "#DC2626", AtlasSchemaType.STUDIO_V1_36)
+        assertFalse("Dark navy jacket stop #334155 must be dyed", dyedShirt.contains("#334155", ignoreCase = true))
+        assertTrue("Skin gradient must stay untouched", dyedShirt.contains("#FFEAD5", ignoreCase = true))
+        assertTrue("Pants gradient must stay untouched when dyeing SHIRT", dyedShirt.contains("#273449", ignoreCase = true))
+        assertTrue("Scarf gradient must stay untouched when dyeing SHIRT", dyedShirt.contains("#F59E0B", ignoreCase = true))
+
+        // 2. Dye PANTS royal blue -> pants stops change, jacket untouched
+        val dyedPants = CharacterRecolorCore.recolorSvgGarment(kaitoSvg, OutfitGarmentZone.PANTS, "#2563EB", AtlasSchemaType.STUDIO_V1_36)
+        assertFalse("Pants stop #273449 must be dyed", dyedPants.contains("#273449", ignoreCase = true))
+        assertTrue("Jacket stop #334155 must remain untouched when dyeing PANTS", dyedPants.contains("#334155", ignoreCase = true))
+
+        // 3. Dye SHOES emerald green
+        val dyedShoes = CharacterRecolorCore.recolorSvgGarment(kaitoSvg, OutfitGarmentZone.SHOES, "#16A34A", AtlasSchemaType.STUDIO_V1_36)
+        assertFalse("Shoe stop #38BDF8 must be dyed", dyedShoes.contains("#38BDF8", ignoreCase = true))
+
+        // 4. Dye HAIR amethyst purple
+        val dyedHair = CharacterRecolorCore.recolorSvgGarment(kaitoSvg, OutfitGarmentZone.HAIR, "#7C3AED", AtlasSchemaType.STUDIO_V1_36)
+        assertFalse("Hair stop #1E293B inside FRONT_hair must be dyed", dyedHair.contains("<linearGradient id=\"FRONT_hair\"><stop offset=\"0%\" stop-color=\"#1E293B\"", ignoreCase = true))
+        assertTrue("Skin gradient must remain untouched when dyeing HAIR", dyedHair.contains("#FFEAD5", ignoreCase = true))
+
+        // 5. Dye ACCESSORY teal
+        val dyedAcc = CharacterRecolorCore.recolorSvgGarment(kaitoSvg, OutfitGarmentZone.ACCESSORY, "#0D9488", AtlasSchemaType.STUDIO_V1_36)
+        assertFalse("Scarf stop #F59E0B must be dyed", dyedAcc.contains("#F59E0B", ignoreCase = true))
+        assertTrue("Jacket stop #334155 must remain untouched when dyeing ACCESSORY", dyedAcc.contains("#334155", ignoreCase = true))
+    }
+
+    @Test
+    fun advancePseudo3DSynthesizesLivelyMotionAcrossAllAnimationsAndFiveAngles() {
+        val baseConfig = com.example.model.Pseudo3DConfig.fromPreset(com.example.model.Pseudo3DPreset.LIVE2D_STUDIO)
+        val presets = listOf(
+            com.example.model.AnimationPresetType.WALK,
+            com.example.model.AnimationPresetType.RUNNING,
+            com.example.model.AnimationPresetType.JUMPING,
+            com.example.model.AnimationPresetType.DANCING,
+            com.example.model.AnimationPresetType.FIGHTING,
+            com.example.model.AnimationPresetType.TALKING,
+            com.example.model.AnimationPresetType.WAVING,
+            com.example.model.AnimationPresetType.IDLE
+        )
+        val angles = com.example.model.CharacterOrientation.entries
+
+        for (preset in presets) {
+            for (angle in angles) {
+                val synthesized = Pseudo3DRigEngine.synthesizeAutoPseudo3D(
+                    baseConfig = baseConfig,
+                    presetType = preset,
+                    fullBodyAnimationId = null,
+                    orientation = angle,
+                    phase = 0.25f,
+                    timeSec = 0f // Verify phase-derived time fallback works even when preview omits timeSec
+                )
+                assertTrue("2.5D must remain enabled for $preset @ $angle", synthesized.enabled)
+                assertFalse("autoAngleSwap must stay disabled to prevent mid-walk flip-flopping for $preset", synthesized.autoAngleSwap)
+                val totalMotion = abs(synthesized.headYawDeg) + abs(synthesized.headPitchDeg) + abs(synthesized.bodyTurnDeg)
+                assertTrue("Expected lively non-zero Advance 2.5D motion for $preset @ $angle, got $totalMotion", totalMotion > 0.5f)
+
+                val resolved = Pseudo3DRigEngine.resolveTurnaroundOrientation(
+                    baseOrientation = angle,
+                    currentOrientation = angle,
+                    state = synthesized,
+                    hasExplicitTurnKeyframeOrInput = false
+                )
+                assertEquals("Resolved angle must preserve user-selected angle $angle", angle, resolved)
+
+                val headTx = Pseudo3DRigEngine.computeSlotTransform(
+                    slotId = "slot_head",
+                    angle = angle,
+                    state = synthesized,
+                    timeSec = 0.5f
+                )
+                assertEquals("Zero head skewY shear guardrail", 0f, headTx.skewY, 0.0001f)
+                assertTrue("Head scaleX must stay finite & healthy", headTx.scaleX in 0.65f..1.25f)
+            }
+        }
+    }
 }
+

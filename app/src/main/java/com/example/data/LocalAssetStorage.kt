@@ -552,7 +552,8 @@ class LocalAssetStorage(private val context: Context) {
             val safeName = textureName.trim()
                 .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
                 .ifBlank { "CustomHero" }
-            val fileName = "${safeName}_${System.currentTimeMillis() % 10000}.svg"
+            val uniqueTag = UUID.randomUUID().toString().replace("-", "").take(8)
+            val fileName = "${safeName}_$uniqueTag.svg"
             val outFile = File(assetsDir, fileName)
             outFile.writeText(svgContent, Charsets.UTF_8)
             invalidateAtlasSlices(outFile.absolutePath)
@@ -632,7 +633,8 @@ class LocalAssetStorage(private val context: Context) {
             val safeName = textureName.trim()
                 .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
                 .ifBlank { "CustomHero" }
-            val fileName = "${safeName}_${bitmap.width}x${bitmap.height}_${System.currentTimeMillis() % 10000}.png"
+            val uniqueTag = UUID.randomUUID().toString().replace("-", "").take(8)
+            val fileName = "${safeName}_${bitmap.width}x${bitmap.height}_$uniqueTag.png"
             val internalFile = File(assetsDir, fileName)
             val rawPngStream = java.io.ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, rawPngStream)

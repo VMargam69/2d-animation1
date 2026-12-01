@@ -76,6 +76,7 @@ object ProjectMutator {
                 fullBodyAnimationId = fullBodyDef?.id,
                 speedMultiplier = speedMultiplier,
                 loopAnimation = loopAnimation,
+                pseudo3D = Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO),
                 keyframes = listOf(
                     TransformKeyframe(frame = 0, x = startX, y = 0.65f, scaleX = 1f, scaleY = 1f, opacity = 1f)
                 )

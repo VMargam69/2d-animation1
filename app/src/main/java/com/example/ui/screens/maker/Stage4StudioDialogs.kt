@@ -65,13 +65,13 @@ enum class AuditSlotGroup(
 }
 
 private val OUTFIT_SWATCHES = listOf(
-    "#E65100", "#1E40AF", "#0F766E", "#B91C1C", "#6D28D9",
-    "#15803D", "#D97706", "#334155", "#F8FAFC", "#18181B"
+    "#06B6D4", "#1E40AF", "#E65100", "#B91C1C", "#15803D", "#6D28D9",
+    "#F59E0B", "#E11D48", "#0F766E", "#334155", "#F8FAFC", "#18181B"
 )
 
 /**
  * Character Skin Tone (Hue-Cone + Proportional Power-Curve) & Master Outfit Recolor Dialog
- * with non-destructive `origSkinBackup` 1-click Reset All.
+ * with full SVG `<defs>` gradient support and non-destructive 1-click Reset All.
  */
 @Composable
 fun CharacterRecolorDialog(
@@ -84,7 +84,8 @@ fun CharacterRecolorDialog(
 ) {
     var customSkinHex by remember { mutableStateOf("#E8B48A") }
     var activeZone by remember { mutableStateOf(OutfitGarmentZone.SHIRT) }
-    var customOutfitHex by remember { mutableStateOf("#1E40AF") }
+    var customOutfitHex by remember { mutableStateOf("#06B6D4") }
+    var lastAppliedNote by remember { mutableStateOf<String?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -92,12 +93,12 @@ fun CharacterRecolorDialog(
     ) {
         Surface(
             color = StudioCharcoal,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.dp, StudioBorder),
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .fillMaxWidth(0.93f)
                 .widthIn(max = 520.dp)
-                .heightIn(max = 660.dp)
+                .heightIn(max = 680.dp)
                 .testTag("character_recolor_dialog")
         ) {
             Column(
@@ -115,14 +116,54 @@ fun CharacterRecolorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.Palette, null, tint = Color(0xFFF472B6), modifier = Modifier.size(20.dp))
+                        Surface(
+                            color = PinkLayer.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, PinkLayer.copy(alpha = 0.45f)),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Palette, null, tint = PinkLayer, modifier = Modifier.size(20.dp))
+                            }
+                        }
                         Column {
                             Text("Skin & Outfit Recolor", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary, fontWeight = FontWeight.Bold)
-                            Text("Hue-Cone + Power-Curve (protects black hair & outlines)", style = MaterialTheme.typography.labelSmall, color = StudioTextMuted)
+                            Text("HD SVG Gradients & PNG • Protects outlines & eyes", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
                         }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Close, "Close recolor dialog", tint = StudioTextSecondary)
+                    }
+                }
+
+                if (isBusy) {
+                    LinearProgressIndicator(
+                        color = ElectricCyan,
+                        trackColor = StudioPanel,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else if (lastAppliedNote != null) {
+                    Surface(
+                        color = StudioBadgeEmeraldBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = lastAppliedNote.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldLayer,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -144,17 +185,19 @@ fun CharacterRecolorDialog(
                     ) {
                         SkinTonePreset.entries.forEach { preset ->
                             val swatchColor = Color(ProceduralRigRenderer.parseColorSafe(preset.hex, 0xFFE8B48A.toInt()))
+                            val isSelected = customSkinHex.equals(preset.hex, ignoreCase = true)
                             Surface(
                                 onClick = {
                                     customSkinHex = preset.hex
+                                    lastAppliedNote = "Skin tone -> ${preset.label} (${preset.hex})"
                                     onApplySkinHex(preset.hex)
                                 },
                                 enabled = !isBusy,
-                                color = StudioPanel,
+                                color = if (isSelected) ElectricCyanDim else StudioPanel,
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, StudioBorder),
+                                border = BorderStroke(1.dp, if (isSelected) ElectricCyan else StudioBorder),
                                 modifier = Modifier
-                                    .width(74.dp)
+                                    .width(72.dp)
                                     .testTag("recolor_skin_${preset.id}")
                             ) {
                                 Column(
@@ -164,12 +207,17 @@ fun CharacterRecolorDialog(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .size(30.dp)
                                             .clip(CircleShape)
                                             .background(swatchColor)
-                                            .border(1.5f.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                                            .border(1.5.dp, Color.White.copy(alpha = 0.7f), CircleShape)
                                     )
-                                    Text(preset.label, style = MaterialTheme.typography.labelSmall, color = StudioTextPrimary, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        preset.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSelected) ElectricCyan else StudioTextPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
@@ -183,7 +231,7 @@ fun CharacterRecolorDialog(
                         val previewSkin = Color(ProceduralRigRenderer.parseColorSafe(customSkinHex, 0xFFE8B48A.toInt()))
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(36.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(previewSkin)
                                 .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
@@ -198,7 +246,10 @@ fun CharacterRecolorDialog(
                                 .testTag("recolor_custom_skin_input")
                         )
                         Button(
-                            onClick = { onApplySkinHex(customSkinHex) },
+                            onClick = {
+                                lastAppliedNote = "Skin tone -> $customSkinHex"
+                                onApplySkinHex(customSkinHex)
+                            },
                             enabled = !isBusy && CharacterRecolorCore.parseHexRgb(customSkinHex) != null,
                             colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
                             modifier = Modifier
@@ -211,10 +262,12 @@ fun CharacterRecolorDialog(
 
                     HorizontalDivider(color = StudioBorderSubtle)
 
-                    // Section 2: Master Outfit Recolor (Shirt / Pants / Shoes)
-                    Text("Master Outfit Recolor", style = MaterialTheme.typography.labelLarge, color = AmberKeyframe, fontWeight = FontWeight.Bold)
+                    // Section 2: Master Outfit & Hair Recolor (5 zones)
+                    Text("Outfit, Hair & Gear Recolor", style = MaterialTheme.typography.labelLarge, color = AmberKeyframe, fontWeight = FontWeight.Bold)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutfitGarmentZone.entries.forEach { zone ->
@@ -222,7 +275,7 @@ fun CharacterRecolorDialog(
                             FilterChip(
                                 selected = selected,
                                 onClick = { activeZone = zone },
-                                label = { Text(zone.label, style = MaterialTheme.typography.labelSmall) },
+                                label = { Text(zone.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     containerColor = StudioPanel,
                                     labelColor = StudioTextSecondary,
@@ -260,6 +313,7 @@ fun CharacterRecolorDialog(
                                     )
                                     .clickable(enabled = !isBusy) {
                                         customOutfitHex = hex
+                                        lastAppliedNote = "Dyed ${activeZone.label} -> $hex"
                                         onApplyOutfitHex(activeZone, hex)
                                     }
                                     .testTag("recolor_outfit_swatch_$idx")
@@ -275,7 +329,7 @@ fun CharacterRecolorDialog(
                         val previewOutfit = Color(ProceduralRigRenderer.parseColorSafe(customOutfitHex, 0xFF1E40AF.toInt()))
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(36.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(previewOutfit)
                                 .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
@@ -288,7 +342,10 @@ fun CharacterRecolorDialog(
                             modifier = Modifier.weight(1f)
                         )
                         Button(
-                            onClick = { onApplyOutfitHex(activeZone, customOutfitHex) },
+                            onClick = {
+                                lastAppliedNote = "Dyed ${activeZone.label} -> $customOutfitHex"
+                                onApplyOutfitHex(activeZone, customOutfitHex)
+                            },
                             enabled = !isBusy && CharacterRecolorCore.parseHexRgb(customOutfitHex) != null,
                             colors = ButtonDefaults.buttonColors(containerColor = AmberKeyframe, contentColor = StudioObsidian),
                             modifier = Modifier
@@ -308,7 +365,10 @@ fun CharacterRecolorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
-                        onClick = onResetAll,
+                        onClick = {
+                            lastAppliedNote = "Restored original colors"
+                            onResetAll()
+                        },
                         enabled = hasBackup && !isBusy,
                         border = BorderStroke(1.dp, CoralPlayhead),
                         modifier = Modifier.testTag("recolor_reset_all_btn")

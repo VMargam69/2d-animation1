@@ -1,6 +1,7 @@
 package com.example.ui.screens.maker
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,9 +21,34 @@ import com.example.model.RigFitConfig
 import com.example.ui.theme.*
 import kotlin.math.roundToInt
 
+private data class RigFitPresetItem(
+    val id: String,
+    val label: String,
+    val config: RigFitConfig
+)
+
+private val STUDIO_FIT_PRESETS = listOf(
+    RigFitPresetItem("standard", "Standard", RigFitConfig()),
+    RigFitPresetItem(
+        "seamless",
+        "Seamless Pro",
+        RigFitConfig(overlap = 8f, tuckBehind = true, autoPatch = true, neckY = 2f)
+    ),
+    RigFitPresetItem(
+        "anime",
+        "Anime Hero",
+        RigFitConfig(overlap = 5f, shoulderX = -2f, hipX = -1f, faceSc = 104f, autoPatch = true, tuckBehind = true)
+    ),
+    RigFitPresetItem(
+        "chibi",
+        "Chibi Cute",
+        RigFitConfig(neckY = 6f, overlap = 12f, eyeY = 3f, faceSc = 118f, autoPatch = true, tuckBehind = true)
+    )
+)
+
 /**
  * Live Rig Fit, Concentric Ball-Joint, Joint Seam Auto-Patch & 8-Layer Order Inspector Dialog.
- * Every slider and toggle updates the character's [RigFitConfig] in real time and persists into
+ * Every slider, 1-tap preset, and toggle updates [RigFitConfig] in real time and persists into
  * `.fcchar.json`, project JSON, and exported PNG `fcMeta` chunks.
  */
 @Composable
@@ -54,7 +80,7 @@ fun RigFitInspectorDialog(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Live ball-joint overlap, Auto-Patch seams & 8-layer Z-order",
+                        text = "Ball-joint overlap, Auto-Patch seams & 8-layer Z-order",
                         style = MaterialTheme.typography.labelSmall,
                         color = ElectricCyan
                     )
@@ -71,7 +97,7 @@ fun RigFitInspectorDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp),
+                    .heightIn(max = 480.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Schema Selector (30-Slot Official FC vs 36-Slot Dual-Side Studio Pro)
@@ -84,7 +110,7 @@ fun RigFitInspectorDialog(
                         FilterChip(
                             selected = active,
                             onClick = { onSelectSchema(schema) },
-                            label = { Text(schema.displayName, style = MaterialTheme.typography.labelSmall) },
+                            label = { Text(schema.displayName, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("rig_schema_${schema.id}")
@@ -122,18 +148,52 @@ fun RigFitInspectorDialog(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Joint Seam Toggles
+                        // 1-Tap Studio Fit Presets
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            STUDIO_FIT_PRESETS.forEach { preset ->
+                                Surface(
+                                    onClick = {
+                                        onUpdateRigFit(preset.config.copy(layerOrder = fit.layerOrder))
+                                    },
+                                    color = StudioCharcoal,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.45f)),
+                                    modifier = Modifier.testTag("rig_fit_preset_${preset.id}")
+                                ) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldLayer,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Joint Seam Toggles Card
                         Surface(
                             color = StudioCharcoal,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, StudioBorderSubtle)
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                Text(
+                                    text = "Concentric Joint Seam Lock",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ElectricCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 RigFitSwitchRow(
                                     label = "Tuck Behind (Lower behind Upper)",
                                     checked = fit.tuckBehind,
@@ -155,17 +215,53 @@ fun RigFitInspectorDialog(
                             }
                         }
 
-                        RigFitSliderRow("Neck Y", fit.neckY, -45f..45f, "px") { onUpdateRigFit(fit.copy(neckY = it)) }
-                        RigFitSliderRow("Joint Overlap", fit.overlap, -30f..35f, "px") { onUpdateRigFit(fit.copy(overlap = it)) }
-                        RigFitSliderRow("Shoulder X", fit.shoulderX, -35f..35f, "px") { onUpdateRigFit(fit.copy(shoulderX = it)) }
-                        RigFitSliderRow("Shoulder Y", fit.shoulderY, -35f..35f, "px") { onUpdateRigFit(fit.copy(shoulderY = it)) }
-                        RigFitSliderRow("Hip X", fit.hipX, -30f..30f, "px") { onUpdateRigFit(fit.copy(hipX = it)) }
-                        RigFitSliderRow("Hip Y", fit.hipY, -35f..35f, "px") { onUpdateRigFit(fit.copy(hipY = it)) }
-                        HorizontalDivider(color = StudioBorderSubtle)
-                        RigFitSliderRow("Eye Y", fit.eyeY, -45f..45f, "px") { onUpdateRigFit(fit.copy(eyeY = it)) }
-                        RigFitSliderRow("Eye Gap", fit.eyeGap, -25f..25f, "px") { onUpdateRigFit(fit.copy(eyeGap = it)) }
-                        RigFitSliderRow("Mouth Y", fit.mouthY, -45f..45f, "px") { onUpdateRigFit(fit.copy(mouthY = it)) }
-                        RigFitSliderRow("Face Scale", fit.faceSc, 55f..165f, "%") { onUpdateRigFit(fit.copy(faceSc = it)) }
+                        // Body & Socket Alignment Card
+                        Surface(
+                            color = StudioCharcoal,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StudioBorderSubtle)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Torso & Limb Sockets",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberKeyframe,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                RigFitSliderRow("Joint Overlap", fit.overlap, -30f..35f, "px") { onUpdateRigFit(fit.copy(overlap = it)) }
+                                RigFitSliderRow("Neck Y", fit.neckY, -45f..45f, "px") { onUpdateRigFit(fit.copy(neckY = it)) }
+                                RigFitSliderRow("Shoulder X", fit.shoulderX, -35f..35f, "px") { onUpdateRigFit(fit.copy(shoulderX = it)) }
+                                RigFitSliderRow("Shoulder Y", fit.shoulderY, -35f..35f, "px") { onUpdateRigFit(fit.copy(shoulderY = it)) }
+                                RigFitSliderRow("Hip X", fit.hipX, -30f..30f, "px") { onUpdateRigFit(fit.copy(hipX = it)) }
+                                RigFitSliderRow("Hip Y", fit.hipY, -35f..35f, "px") { onUpdateRigFit(fit.copy(hipY = it)) }
+                            }
+                        }
+
+                        // Face Alignment Card
+                        Surface(
+                            color = StudioCharcoal,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StudioBorderSubtle)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Face Alignment",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PinkLayer,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                RigFitSliderRow("Eye Y", fit.eyeY, -45f..45f, "px") { onUpdateRigFit(fit.copy(eyeY = it)) }
+                                RigFitSliderRow("Eye Gap", fit.eyeGap, -25f..25f, "px") { onUpdateRigFit(fit.copy(eyeGap = it)) }
+                                RigFitSliderRow("Mouth Y", fit.mouthY, -45f..45f, "px") { onUpdateRigFit(fit.copy(mouthY = it)) }
+                                RigFitSliderRow("Face Scale", fit.faceSc, 55f..165f, "%") { onUpdateRigFit(fit.copy(faceSc = it)) }
+                            }
+                        }
                     }
                 } else {
                     Column(
