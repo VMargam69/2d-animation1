@@ -120,7 +120,7 @@ fun EditorScreen(
     onSetBackgroundColor: (String) -> Unit,
     onApplyTemplate: (String) -> Unit,
     onUpdateProjectSettings: (String, AspectRatioPreset, Int, Int, Int, Int, PreviewQuality) -> Unit,
-    onStartExport: (ExportFormat, ExportResolution, Int, Int) -> Unit,
+    onStartExport: (ExportFormat, ExportResolution, Int, Int, ExportQuality) -> Unit,
     onCancelExport: () -> Unit,
     onToggleIkPosingMode: () -> Unit = {},
     onToggleIkFlipBend: () -> Unit = {},

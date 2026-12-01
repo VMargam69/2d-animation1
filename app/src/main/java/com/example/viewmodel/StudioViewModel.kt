@@ -148,8 +148,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         },
         blockingBitmapProvider = { path, bundledKey ->
             when {
-                !path.isNullOrBlank() -> assetStorage.loadBitmapFromFile(path)
-                !bundledKey.isNullOrBlank() -> assetStorage.loadBundledBackgroundBitmap(bundledKey)
+                !path.isNullOrBlank() -> assetStorage.loadBitmapFromFile(
+                    path = path,
+                    maxDimension = LocalAssetStorage.EXPORT_ASSET_MAX_DIM
+                )
+                !bundledKey.isNullOrBlank() -> assetStorage.loadBundledBackgroundBitmap(
+                    key = bundledKey,
+                    maxDimension = LocalAssetStorage.EXPORT_ASSET_MAX_DIM,
+                    highColorDepth = true
+                )
                 else -> null
             }
         },
@@ -2868,7 +2875,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Export ---
-    fun startExport(format: ExportFormat, resolution: ExportResolution, fps: Int, durationFrames: Int) {
+    fun startExport(
+        format: ExportFormat,
+        resolution: ExportResolution,
+        fps: Int,
+        durationFrames: Int,
+        quality: ExportQuality = ExportQuality.HIGH_HD
+    ) {
         stopPlayback()
         saveCurrentProject(silent = true)
         exportJob?.cancel()
@@ -2881,7 +2894,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val output = exporter.export(
                     project = state.project,
                     charactersById = state.charactersById,
-                    request = ExportRequest(format, resolution, fps, total)
+                    request = ExportRequest(format, resolution, fps, total, quality)
                 ) { curFrame, tot ->
                     _uiState.update {
                         it.copy(exportState = ExportUiState.Exporting(curFrame, tot, format))

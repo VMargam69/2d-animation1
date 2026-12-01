@@ -6229,7 +6229,29 @@ class AnimationEngineTest {
             assertTrue("$orientation walk right back swing relaxation ($maxRightFore) should relax to -10..-4", maxRightFore in -10f..-4f)
         }
     }
+
+    @Test
+    fun `HD and 2K video export computes high-clarity bitrates across quality tiers and resolutions`() {
+        val (fhdW, fhdH) = com.example.engine.AnimationExporter.computeMp4ExportDimensions(1920, 1080, ExportResolution.FHD_1080.longEdge)
+        assertEquals(1920, fhdW)
+        assertEquals(0, fhdH % 16)
+
+        val (qhdW, qhdH) = com.example.engine.AnimationExporter.computeMp4ExportDimensions(1920, 1080, ExportResolution.QHD_1440.longEdge)
+        assertEquals(2560, qhdW)
+        assertEquals(1440, qhdH)
+
+        val std1080 = com.example.engine.AnimationExporter.computeMp4BitrateBps(fhdW, fhdH, 24, ExportQuality.STANDARD)
+        val hd1080 = com.example.engine.AnimationExporter.computeMp4BitrateBps(fhdW, fhdH, 24, ExportQuality.HIGH_HD)
+        val ultra1080 = com.example.engine.AnimationExporter.computeMp4BitrateBps(fhdW, fhdH, 24, ExportQuality.ULTRA_MASTER)
+        assertTrue("1080p HD High bitrate must be >= 15 Mbps (was $hd1080)", hd1080 >= 15_000_000)
+        assertTrue("1080p Ultra Master bitrate must be >= 22 Mbps (was $ultra1080)", ultra1080 >= 22_000_000)
+        assertTrue("Bitrate scales strictly STANDARD < HIGH_HD < ULTRA_MASTER", std1080 < hd1080 && hd1080 < ultra1080)
+
+        val hd1080At30 = com.example.engine.AnimationExporter.computeMp4BitrateBps(fhdW, fhdH, 30, ExportQuality.HIGH_HD)
+        assertTrue("30 FPS scales bitrate higher than 24 FPS", hd1080At30 > hd1080)
+
+        val ultra2k = com.example.engine.AnimationExporter.computeMp4BitrateBps(qhdW, qhdH, 30, ExportQuality.ULTRA_MASTER)
+        assertTrue("2K Ultra Master stays within universal mobile H.264 ceiling (<= 50 Mbps)", ultra2k in 35_000_000..50_000_000)
+        assertTrue("Export asset decode resolution supports full 2K (>= 2560px)", com.example.data.LocalAssetStorage.EXPORT_ASSET_MAX_DIM >= 2560)
+    }
 }
-
-
-

@@ -1061,5 +1061,16 @@ enum class ExportFormat(val displayName: String, val extension: String, val desc
 enum class ExportResolution(val label: String, val longEdge: Int) {
     SD_480("480p Fast", 854),
     HD_720("720p HD", 1280),
-    FHD_1080("1080p Full HD", 1920)
+    FHD_1080("1080p Full HD", 1920),
+    QHD_1440("1440p 2K", 2560)
+}
+
+enum class ExportQuality(
+    val label: String,
+    val description: String,
+    val bitsPerPixel: Float
+) {
+    STANDARD("Standard", "Compact file size • Clean playback", 0.18f),
+    HIGH_HD("HD High", "High-bitrate H.264 High Profile • Full crisp details", 0.32f),
+    ULTRA_MASTER("Ultra Master", "Studio master bitrate • Maximum sharpness & clarity", 0.48f)
 }

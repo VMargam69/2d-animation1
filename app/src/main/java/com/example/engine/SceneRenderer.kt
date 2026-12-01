@@ -41,9 +41,10 @@ class SceneRenderer(
     private val bitmapProvider: (path: String?, bundledKey: String?) -> Bitmap?,
     private val blockingBitmapProvider: ((path: String?, bundledKey: String?) -> Bitmap?)? = null,
     private val atlasSlicesProvider: ((path: String?) -> Map<AtlasPartSlot, Bitmap>?)? = null,
-    private val blockingAtlasSlicesProvider: ((path: String?) -> Map<AtlasPartSlot, Bitmap>?)? = null
+    private val blockingAtlasSlicesProvider: ((path: String?) -> Map<AtlasPartSlot, Bitmap>?)? = null,
+    private val highQualityMode: Boolean = false
 ) {
-    constructor(bitmapProvider: (path: String?, bundledKey: String?) -> Bitmap?) : this(bitmapProvider, null, null, null)
+    constructor(bitmapProvider: (path: String?, bundledKey: String?) -> Bitmap?) : this(bitmapProvider, null, null, null, false)
 
     internal data class ResolvedBackgroundPlan(
         val bgLayerExplicitlyHidden: Boolean,
@@ -259,12 +260,13 @@ class SceneRenderer(
     private var cachedOnion: OnionCacheEntry? = null
     private val strokeCache = LruCache<StrokeCacheKey, CachedStroke>(256)
 
-    /** Creates an isolated [SceneRenderer] using blocking disk decode for background export threads. */
-    fun createIndependentCopy(): SceneRenderer = SceneRenderer(
+    /** Creates an isolated [SceneRenderer] using blocking full-resolution 32-bit decode for HD/2K export threads. */
+    fun createIndependentCopy(highQualityExport: Boolean = true): SceneRenderer = SceneRenderer(
         bitmapProvider = blockingBitmapProvider ?: bitmapProvider,
         blockingBitmapProvider = blockingBitmapProvider,
         atlasSlicesProvider = blockingAtlasSlicesProvider ?: atlasSlicesProvider,
-        blockingAtlasSlicesProvider = blockingAtlasSlicesProvider
+        blockingAtlasSlicesProvider = blockingAtlasSlicesProvider,
+        highQualityMode = highQualityExport
     )
 
     fun clearScaledCache() {
@@ -2309,14 +2311,16 @@ class SceneRenderer(
         paint.colorFilter = null
         paint.xfermode = null
         paint.shader = null
+        paint.isDither = highQualityMode
 
-        val targetW = dstWInt.coerceIn(16, 1920)
-        val targetH = dstHInt.coerceIn(16, 1920)
+        val maxBgEdge = if (highQualityMode) 3840 else 1920
+        val targetW = dstWInt.coerceIn(16, maxBgEdge)
+        val targetH = dstHInt.coerceIn(16, maxBgEdge)
         val srcId = System.identityHashCode(bitmap)
         val genId = bitmap.generationId
         val srcWInt = bitmap.width
         val srcHInt = bitmap.height
-        val needsAlpha = bitmap.hasAlpha()
+        val needsAlpha = bitmap.hasAlpha() || highQualityMode
 
         val preScaled = synchronized(bgCacheLock) {
             val cur = cachedBg
@@ -2337,11 +2341,13 @@ class SceneRenderer(
                     val drawH = srcH * scale
                     val left = (targetW - drawW) / 2f
                     val top = (targetH - drawH) / 2f
+                    val scaleFlags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or
+                        (if (highQualityMode) Paint.DITHER_FLAG else 0)
                     c.drawBitmap(
                         bitmap,
                         null,
                         RectF(left, top, left + drawW, top + drawH),
-                        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        Paint(scaleFlags)
                     )
                     if (out.width == targetW && out.height == targetH && !out.isRecycled) {
                         cachedBg = ScaledBgEntry(srcId, genId, srcWInt, srcHInt, needsAlpha, targetW, targetH, out)

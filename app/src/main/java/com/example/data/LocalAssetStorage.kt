@@ -52,6 +52,7 @@ class LocalAssetStorage(private val context: Context) {
         const val THUMBNAIL_ATLAS_MAX_DIM: Int = 512
         const val STAGE_ATLAS_MAX_DIM: Int = 2048
         const val BUNDLED_BG_MAX_DIM: Int = 1280
+        const val EXPORT_ASSET_MAX_DIM: Int = 2560
     }
 
     /**
@@ -749,10 +750,19 @@ class LocalAssetStorage(private val context: Context) {
         }
     }.getOrDefault(false)
 
-    fun loadBundledBackgroundBitmap(key: String?): Bitmap? {
+    fun loadBundledBackgroundBitmap(
+        key: String?,
+        maxDimension: Int = BUNDLED_BG_MAX_DIM,
+        highColorDepth: Boolean = false
+    ): Bitmap? {
         val normalizedKey = BuiltInCatalog.normalizeBundledBgKey(key) ?: return null
         val resId = BuiltInCatalog.bundledBackgroundDrawableRes(normalizedKey) ?: return null
-        val cacheKey = "res:$resId"
+        val safeMaxDim = maxDimension.coerceIn(512, 4096)
+        val cacheKey = if (safeMaxDim == BUNDLED_BG_MAX_DIM && !highColorDepth) {
+            "res:$resId"
+        } else {
+            "res:$resId:${safeMaxDim}:${if (highColorDepth) "32" else "16"}"
+        }
         bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
         return runCatching {
             // CRITICAL: inScaled = false prevents Android xxhdpi/xxxhdpi devices from upscaling res/drawable/
@@ -764,14 +774,14 @@ class LocalAssetStorage(private val context: Context) {
             BitmapFactory.decodeResource(context.resources, resId, bounds)
             var sample = 1
             if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                while (bounds.outWidth / sample > BUNDLED_BG_MAX_DIM || bounds.outHeight / sample > BUNDLED_BG_MAX_DIM) {
+                while (bounds.outWidth / sample > safeMaxDim || bounds.outHeight / sample > safeMaxDim) {
                     sample *= 2
                 }
             }
             val opts = BitmapFactory.Options().apply {
                 inScaled = false
                 inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = if (highColorDepth) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
             }
             BitmapFactory.decodeResource(context.resources, resId, opts)?.also { bmp ->
                 bitmapCache.put(cacheKey, bmp)

@@ -298,8 +298,8 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 onUpdateProjectSettings = { name, ratio, w, h, fps, dur, q ->
                     viewModel.updateProjectSettings(name, ratio, w, h, fps, dur, q)
                 },
-                onStartExport = { fmt, res, fps, dur ->
-                    viewModel.startExport(fmt, res, fps, dur)
+                onStartExport = { fmt, res, fps, dur, quality ->
+                    viewModel.startExport(fmt, res, fps, dur, quality)
                 },
                 onCancelExport = { viewModel.cancelExport() },
                 onToggleIkPosingMode = { viewModel.toggleIkPosingMode() },

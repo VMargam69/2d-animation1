@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,10 +27,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BuiltInCatalog
+import com.example.engine.AnimationExporter
 import com.example.engine.ProceduralRigRenderer
 import com.example.model.*
 import com.example.ui.theme.*
 import com.example.viewmodel.ExportUiState
+import java.util.Locale
 
 @Composable
 fun AddShapeDialog(
@@ -320,14 +323,26 @@ fun TemplatesPickerDialog(
 fun OfflineExportDialog(
     project: ProjectDocument,
     exportState: ExportUiState,
-    onStartExport: (ExportFormat, ExportResolution, Int, Int) -> Unit,
+    onStartExport: (ExportFormat, ExportResolution, Int, Int, ExportQuality) -> Unit,
     onCancelExport: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var format by remember { mutableStateOf(ExportFormat.MP4) }
-    var resolution by remember { mutableStateOf(ExportResolution.HD_720) }
+    var resolution by remember { mutableStateOf(ExportResolution.FHD_1080) }
+    var quality by remember { mutableStateOf(ExportQuality.HIGH_HD) }
     var fps by remember { mutableIntStateOf(project.fps) }
     var durationFrames by remember { mutableIntStateOf(project.activeScene.durationFrames) }
+
+    val (previewW, previewH) = remember(project.width, project.height, resolution, format) {
+        if (format == ExportFormat.MP4) {
+            AnimationExporter.computeMp4ExportDimensions(project.width, project.height, resolution.longEdge)
+        } else {
+            AnimationExporter.computeExportDimensions(project.width, project.height, resolution.longEdge)
+        }
+    }
+    val previewBitrateMbps = remember(previewW, previewH, fps, quality) {
+        AnimationExporter.computeMp4BitrateBps(previewW, previewH, fps, quality) / 1_000_000f
+    }
 
     AlertDialog(
         onDismissRequest = {
@@ -337,14 +352,14 @@ fun OfflineExportDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.MovieFilter, null, tint = ElectricCyan)
-                Text("Offline Animation Export", color = StudioTextPrimary)
+                Text("HD Offline Export", color = StudioTextPrimary)
             }
         },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -374,7 +389,19 @@ fun OfflineExportDialog(
                     }
 
                     is ExportUiState.Success -> {
-                        val kb = (exportState.output.sizeBytes / 1024L).coerceAtLeast(1L)
+                        val out = exportState.output
+                        val sizeText = if (out.sizeBytes >= 1024L * 1024L) {
+                            String.format(Locale.US, "%.2f MB", out.sizeBytes / (1024.0 * 1024.0))
+                        } else {
+                            "${(out.sizeBytes / 1024L).coerceAtLeast(1L)} KB"
+                        }
+                        val specLine = buildString {
+                            if (out.width > 0 && out.height > 0) append("${out.width}×${out.height} • ")
+                            append("${out.fps} FPS")
+                            if (out.bitrateKbps > 0) {
+                                append(String.format(Locale.US, " • %.1f Mbps", out.bitrateKbps / 1000f))
+                            }
+                        }
                         Surface(
                             color = EmeraldLayer.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(12.dp),
@@ -386,11 +413,12 @@ fun OfflineExportDialog(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldLayer)
-                                    Text("Export Verified & Saved", style = MaterialTheme.typography.titleSmall, color = EmeraldLayer)
+                                    Text("HD Export Verified & Saved", style = MaterialTheme.typography.titleSmall, color = EmeraldLayer)
                                 }
-                                Text("Format: ${exportState.output.format.displayName}", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
-                                Text("Frames: ${exportState.output.totalFrames} • Size: ${kb} KB", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
-                                Text("Saved to: ${exportState.output.displayPath}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                                Text("Format: ${out.format.displayName} (${out.quality.label})", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                                Text(specLine, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("Frames: ${out.totalFrames} • Size: $sizeText", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                                Text("Saved to: ${out.displayPath}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
                             }
                         }
                     }
@@ -431,23 +459,66 @@ fun OfflineExportDialog(
                         }
 
                         Text("Resolution", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             ExportResolution.entries.forEach { res ->
                                 FilterChip(
                                     selected = resolution == res,
                                     onClick = { resolution = res },
-                                    label = { Text(res.label) }
+                                    label = { Text(res.label) },
+                                    modifier = Modifier.testTag("export_res_${res.name.lowercase()}")
                                 )
                             }
                         }
 
+                        Text("Video Quality & Clarity", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ExportQuality.entries.forEach { q ->
+                                FilterChip(
+                                    selected = quality == q,
+                                    onClick = { quality = q },
+                                    label = { Text(q.label) },
+                                    modifier = Modifier.testTag("export_quality_${q.name.lowercase()}")
+                                )
+                            }
+                        }
+                        Surface(
+                            color = StudioCard,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, StudioBorderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                val detailLine = if (format == ExportFormat.MP4) {
+                                    String.format(
+                                        Locale.US,
+                                        "%d×%d • %d FPS • %.1f Mbps H.264 High • 32-bit Full Detail",
+                                        previewW, previewH, fps, previewBitrateMbps
+                                    )
+                                } else {
+                                    "${previewW}×${previewH} • $fps FPS • 32-bit Full Clarity"
+                                }
+                                Text(detailLine, style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
+                                Text(quality.description, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                            }
+                        }
+
                         Text("Frame Rate", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(12, 24, 30).forEach { r ->
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(12, 24, 30, 60).forEach { r ->
                                 FilterChip(
                                     selected = fps == r,
                                     onClick = { fps = r },
-                                    label = { Text("$r FPS") }
+                                    label = { Text("$r FPS") },
+                                    modifier = Modifier.testTag("export_fps_$r")
                                 )
                             }
                         }
@@ -465,11 +536,11 @@ fun OfflineExportDialog(
         confirmButton = {
             if (exportState is ExportUiState.Idle || exportState is ExportUiState.Error) {
                 Button(
-                    onClick = { onStartExport(format, resolution, fps, durationFrames) },
+                    onClick = { onStartExport(format, resolution, fps, durationFrames, quality) },
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
                     modifier = Modifier.testTag("start_export_btn")
                 ) {
-                    Text("Render & Export", fontWeight = FontWeight.Bold)
+                    Text("Render HD Export", fontWeight = FontWeight.Bold)
                 }
             } else if (exportState is ExportUiState.Success) {
                 Button(

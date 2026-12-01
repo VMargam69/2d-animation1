@@ -28,7 +28,8 @@ data class ExportRequest(
     val format: ExportFormat,
     val resolution: ExportResolution,
     val fps: Int,
-    val durationFrames: Int
+    val durationFrames: Int,
+    val quality: ExportQuality = ExportQuality.HIGH_HD
 )
 
 data class ExportOutput(
@@ -36,7 +37,12 @@ data class ExportOutput(
     val filePath: String,
     val format: ExportFormat,
     val totalFrames: Int,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Int = 24,
+    val bitrateKbps: Int = 0,
+    val quality: ExportQuality = ExportQuality.HIGH_HD
 )
 
 class AnimationExporter(
@@ -57,8 +63,8 @@ class AnimationExporter(
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val baseFileName = "${safeName}_$stamp"
 
-        // Dedicated export renderer keeps export-sized background bitmap cached across all frames
-        val exportRenderer = sceneRenderer.createIndependentCopy()
+        // Dedicated high-clarity export renderer keeps full 32-bit ARGB_8888 export-sized background cached across all frames
+        val exportRenderer = sceneRenderer.createIndependentCopy(highQualityExport = true)
 
         // Throttle Compose UI progress callbacks (~15 updates/sec max) so UI stays buttery smooth
         var lastReportMs = 0L
@@ -73,13 +79,13 @@ class AnimationExporter(
         try {
             when (request.format) {
                 ExportFormat.PNG_SEQUENCE -> exportPngSequence(
-                    exportRenderer, project, scene, charactersById, totalFrames, request.fps, outW, outH, baseFileName, throttledProgress
+                    exportRenderer, project, scene, charactersById, totalFrames, request.fps, outW, outH, request.quality, baseFileName, throttledProgress
                 )
                 ExportFormat.GIF -> exportAnimatedGif(
-                    exportRenderer, project, scene, charactersById, totalFrames, request.fps, outW, outH, baseFileName, throttledProgress
+                    exportRenderer, project, scene, charactersById, totalFrames, request.fps, outW, outH, request.quality, baseFileName, throttledProgress
                 )
                 ExportFormat.MP4 -> exportMp4Video(
-                    exportRenderer, project, scene, charactersById, totalFrames, request.fps, outW, outH, baseFileName, throttledProgress
+                    exportRenderer, project, scene, charactersById, totalFrames, request.fps, outW, outH, request.quality, baseFileName, throttledProgress
                 )
             }
         } finally {
@@ -96,6 +102,7 @@ class AnimationExporter(
         fps: Int,
         outW: Int,
         outH: Int,
+        quality: ExportQuality,
         baseName: String,
         onProgress: (Int, Int) -> Unit
     ): ExportOutput {
@@ -143,7 +150,11 @@ class AnimationExporter(
             filePath = rootDir.absolutePath,
             format = ExportFormat.PNG_SEQUENCE,
             totalFrames = totalFrames,
-            sizeBytes = totalBytes
+            sizeBytes = totalBytes,
+            width = outW,
+            height = outH,
+            fps = fps,
+            quality = quality
         )
     }
 
@@ -156,10 +167,16 @@ class AnimationExporter(
         fps: Int,
         outW: Int,
         outH: Int,
+        quality: ExportQuality,
         baseName: String,
         onProgress: (Int, Int) -> Unit
     ): ExportOutput {
-        val (gifW, gifH) = computeExportDimensions(outW, outH, minOf(outW.coerceAtLeast(outH), 640))
+        val gifMaxEdge = when (quality) {
+            ExportQuality.STANDARD -> 720
+            ExportQuality.HIGH_HD -> 960
+            ExportQuality.ULTRA_MASTER -> 1080
+        }
+        val (gifW, gifH) = computeExportDimensions(outW, outH, minOf(outW.coerceAtLeast(outH), gifMaxEdge))
         val delayCs = (100 / fps.coerceIn(6, 30)).coerceAtLeast(3)
         val encoder = GifEncoder(width = gifW, height = gifH, delayCentiseconds = delayCs, loopCount = 0)
         encoder.start()
@@ -218,7 +235,11 @@ class AnimationExporter(
             filePath = localFile.absolutePath,
             format = ExportFormat.GIF,
             totalFrames = totalFrames,
-            sizeBytes = localFile.length()
+            sizeBytes = localFile.length(),
+            width = gifW,
+            height = gifH,
+            fps = fps,
+            quality = quality
         )
     }
 
@@ -231,32 +252,58 @@ class AnimationExporter(
         fps: Int,
         rawW: Int,
         rawH: Int,
+        quality: ExportQuality,
         baseName: String,
         onProgress: (Int, Int) -> Unit
     ): ExportOutput {
         // H.264 requires dimensions divisible by 16 for universal hardware encoder compatibility
-        val (outW, outH) = computeMp4ExportDimensions(rawW, rawH, maxOf(rawW, rawH))
+        var (outW, outH) = computeMp4ExportDimensions(rawW, rawH, maxOf(rawW, rawH))
 
         val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir, "FrameCraft")
         outDir.mkdirs()
         val localFile = File(outDir, "$baseName.mp4")
 
         val safeFps = fps.coerceIn(12, 60)
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, (outW * outH * 4).coerceIn(1_500_000, 10_000_000))
-            setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        var activeBitrateBps = computeMp4BitrateBps(outW, outH, safeFps, quality)
+
+        // Configure H.264 High Profile + VBR + HD BT.709 color tags for maximum visual clarity,
+        // with automatic fallback to standard profile or 1080p if a budget hardware codec rejects High/2K.
+        fun openConfiguredEncoder(): MediaCodec {
+            val attempts = buildList {
+                add(Triple(outW, outH, true))
+                add(Triple(outW, outH, false))
+                if (maxOf(outW, outH) > 1920) {
+                    val (fhdW, fhdH) = computeMp4ExportDimensions(rawW, rawH, 1920)
+                    add(Triple(fhdW, fhdH, true))
+                    add(Triple(fhdW, fhdH, false))
+                }
+            }
+            var lastError: Throwable? = null
+            for ((w, h, useHighProfile) in attempts) {
+                val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                try {
+                    val bps = computeMp4BitrateBps(w, h, safeFps, quality)
+                    val fmt = buildMp4VideoFormat(w, h, safeFps, bps, useHighProfile)
+                    codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    outW = w
+                    outH = h
+                    activeBitrateBps = bps
+                    return codec
+                } catch (err: Throwable) {
+                    lastError = err
+                    runCatching { codec.release() }
+                }
+            }
+            throw (lastError ?: IllegalStateException("Failed to configure H.264 video encoder"))
         }
 
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val encoder = openConfiguredEncoder()
         val muxer = MediaMuxer(localFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var trackIndex = -1
         var muxerStarted = false
         var writtenFrames = 0L
 
         try {
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -397,7 +444,12 @@ class AnimationExporter(
             filePath = finalMp4.absolutePath,
             format = ExportFormat.MP4,
             totalFrames = totalFrames,
-            sizeBytes = finalMp4.length()
+            sizeBytes = finalMp4.length(),
+            width = outW,
+            height = outH,
+            fps = safeFps,
+            bitrateKbps = activeBitrateBps / 1000,
+            quality = quality
         )
     }
 
@@ -466,6 +518,60 @@ class AnimationExporter(
             val alignedW = (((evenW + 8) / 16) * 16).coerceAtLeast(160)
             val alignedH = (((evenH + 8) / 16) * 16).coerceAtLeast(160)
             return alignedW to alignedH
+        }
+
+        /**
+         * Computes high-clarity H.264 video bitrate scaled by pixel count, frame rate, and [ExportQuality].
+         * Eliminates macroblocking and blur on fine 2D character line art and painterly backgrounds.
+         */
+        fun computeMp4BitrateBps(
+            outW: Int,
+            outH: Int,
+            fps: Int,
+            quality: ExportQuality = ExportQuality.HIGH_HD
+        ): Int {
+            val pixels = outW.toLong().coerceAtLeast(160L) * outH.toLong().coerceAtLeast(160L)
+            val safeFps = fps.coerceIn(12, 60).toLong()
+            val rawBps = (pixels.toDouble() * safeFps.toDouble() * quality.bitsPerPixel.toDouble()).toLong()
+            val minBps = when (quality) {
+                ExportQuality.STANDARD -> 3_000_000L
+                ExportQuality.HIGH_HD -> 6_000_000L
+                ExportQuality.ULTRA_MASTER -> 10_000_000L
+            }
+            val maxBps = when (quality) {
+                ExportQuality.STANDARD -> 16_000_000L
+                ExportQuality.HIGH_HD -> 32_000_000L
+                ExportQuality.ULTRA_MASTER -> 50_000_000L
+            }
+            return rawBps.coerceIn(minBps, maxBps).toInt()
+        }
+
+        private fun buildMp4VideoFormat(
+            outW: Int,
+            outH: Int,
+            fps: Int,
+            bitrateBps: Int,
+            highProfile: Boolean
+        ): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (highProfile) {
+                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                val level = when {
+                    outW.toLong() * outH.toLong() > 2_100_000L || fps > 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel51
+                    outW.toLong() * outH.toLong() > 950_000L -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                    else -> MediaCodecInfo.CodecProfileLevel.AVCLevel4
+                }
+                setInteger(MediaFormat.KEY_LEVEL, level)
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                    setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                    setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                }
+            }
         }
     }
 }
