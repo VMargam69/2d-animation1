@@ -82,15 +82,30 @@ enum class OutfitGarmentZone(
 }
 
 /**
- * Non-destructive per-angle/session snapshot (`origSkinBackup`) so Reset All restores the exact
- * pre-recolor texture/SVG state with zero generational color degradation.
+ * Active non-destructive recolor selections applied deterministically on top of pristine original
+ * character art so changing Skin (e.g. Deep -> Fair) or Outfit colors multiple times NEVER causes
+ * color drift or locks dark skin tones as outlines.
+ */
+data class ActiveRecolorState(
+    val skinHex: String? = null,
+    val outfitHexByZone: Map<OutfitGarmentZone, String> = emptyMap()
+) {
+    val hasAnyRecolor: Boolean
+        get() = !skinHex.isNullOrBlank() || outfitHexByZone.isNotEmpty()
+}
+
+/**
+ * Non-destructive per-session snapshot (`origSkinBackup`) covering the active angle AND all
+ * configured 5-angle atlases so recoloring & Reset All remain 100% lossless with zero drift.
  */
 data class RecolorBackupSnapshot(
     val angleKey: String,
     val originalSheetPath: String?,
     val originalInlineSvg: String?,
     val originalSlotPaths: Map<String, String?>,
-    val originalSlotSvgs: Map<String, String?>
+    val originalSlotSvgs: Map<String, String?>,
+    val originalAnglePaths: Map<String, String> = emptyMap(),
+    val originalAngleSvgs: Map<String, String> = emptyMap()
 )
 
 /**
@@ -408,11 +423,49 @@ object CharacterRecolorCore {
     private val SVG_URL_REF_REGEX = Regex(
         """url\(\s*#([A-Za-z0-9_\-]+)\s*\)"""
     )
+    private val SVG_GRADIENT_BLOCK_REGEX = Regex(
+        """(<(?:linearGradient|radialGradient)\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>)([\s\S]*?)(</(?:linearGradient|radialGradient)>)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SKIN_PROTECTED_SLOT_IDS = setOf(
+        "slot_eye_white", "slot_eyeball", "slot_eyelid",
+        "slot_lip_neutral", "slot_lip_idle", "slot_lip_happy", "slot_lip_angry",
+        "slot_lip_scared", "slot_lip_shock", "slot_lip_shocked",
+        "slot_accessory_head", "slot_accessory", "slot_accessory_body"
+    )
+
+    /**
+     * Deterministic non-destructive composite SVG recolor: always starts from [originalSvg] so
+     * switching Skin (e.g. Deep -> Fair) or changing Outfit zones repeatedly NEVER degrades quality
+     * or traps dark tones as outlines.
+     */
+    fun recolorSvgComposite(
+        originalSvg: String,
+        state: ActiveRecolorState,
+        schema: AtlasSchemaType = AtlasSchemaEngine.detectSchemaFromSvg(originalSvg)
+    ): String {
+        if (!state.hasAnyRecolor) return originalSvg
+        var result = originalSvg
+        state.skinHex?.takeIf { it.isNotBlank() }?.let { skin ->
+            result = recolorSvgSkin(result, skin)
+        }
+        for (zone in OutfitGarmentZone.entries) {
+            val hex = state.outfitHexByZone[zone] ?: continue
+            if (hex.isNotBlank()) {
+                result = recolorSvgGarment(result, zone, hex, schema)
+            }
+        }
+        return result
+    }
 
     /**
      * Recolors skin-tone hex values in vector SVG `fill` / `stop-color` attributes & inline styles
      * AND any explicit `<linearGradient|radialGradient id="...skin...">` blocks using Hue-Cone +
      * Proportional Power-Curve Lightness math.
+     *
+     * Explicitly protects non-skin `<defs>` gradients (iris, scarf, jacket, pants, shoe, hair)
+     * and non-skin facial/accessory slots (eye sclera, iris, lips, headphones, scarf) so warm
+     * orange/gold details never shift when changing skin tone.
      */
     fun recolorSvgSkin(
         svgText: String,
@@ -430,39 +483,88 @@ object CharacterRecolorCore {
             return formatHexRgb(recolored and 0xFFFFFF)
         }
 
-        // Pass 1: explicitly recolor any skin-named <linearGradient>/<radialGradient> in <defs>
-        var result = recolorNamedSvgGradients(svgText, predicate = { id ->
-            val lower = id.lowercase()
-            lower.contains("skin") || lower.contains("face_grad") || lower.contains("flesh")
-        }) { stopHex, gradBaseL ->
-            val rgb = parseHexRgb(stopHex) ?: return@recolorNamedSvgGradients stopHex
-            val pHsl = rgbToHsl(rgb)
-            val newL = computeProportionalPowerLightness(pHsl.l, gradBaseL, targetHsl.l)
-            val newS = targetHsl.s.coerceIn(0.10f, 0.94f)
-            val hueOffset = ((pHsl.h - baseHsl.h + 540f) % 360f) - 180f
-            val newH = (targetHsl.h + hueOffset * 0.25f + 360f) % 360f
-            formatHexRgb(hslToRgb(newH, newS, newL))
+        // Collect protected character ranges: non-skin gradients in <defs> + eyes/lips/accessory groups
+        val protectedRanges = ArrayList<IntRange>()
+        SVG_GRADIENT_BLOCK_REGEX.findAll(svgText).forEach { m ->
+            val lower = m.groupValues[2].lowercase()
+            val isSkinGrad = lower.contains("skin") || lower.contains("face_grad") || lower.contains("flesh")
+            if (!isSkinGrad) {
+                protectedRanges.add(m.range)
+            }
+        }
+        for (slotId in SKIN_PROTECTED_SLOT_IDS) {
+            val startRegex = Regex("""<g\b[^>]*\bid\s*=\s*["']${Regex.escape(slotId)}["'][^>]*>""")
+            val match = startRegex.find(svgText) ?: continue
+            val groupEnd = findMatchingClosingGroup(svgText, match.range.last + 1) ?: continue
+            protectedRanges.add(match.range.first until groupEnd)
         }
 
-        // Pass 2: Hue-Cone pass across all inline fill / stop-color hex values
-        val pass2 = SVG_COLOR_ATTR_REGEX.replace(result) { m ->
-            "${m.groupValues[1]}${transformHex(m.groupValues[2])}${m.groupValues[3]}"
+        fun isProtectedOffset(pos: Int): Boolean {
+            for (r in protectedRanges) {
+                if (pos in r) return true
+            }
+            return false
         }
-        return SVG_STYLE_COLOR_REGEX.replace(pass2) { m ->
+
+        // Pass 1: inline fill / stop-color hex values outside protected non-skin gradients & eye/lip/accessory groups
+        val pass1 = SVG_COLOR_ATTR_REGEX.replace(svgText) { m ->
+            if (isProtectedOffset(m.range.first)) m.value
+            else "${m.groupValues[1]}${transformHex(m.groupValues[2])}${m.groupValues[3]}"
+        }
+        val pass2 = SVG_STYLE_COLOR_REGEX.replace(pass1) { m ->
+            // Re-check style attributes conservatively (style attrs are rare in AndroidSVG)
             "${m.groupValues[1]}${transformHex(m.groupValues[2])}"
+        }
+
+        // Pass 2: explicitly recolor any skin-named <linearGradient>/<radialGradient> in <defs> from original stops
+        // (runs after inline pass using original gradient stops so skin gradient shading stays silky-smooth!)
+        val origSkinGrads = LinkedHashMap<String, String>()
+        SVG_GRADIENT_BLOCK_REGEX.findAll(svgText).forEach { m ->
+            val gradId = m.groupValues[2]
+            val lower = gradId.lowercase()
+            if (lower.contains("skin") || lower.contains("face_grad") || lower.contains("flesh")) {
+                origSkinGrads[gradId] = m.groupValues[3]
+            }
+        }
+        if (origSkinGrads.isEmpty()) return pass2
+
+        return SVG_GRADIENT_BLOCK_REGEX.replace(pass2) { m ->
+            val openTag = m.groupValues[1]
+            val gradId = m.groupValues[2]
+            val closeTag = m.groupValues[4]
+            val origBody = origSkinGrads[gradId] ?: return@replace m.value
+
+            val stopLightnesses = ArrayList<Float>()
+            SVG_COLOR_ATTR_REGEX.findAll(origBody).forEach { cm ->
+                parseHexRgb(cm.groupValues[2])?.let { stopLightnesses.add(rgbToHsl(it).l) }
+            }
+            val gradBaseL = if (stopLightnesses.isNotEmpty()) {
+                stopLightnesses.average().toFloat().coerceIn(0.14f, 0.90f)
+            } else {
+                baseHsl.l
+            }
+            val updatedBody = SVG_COLOR_ATTR_REGEX.replace(origBody) { cm ->
+                val rgb = parseHexRgb(cm.groupValues[2]) ?: return@replace cm.value
+                val pHsl = rgbToHsl(rgb)
+                val newL = computeProportionalPowerLightness(pHsl.l, gradBaseL, targetHsl.l)
+                val newS = targetHsl.s.coerceIn(0.10f, 0.94f)
+                val hueOffset = ((pHsl.h - baseHsl.h + 540f) % 360f) - 180f
+                val newH = (targetHsl.h + hueOffset * 0.25f + 360f) % 360f
+                "${cm.groupValues[1]}${formatHexRgb(hslToRgb(newH, newS, newL))}${cm.groupValues[3]}"
+            }
+            "$openTag$updatedBody$closeTag"
         }
     }
 
     private fun detectDominantSvgSkinRgb(svgText: String): Int {
         // Prefer colors explicitly inside a skin-named gradient if present
         val skinGradCandidates = ArrayList<Int>()
-        val gradRegex = Regex(
-            """<(?:linearGradient|radialGradient)\b[^>]*\bid\s*=\s*["']([^"']*skin[^"']*)["'][^>]*>([\s\S]*?)</(?:linearGradient|radialGradient)>""",
-            RegexOption.IGNORE_CASE
-        )
-        gradRegex.findAll(svgText).forEach { gm ->
-            SVG_COLOR_ATTR_REGEX.findAll(gm.groupValues[2]).forEach { cm ->
-                parseHexRgb(cm.groupValues[2])?.let { skinGradCandidates.add(it) }
+        SVG_GRADIENT_BLOCK_REGEX.findAll(svgText).forEach { gm ->
+            val lower = gm.groupValues[2].lowercase()
+            if (lower.contains("skin") || lower.contains("face_grad") || lower.contains("flesh")) {
+                SVG_COLOR_ATTR_REGEX.findAll(gm.groupValues[3]).forEach { cm ->
+                    parseHexRgb(cm.groupValues[2])?.let { skinGradCandidates.add(it) }
+                }
             }
         }
         if (skinGradCandidates.isNotEmpty()) {
@@ -499,7 +601,9 @@ object CharacterRecolorCore {
     /**
      * Recolors garment fills inside the targeted [zone]'s `<g id="slot_...">` groups in an SVG atlas
      * AND resolves every referenced `<defs>` `url(#gradientId)` (e.g. `FRONT_jacket`, `FRONT_pants`,
-     * `FRONT_shoe`, `FRONT_hair`, `FRONT_scarf`), preserving strokes, dark ink outlines, and skin-tone areas.
+     * `FRONT_shoe`, `FRONT_hair`, `FRONT_scarf`), preserving strokes, dark ink outlines, skin-tone
+     * areas, and high-contrast decorative accent trim (neon LEDs, gold buckles, cyan glow strips)
+     * when primary garment fills use a dedicated gradient.
      */
     fun recolorSvgGarment(
         svgText: String,
@@ -518,7 +622,18 @@ object CharacterRecolorCore {
             )
         }.toSet()
 
-        // 1. Collect referenced gradient IDs from the target zone's <g> chunks AND recolor inline fills
+        fun isZoneSemanticGradient(gradId: String): Boolean {
+            val lower = gradId.lowercase()
+            return when (zone) {
+                OutfitGarmentZone.SHIRT -> lower.contains("jacket") || lower.contains("shirt") || lower.contains("torso") || lower.contains("kurta") || lower.contains("coat")
+                OutfitGarmentZone.PANTS -> lower.contains("pant") || lower.contains("jean") || lower.contains("trouser") || lower.contains("leg")
+                OutfitGarmentZone.SHOES -> lower.contains("shoe") || lower.contains("boot") || lower.contains("sneaker") || lower.contains("foot")
+                OutfitGarmentZone.HAIR -> lower.contains("hair")
+                OutfitGarmentZone.ACCESSORY -> lower.contains("scarf") || lower.contains("acc") || lower.contains("cape") || lower.contains("headphone")
+            }
+        }
+
+        // 1. Collect referenced garment gradient IDs from the target zone's <g> chunks AND dye flat chunks
         val referencedGradIds = LinkedHashSet<String>()
         var result = svgText
         for (slotId in targetSlotIds) {
@@ -528,48 +643,49 @@ object CharacterRecolorCore {
             val groupEnd = findMatchingClosingGroup(result, match.range.last + 1) ?: continue
             val groupChunk = result.substring(groupStart, groupEnd)
 
-            // Collect url(#gradId) used in fill attributes inside this slot group
+            var hasPrimaryGarmentGradient = false
             SVG_URL_REF_REGEX.findAll(groupChunk).forEach { um ->
                 val gradId = um.groupValues[1]
                 val lower = gradId.lowercase()
-                val isSkinOrFaceGrad = lower.contains("skin") || lower.contains("eye") ||
-                    lower.contains("lip") || lower.contains("mouth") || lower.contains("pupil")
-                if (!isSkinOrFaceGrad || !protectSkin) {
-                    if (!isSkinOrFaceGrad) referencedGradIds.add(gradId)
+                val isProtectedGrad = lower.contains("skin") || lower.contains("eye") ||
+                    lower.contains("lip") || lower.contains("mouth") || lower.contains("pupil") ||
+                    lower.contains("glow") || lower.contains("cyan") || lower.contains("iris")
+                if (!isProtectedGrad) {
+                    referencedGradIds.add(gradId)
+                    if (isZoneSemanticGradient(gradId) || referencedGradIds.isNotEmpty()) {
+                        hasPrimaryGarmentGradient = true
+                    }
                 }
             }
 
-            val recoloredChunk = recolorSvgChunkGarment(
-                chunk = groupChunk,
-                targetHsl = targetHsl,
-                skinBaseHsl = skinBaseHsl,
-                protectSkin = protectSkin
-            )
-            result = result.substring(0, groupStart) + recoloredChunk + result.substring(groupEnd)
-        }
-
-        // 2. Also include semantic gradient IDs matching the zone if present in <defs>
-        val zoneSemanticMatch: (String) -> Boolean = { gradId ->
-            if (gradId in referencedGradIds) {
-                true
-            } else {
-                val lower = gradId.lowercase()
-                when (zone) {
-                    OutfitGarmentZone.SHIRT -> lower.contains("jacket") || lower.contains("shirt") || lower.contains("torso") || lower.contains("kurta") || lower.contains("coat")
-                    OutfitGarmentZone.PANTS -> lower.contains("pant") || lower.contains("jean") || lower.contains("trouser") || lower.contains("leg")
-                    OutfitGarmentZone.SHOES -> lower.contains("shoe") || lower.contains("boot") || lower.contains("sneaker") || lower.contains("foot")
-                    OutfitGarmentZone.HAIR -> lower.contains("hair")
-                    OutfitGarmentZone.ACCESSORY -> lower.contains("scarf") || lower.contains("acc") || lower.contains("cape") || lower.contains("headphone")
-                }
+            // When this slot's main fabric already uses a named <defs> gradient (e.g. FRONT_jacket / FRONT_pants /
+            // FRONT_shoe / FRONT_hair), keep high-contrast trim/LEDs/gold buckles crisp instead of flattening them!
+            if (!hasPrimaryGarmentGradient) {
+                val recoloredChunk = recolorSvgChunkGarment(
+                    chunk = groupChunk,
+                    targetHsl = targetHsl,
+                    skinBaseHsl = skinBaseHsl,
+                    protectSkin = protectSkin
+                )
+                result = result.substring(0, groupStart) + recoloredChunk + result.substring(groupEnd)
             }
         }
 
-        result = recolorNamedSvgGradients(result, predicate = zoneSemanticMatch) { stopHex, gradBaseL ->
+        // 2. Dye all referenced & semantic <defs> gradients with clean highlight-to-shadow luminance spread
+        result = recolorNamedSvgGradients(result, predicate = { gradId ->
+            gradId in referencedGradIds || isZoneSemanticGradient(gradId)
+        }) { stopHex, gradBaseL, stopIndex, stopCount ->
             val rgb = parseHexRgb(stopHex) ?: return@recolorNamedSvgGradients stopHex
             val pHsl = rgbToHsl(rgb)
-            val newL = computeProportionalPowerLightness(pHsl.l, gradBaseL, targetHsl.l)
+            // Preserve natural gradient shade ramp even when source gradient was very dark navy or pure white
+            val rawNewL = computeProportionalPowerLightness(pHsl.l, gradBaseL, targetHsl.l)
+            val rampSpread = if (stopCount >= 2) {
+                val frac = stopIndex.toFloat() / (stopCount - 1).toFloat() // 0 = top highlight, 1 = bottom shadow
+                (0.5f - frac) * 0.14f
+            } else 0f
+            val blendedL = (rawNewL * 0.72f + (targetHsl.l + rampSpread) * 0.28f).coerceIn(0.06f, 0.96f)
             val newS = if (targetHsl.s < 0.06f) targetHsl.s else targetHsl.s.coerceIn(0.10f, 0.96f)
-            formatHexRgb(hslToRgb(targetHsl.h, newS, newL))
+            formatHexRgb(hslToRgb(targetHsl.h, newS, blendedL))
         }
 
         return result
@@ -578,13 +694,9 @@ object CharacterRecolorCore {
     private fun recolorNamedSvgGradients(
         svgText: String,
         predicate: (gradId: String) -> Boolean,
-        recolorStop: (stopHex: String, gradBaseL: Float) -> String
+        recolorStop: (stopHex: String, gradBaseL: Float, stopIndex: Int, stopCount: Int) -> String
     ): String {
-        val gradRegex = Regex(
-            """(<(?:linearGradient|radialGradient)\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>)([\s\S]*?)(</(?:linearGradient|radialGradient)>)""",
-            RegexOption.IGNORE_CASE
-        )
-        return gradRegex.replace(svgText) { m ->
+        return SVG_GRADIENT_BLOCK_REGEX.replace(svgText) { m ->
             val openTag = m.groupValues[1]
             val gradId = m.groupValues[2]
             val body = m.groupValues[3]
@@ -598,17 +710,22 @@ object CharacterRecolorCore {
             SVG_STYLE_COLOR_REGEX.findAll(body).forEach { cm ->
                 parseHexRgb(cm.groupValues[2])?.let { stopLightnesses.add(rgbToHsl(it).l) }
             }
+            val stopCount = stopLightnesses.size.coerceAtLeast(1)
             val gradBaseL = if (stopLightnesses.isNotEmpty()) {
                 stopLightnesses.average().toFloat().coerceIn(0.14f, 0.88f)
             } else {
                 0.50f
             }
 
+            var attrIdx = 0
             val updatedBody1 = SVG_COLOR_ATTR_REGEX.replace(body) { cm ->
-                "${cm.groupValues[1]}${recolorStop(cm.groupValues[2], gradBaseL)}${cm.groupValues[3]}"
+                val curIdx = attrIdx++
+                "${cm.groupValues[1]}${recolorStop(cm.groupValues[2], gradBaseL, curIdx, stopCount)}${cm.groupValues[3]}"
             }
+            var styleIdx = 0
             val updatedBody2 = SVG_STYLE_COLOR_REGEX.replace(updatedBody1) { cm ->
-                "${cm.groupValues[1]}${recolorStop(cm.groupValues[2], gradBaseL)}"
+                val curIdx = styleIdx++
+                "${cm.groupValues[1]}${recolorStop(cm.groupValues[2], gradBaseL, curIdx, stopCount)}"
             }
             "$openTag$updatedBody2$closeTag"
         }
@@ -620,7 +737,6 @@ object CharacterRecolorCore {
         skinBaseHsl: Hsl,
         protectSkin: Boolean
     ): String {
-        // Compute mean lightness of dyeable inline fills inside this chunk so dark or bright garments map cleanly
         val dyeableL = ArrayList<Float>()
         SVG_COLOR_ATTR_REGEX.findAll(chunk).forEach { m ->
             val rgb = parseHexRgb(m.groupValues[2]) ?: return@forEach

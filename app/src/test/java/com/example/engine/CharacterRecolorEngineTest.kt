@@ -275,5 +275,54 @@ class CharacterRecolorEngineTest {
             }
         }
     }
+
+    @Test
+    fun compositeSvgRecolorDeepToFairNeverTrapsHandsAndProtectsTrimAndScarf() {
+        val kaitoSvg = com.example.data.KaitoCyberRunnerSvgCatalog.generateAngleAtlasSvg(
+            com.example.model.CharacterOrientation.FRONT
+        )
+
+        // Step 1: Apply Deep skin + Crimson shirt
+        val deepState = ActiveRecolorState(
+            skinHex = SkinTonePreset.DEEP.hex,
+            outfitHexByZone = mapOf(OutfitGarmentZone.SHIRT to "#B91C1C")
+        )
+        val deepSvg = CharacterRecolorCore.recolorSvgComposite(kaitoSvg, deepState, AtlasSchemaType.STUDIO_V1_36)
+        assertFalse("Deep skin must replace original hand fill #FCDAC0", deepSvg.contains("fill=\"#FCDAC0\"", ignoreCase = true))
+        assertTrue("Gold cuff trim #F59E0B must stay preserved when dyeing jacket gradient", deepSvg.contains("#F59E0B", ignoreCase = true))
+        assertTrue("Cyan tech glow #38BDF8 must stay preserved when dyeing jacket gradient", deepSvg.contains("#38BDF8", ignoreCase = true))
+
+        // Step 2: Switch back to Fair skin from pristine original SVG -> hands must become bright Fair, NOT trapped dark!
+        val fairState = deepState.copy(skinHex = SkinTonePreset.FAIR.hex)
+        val fairSvg = CharacterRecolorCore.recolorSvgComposite(kaitoSvg, fairState, AtlasSchemaType.STUDIO_V1_36)
+        assertNotEquals("Switching Deep -> Fair must change hand/skin SVG output", deepSvg, fairSvg)
+        assertTrue("Scarf gradient FRONT_scarf must stay intact during skin recolor", fairSvg.contains("id=\"FRONT_scarf\""))
+        assertTrue("Eye iris gradient FRONT_iris must stay intact during skin recolor", fairSvg.contains("id=\"FRONT_iris\""))
+    }
+
+    @Test
+    fun rigFitArmsOverTorsoWorksEvenWithAdvance25DEnabled() {
+        val defaultFit = com.example.model.RigFitConfig(armsOverTorso = false)
+        val armsFrontFit = com.example.model.RigFitConfig(armsOverTorso = true)
+
+        val defaultOrder = ConcentricBallJointMath.resolveLayerOrder(
+            rigFit = defaultFit,
+            orientation = com.example.model.CharacterOrientation.THREE_QUARTER_FRONT,
+            pseudo3DEnabled = true
+        )
+        val armsFrontOrder = ConcentricBallJointMath.resolveLayerOrder(
+            rigFit = armsFrontFit,
+            orientation = com.example.model.CharacterOrientation.THREE_QUARTER_FRONT,
+            pseudo3DEnabled = true
+        )
+
+        val torsoIdxDefault = defaultOrder.indexOf(Pseudo3DPartLayer.TORSO)
+        val torsoIdxFront = armsFrontOrder.indexOf(Pseudo3DPartLayer.TORSO)
+        val armLIdxFront = armsFrontOrder.indexOf(Pseudo3DPartLayer.L_ARM)
+        val armRIdxFront = armsFrontOrder.indexOf(Pseudo3DPartLayer.R_ARM)
+
+        assertTrue("Default 3/4 Front order places far arm behind torso", defaultOrder.indexOf(Pseudo3DPartLayer.L_ARM) < torsoIdxDefault)
+        assertTrue("Arms Over Torso must place BOTH arms after torso even with Advance 2.5D ON", armLIdxFront > torsoIdxFront && armRIdxFront > torsoIdxFront)
+    }
 }
 

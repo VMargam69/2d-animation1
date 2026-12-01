@@ -70,8 +70,168 @@ private val OUTFIT_SWATCHES = listOf(
 )
 
 /**
+ * Non-blocking inline dock for Skin Tone & Master Outfit Recolor.
+ * Sits cleanly below (portrait) or beside (tablet) the Live Preview so every swatch tap
+ * updates the visible character in real time without hiding the preview behind a modal dialog.
+ */
+@Composable
+fun CharacterRecolorInlineDock(
+    activeRecolorState: ActiveRecolorState,
+    recolorAllAngles: Boolean,
+    hasBackup: Boolean,
+    isBusy: Boolean,
+    onToggleRecolorAllAngles: (Boolean) -> Unit,
+    onApplySkinHex: (String) -> Unit,
+    onApplyOutfitHex: (OutfitGarmentZone, String) -> Unit,
+    onClearOutfitZone: (OutfitGarmentZone) -> Unit,
+    onResetAll: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = StudioCharcoal,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, OrangeLayer.copy(alpha = 0.55f)),
+        modifier = modifier.testTag("character_recolor_inline_dock")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            // Compact Header Row: Title + All 5 Angles toggle + Reset + Done
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        tint = OrangeLayer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Skin & Outfit Recolor",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = StudioTextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Surface(
+                        onClick = { onToggleRecolorAllAngles(!recolorAllAngles) },
+                        color = if (recolorAllAngles) EmeraldLayer.copy(alpha = 0.20f) else StudioPanel,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (recolorAllAngles) EmeraldLayer else StudioBorderSubtle),
+                        modifier = Modifier
+                            .height(27.dp)
+                            .testTag("recolor_all_angles_toggle")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sync,
+                                contentDescription = "Sync recolor across all 5 angles",
+                                tint = if (recolorAllAngles) EmeraldLayer else StudioTextMuted,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (recolorAllAngles) "5 Angles" else "1 Angle",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (recolorAllAngles) EmeraldLayer else StudioTextSecondary,
+                                fontWeight = if (recolorAllAngles) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { if (hasBackup && !isBusy) onResetAll() },
+                        color = if (hasBackup) CoralPlayhead.copy(alpha = 0.14f) else StudioPanel,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (hasBackup) CoralPlayhead.copy(alpha = 0.65f) else StudioBorderSubtle),
+                        modifier = Modifier
+                            .height(27.dp)
+                            .testTag("recolor_reset_all_btn")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 7.dp)
+                        ) {
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasBackup) CoralPlayhead else StudioTextMuted,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onClose,
+                        color = EmeraldLayer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .height(27.dp)
+                            .testTag("recolor_done_btn")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 9.dp)
+                        ) {
+                            Text(
+                                text = "Done",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioObsidian,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isBusy) {
+                LinearProgressIndicator(
+                    color = ElectricCyan,
+                    trackColor = StudioPanel,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                )
+            }
+
+            CharacterRecolorControlsBody(
+                activeRecolorState = activeRecolorState,
+                isBusy = isBusy,
+                onApplySkinHex = onApplySkinHex,
+                onApplyOutfitHex = onApplyOutfitHex,
+                onClearOutfitZone = onClearOutfitZone,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            )
+        }
+    }
+}
+
+/**
  * Character Skin Tone (Hue-Cone + Proportional Power-Curve) & Master Outfit Recolor Dialog
- * with full SVG `<defs>` gradient support and non-destructive 1-click Reset All.
+ * preserved as a compatible wrapper; CharacterMakerScreen uses [CharacterRecolorInlineDock].
  */
 @Composable
 fun CharacterRecolorDialog(
@@ -82,11 +242,6 @@ fun CharacterRecolorDialog(
     onResetAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var customSkinHex by remember { mutableStateOf("#E8B48A") }
-    var activeZone by remember { mutableStateOf(OutfitGarmentZone.SHIRT) }
-    var customOutfitHex by remember { mutableStateOf("#06B6D4") }
-    var lastAppliedNote by remember { mutableStateOf<String?>(null) }
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -98,7 +253,7 @@ fun CharacterRecolorDialog(
             modifier = Modifier
                 .fillMaxWidth(0.93f)
                 .widthIn(max = 520.dp)
-                .heightIn(max = 680.dp)
+                .heightIn(max = 620.dp)
                 .testTag("character_recolor_dialog")
         ) {
             Column(
@@ -112,252 +267,22 @@ fun CharacterRecolorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            color = PinkLayer.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, PinkLayer.copy(alpha = 0.45f)),
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Palette, null, tint = PinkLayer, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        Column {
-                            Text("Skin & Outfit Recolor", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary, fontWeight = FontWeight.Bold)
-                            Text("HD SVG Gradients & PNG • Protects outlines & eyes", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                        }
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    Text("Skin & Outfit Recolor", style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Close, "Close recolor dialog", tint = StudioTextSecondary)
                     }
                 }
 
-                if (isBusy) {
-                    LinearProgressIndicator(
-                        color = ElectricCyan,
-                        trackColor = StudioPanel,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else if (lastAppliedNote != null) {
-                    Surface(
-                        color = StudioBadgeEmeraldBg,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldLayer, modifier = Modifier.size(15.dp))
-                            Text(
-                                text = lastAppliedNote.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldLayer,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = StudioBorderSubtle)
-
-                Column(
+                CharacterRecolorControlsBody(
+                    activeRecolorState = ActiveRecolorState(),
+                    isBusy = isBusy,
+                    onApplySkinHex = onApplySkinHex,
+                    onApplyOutfitHex = onApplyOutfitHex,
+                    onClearOutfitZone = {},
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Section 1: 6 Skin Tone Presets + Custom
-                    Text("Skin Tone Presets", style = MaterialTheme.typography.labelLarge, color = ElectricCyan, fontWeight = FontWeight.Bold)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SkinTonePreset.entries.forEach { preset ->
-                            val swatchColor = Color(ProceduralRigRenderer.parseColorSafe(preset.hex, 0xFFE8B48A.toInt()))
-                            val isSelected = customSkinHex.equals(preset.hex, ignoreCase = true)
-                            Surface(
-                                onClick = {
-                                    customSkinHex = preset.hex
-                                    lastAppliedNote = "Skin tone -> ${preset.label} (${preset.hex})"
-                                    onApplySkinHex(preset.hex)
-                                },
-                                enabled = !isBusy,
-                                color = if (isSelected) ElectricCyanDim else StudioPanel,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (isSelected) ElectricCyan else StudioBorder),
-                                modifier = Modifier
-                                    .width(72.dp)
-                                    .testTag("recolor_skin_${preset.id}")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchColor)
-                                            .border(1.5.dp, Color.White.copy(alpha = 0.7f), CircleShape)
-                                    )
-                                    Text(
-                                        preset.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isSelected) ElectricCyan else StudioTextPrimary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val previewSkin = Color(ProceduralRigRenderer.parseColorSafe(customSkinHex, 0xFFE8B48A.toInt()))
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(previewSkin)
-                                .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
-                        )
-                        OutlinedTextField(
-                            value = customSkinHex,
-                            onValueChange = { customSkinHex = it.take(7) },
-                            label = { Text("Custom Skin Hex") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("recolor_custom_skin_input")
-                        )
-                        Button(
-                            onClick = {
-                                lastAppliedNote = "Skin tone -> $customSkinHex"
-                                onApplySkinHex(customSkinHex)
-                            },
-                            enabled = !isBusy && CharacterRecolorCore.parseHexRgb(customSkinHex) != null,
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("recolor_apply_custom_skin_btn")
-                        ) {
-                            Text("Apply", fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    HorizontalDivider(color = StudioBorderSubtle)
-
-                    // Section 2: Master Outfit & Hair Recolor (5 zones)
-                    Text("Outfit, Hair & Gear Recolor", style = MaterialTheme.typography.labelLarge, color = AmberKeyframe, fontWeight = FontWeight.Bold)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutfitGarmentZone.entries.forEach { zone ->
-                            val selected = zone == activeZone
-                            FilterChip(
-                                selected = selected,
-                                onClick = { activeZone = zone },
-                                label = { Text(zone.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = StudioPanel,
-                                    labelColor = StudioTextSecondary,
-                                    selectedContainerColor = AmberKeyframe.copy(alpha = 0.22f),
-                                    selectedLabelColor = AmberKeyframe
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = StudioBorderSubtle,
-                                    selectedBorderColor = AmberKeyframe
-                                ),
-                                modifier = Modifier.testTag("recolor_zone_${zone.id}")
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OUTFIT_SWATCHES.forEachIndexed { idx, hex ->
-                            val swatchColor = Color(ProceduralRigRenderer.parseColorSafe(hex, 0xFF1E40AF.toInt()))
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .border(
-                                        width = if (customOutfitHex.equals(hex, true)) 2.5.dp else 1.dp,
-                                        color = if (customOutfitHex.equals(hex, true)) ElectricCyan else StudioBorder,
-                                        shape = CircleShape
-                                    )
-                                    .clickable(enabled = !isBusy) {
-                                        customOutfitHex = hex
-                                        lastAppliedNote = "Dyed ${activeZone.label} -> $hex"
-                                        onApplyOutfitHex(activeZone, hex)
-                                    }
-                                    .testTag("recolor_outfit_swatch_$idx")
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val previewOutfit = Color(ProceduralRigRenderer.parseColorSafe(customOutfitHex, 0xFF1E40AF.toInt()))
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(previewOutfit)
-                                .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
-                        )
-                        OutlinedTextField(
-                            value = customOutfitHex,
-                            onValueChange = { customOutfitHex = it.take(7) },
-                            label = { Text("${activeZone.label} Hex") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                lastAppliedNote = "Dyed ${activeZone.label} -> $customOutfitHex"
-                                onApplyOutfitHex(activeZone, customOutfitHex)
-                            },
-                            enabled = !isBusy && CharacterRecolorCore.parseHexRgb(customOutfitHex) != null,
-                            colors = ButtonDefaults.buttonColors(containerColor = AmberKeyframe, contentColor = StudioObsidian),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("recolor_apply_outfit_btn")
-                        ) {
-                            Text("Dye", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = StudioBorderSubtle)
+                        .fillMaxWidth()
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -365,19 +290,13 @@ fun CharacterRecolorDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            lastAppliedNote = "Restored original colors"
-                            onResetAll()
-                        },
+                        onClick = onResetAll,
                         enabled = hasBackup && !isBusy,
                         border = BorderStroke(1.dp, CoralPlayhead),
                         modifier = Modifier.testTag("recolor_reset_all_btn")
                     ) {
-                        Icon(Icons.Rounded.RestartAlt, null, tint = CoralPlayhead, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
                         Text("Reset All", color = CoralPlayhead, fontWeight = FontWeight.Bold)
                     }
-
                     Button(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldLayer, contentColor = StudioObsidian),
@@ -385,6 +304,295 @@ fun CharacterRecolorDialog(
                     ) {
                         Text("Done", fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CharacterRecolorControlsBody(
+    activeRecolorState: ActiveRecolorState,
+    isBusy: Boolean,
+    onApplySkinHex: (String) -> Unit,
+    onApplyOutfitHex: (OutfitGarmentZone, String) -> Unit,
+    onClearOutfitZone: (OutfitGarmentZone) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var customSkinHex by remember(activeRecolorState.skinHex) {
+        mutableStateOf(activeRecolorState.skinHex ?: "#E8B48A")
+    }
+    var activeZone by remember { mutableStateOf(OutfitGarmentZone.SHIRT) }
+    var customOutfitHex by remember(activeZone, activeRecolorState.outfitHexByZone[activeZone]) {
+        mutableStateOf(activeRecolorState.outfitHexByZone[activeZone] ?: "#06B6D4")
+    }
+    var showCustomHexInputs by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        // Section 1: Skin Tone Presets (compact single-row cards)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Skin Tone (protects ink, eyes & outfit)",
+                style = MaterialTheme.typography.labelSmall,
+                color = ElectricCyan,
+                fontWeight = FontWeight.Bold
+            )
+            Surface(
+                onClick = { showCustomHexInputs = !showCustomHexInputs },
+                color = if (showCustomHexInputs) ElectricCyanDim else StudioPanel,
+                shape = RoundedCornerShape(7.dp),
+                border = BorderStroke(1.dp, if (showCustomHexInputs) ElectricCyan else StudioBorderSubtle),
+                modifier = Modifier.height(22.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 7.dp)
+                ) {
+                    Text(
+                        text = if (showCustomHexInputs) "Hide Hex" else "#Hex",
+                        fontSize = 10.sp,
+                        color = if (showCustomHexInputs) ElectricCyan else StudioTextSecondary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SkinTonePreset.entries.forEach { preset ->
+                val swatchColor = Color(ProceduralRigRenderer.parseColorSafe(preset.hex, 0xFFE8B48A.toInt()))
+                val isSelected = activeRecolorState.skinHex.equals(preset.hex, ignoreCase = true)
+                Surface(
+                    onClick = {
+                        customSkinHex = preset.hex
+                        onApplySkinHex(preset.hex)
+                    },
+                    enabled = !isBusy,
+                    color = if (isSelected) ElectricCyanDim else StudioPanel,
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) ElectricCyan else StudioBorderSubtle),
+                    modifier = Modifier
+                        .width(58.dp)
+                        .testTag("recolor_skin_${preset.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(swatchColor)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.75f), CircleShape)
+                        )
+                        Text(
+                            text = preset.label,
+                            fontSize = 10.sp,
+                            color = if (isSelected) ElectricCyan else StudioTextPrimary,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showCustomHexInputs) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val previewSkin = Color(ProceduralRigRenderer.parseColorSafe(customSkinHex, 0xFFE8B48A.toInt()))
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(previewSkin)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(7.dp))
+                )
+                OutlinedTextField(
+                    value = customSkinHex,
+                    onValueChange = { customSkinHex = it.take(7) },
+                    label = { Text("Skin Hex", style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("recolor_custom_skin_input")
+                )
+                Button(
+                    onClick = { onApplySkinHex(customSkinHex) },
+                    enabled = !isBusy && CharacterRecolorCore.parseHexRgb(customSkinHex) != null,
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("recolor_apply_custom_skin_btn")
+                ) {
+                    Text("Apply", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        HorizontalDivider(color = StudioBorderSubtle)
+
+        // Section 2: Outfit, Hair & Gear Zones + 12 Swatches
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Outfit, Hair & Gear (preserves trim & shading)",
+                style = MaterialTheme.typography.labelSmall,
+                color = AmberKeyframe,
+                fontWeight = FontWeight.Bold
+            )
+            if (activeRecolorState.outfitHexByZone.containsKey(activeZone)) {
+                Surface(
+                    onClick = { if (!isBusy) onClearOutfitZone(activeZone) },
+                    color = CoralPlayhead.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, CoralPlayhead.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .height(22.dp)
+                        .testTag("recolor_clear_zone_btn")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 7.dp)
+                    ) {
+                        Text(
+                            text = "Clear ${activeZone.label.substringBefore("/")}",
+                            fontSize = 10.sp,
+                            color = CoralPlayhead,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            OutfitGarmentZone.entries.forEach { zone ->
+                val selected = zone == activeZone
+                val activeZoneHex = activeRecolorState.outfitHexByZone[zone]
+                Surface(
+                    onClick = { activeZone = zone },
+                    color = if (selected) AmberKeyframe.copy(alpha = 0.22f) else StudioPanel,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (selected) AmberKeyframe else StudioBorderSubtle),
+                    modifier = Modifier
+                        .height(28.dp)
+                        .testTag("recolor_zone_${zone.id}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                        if (activeZoneHex != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(ProceduralRigRenderer.parseColorSafe(activeZoneHex, 0xFF06B6D4.toInt())))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.8f), CircleShape)
+                            )
+                        }
+                        Text(
+                            text = zone.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) AmberKeyframe else StudioTextSecondary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            val activeZoneHex = activeRecolorState.outfitHexByZone[activeZone]
+            OUTFIT_SWATCHES.forEachIndexed { idx, hex ->
+                val swatchColor = Color(ProceduralRigRenderer.parseColorSafe(hex, 0xFF1E40AF.toInt()))
+                val isSelected = activeZoneHex.equals(hex, ignoreCase = true)
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(swatchColor)
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) ElectricCyan else StudioBorder,
+                            shape = CircleShape
+                        )
+                        .clickable(enabled = !isBusy) {
+                            customOutfitHex = hex
+                            onApplyOutfitHex(activeZone, hex)
+                        }
+                        .testTag("recolor_outfit_swatch_$idx")
+                )
+            }
+        }
+
+        if (showCustomHexInputs) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val previewOutfit = Color(ProceduralRigRenderer.parseColorSafe(customOutfitHex, 0xFF1E40AF.toInt()))
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(previewOutfit)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(7.dp))
+                )
+                OutlinedTextField(
+                    value = customOutfitHex,
+                    onValueChange = { customOutfitHex = it.take(7) },
+                    label = { Text("${activeZone.label} Hex", style = MaterialTheme.typography.labelSmall) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = { onApplyOutfitHex(activeZone, customOutfitHex) },
+                    enabled = !isBusy && CharacterRecolorCore.parseHexRgb(customOutfitHex) != null,
+                    colors = ButtonDefaults.buttonColors(containerColor = AmberKeyframe, contentColor = StudioObsidian),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("recolor_apply_outfit_btn")
+                ) {
+                    Text("Dye", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
             }
         }

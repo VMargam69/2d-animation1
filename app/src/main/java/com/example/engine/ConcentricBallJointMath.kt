@@ -92,10 +92,10 @@ object ConcentricBallJointMath {
             }
         }
         val baseOrder = Pseudo3DRigEngine.layerOrderFor(orientation)
-        if (!clean.armsOverTorso || pseudo3DEnabled) {
+        if (!clean.armsOverTorso) {
             return baseOrder
         }
-        // Move both arms cleanly after TORSO & BODY_ACC when user enables Arms Over Torso
+        // Move both arms cleanly after TORSO & BODY_ACC when user explicitly enables Arms Over Torso
         val withoutArms = baseOrder.filter { it != Pseudo3DPartLayer.L_ARM && it != Pseudo3DPartLayer.R_ARM }.toMutableList()
         val torsoIdx = withoutArms.indexOf(Pseudo3DPartLayer.BODY_ACC)
             .takeIf { it >= 0 }
