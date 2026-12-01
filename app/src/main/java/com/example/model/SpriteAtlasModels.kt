@@ -111,7 +111,8 @@ enum class AtlasPartSlot(
     val v1: Float,
     val pivotU: Float,
     val pivotV: Float,
-    val guideColorHex: String
+    val guideColorHex: String,
+    val isStudioExtended: Boolean = false
 ) {
     // Band 1: Core Head, Hair & Chest (v: 0.01..0.29)
     HEAD("head", "Head", "HEAD", AtlasSlotCategory.CORE, 0.01f, 0.01f, 0.24f, 0.29f, 0.50f, 0.86f, "#38BDF8"),
@@ -151,7 +152,15 @@ enum class AtlasPartSlot(
     HAND_FIST("hand_fist", "Hand Pose: Fist", "H_FIST", AtlasSlotCategory.HANDS, 0.205f, 0.805f, 0.390f, 0.990f, 0.50f, 0.18f, "#14B8A6"),
     HAND_POINT("hand_point", "Hand Pose: Point", "H_PNT", AtlasSlotCategory.HANDS, 0.400f, 0.805f, 0.585f, 0.990f, 0.50f, 0.18f, "#06B6D4"),
     PROP_HAND_L("prop_hand_l", "Prop Hand (Left)", "PROP_L", AtlasSlotCategory.HANDS, 0.595f, 0.805f, 0.790f, 0.990f, 0.50f, 0.18f, "#38BDF8"),
-    PROP_HAND_R("prop_hand_r", "Prop Hand (Right)", "PROP_R", AtlasSlotCategory.HANDS, 0.800f, 0.805f, 0.990f, 0.990f, 0.50f, 0.18f, "#60A5FA");
+    PROP_HAND_R("prop_hand_r", "Prop Hand (Right)", "PROP_R", AtlasSlotCategory.HANDS, 0.800f, 0.805f, 0.990f, 0.990f, 0.50f, 0.18f, "#60A5FA"),
+
+    // Extended Dual-Side & Anatomical Slots (studio_v1 36-Slot Schema; non-overlapping in studio_v1 2048 layout)
+    NECK("neck", "Neck", "NECK", AtlasSlotCategory.CORE, 400f / 2048f, 150f / 2048f, 540f / 2048f, 360f / 2048f, 0.50f, 0.82f, "#F59E0B", isStudioExtended = true),
+    EAR("ear", "Ear", "EAR", AtlasSlotCategory.CORE, 1000f / 2048f, 280f / 2048f, 1140f / 2048f, 440f / 2048f, 0.50f, 0.50f, "#FB923C", isStudioExtended = true),
+    ACCESSORY_BODY("accessory_body", "Body Accessory (Scarf/Cape)", "ACC_B", AtlasSlotCategory.CORE, 1610f / 2048f, 265f / 2048f, 2000f / 2048f, 480f / 2048f, 0.50f, 0.35f, "#FBBF24", isStudioExtended = true),
+    R_FOOT("r_foot", "Right Foot / Shoe", "R_FOOT", AtlasSlotCategory.LEGS, 1648f / 2048f, 1180f / 2048f, 1832f / 2048f, 1460f / 2048f, 0.42f, 0.25f, "#FB7185", isStudioExtended = true),
+    L_FOOT("l_foot", "Left Foot / Shoe", "L_FOOT", AtlasSlotCategory.LEGS, 1844f / 2048f, 1180f / 2048f, 2028f / 2048f, 1460f / 2048f, 0.42f, 0.25f, "#F472B6", isStudioExtended = true),
+    L_HAND_OPEN("l_hand_open", "Left Hand: Open", "LH_OPN", AtlasSlotCategory.HANDS, 350f / 2048f, 1580f / 2048f, 645f / 2048f, 1990f / 2048f, 0.50f, 0.18f, "#34D399", isStudioExtended = true);
 
     val widthU: Float get() = u1 - u0
     val heightV: Float get() = v1 - v0
@@ -159,8 +168,342 @@ enum class AtlasPartSlot(
     fun containsNormalized(u: Float, v: Float): Boolean = u in u0..u1 && v in v0..v1
 
     companion object {
-        fun fromId(id: String?): AtlasPartSlot? = entries.firstOrNull { it.id == id }
-        fun hitTest(u: Float, v: Float): AtlasPartSlot? = entries.firstOrNull { it.containsNormalized(u, v) }
+        val officialEntries: List<AtlasPartSlot> by lazy { entries.filter { !it.isStudioExtended } }
+
+        fun fromId(id: String?): AtlasPartSlot? {
+            if (id.isNullOrBlank()) return null
+            val clean = id.trim().lowercase()
+            entries.firstOrNull { it.id == clean }?.let { return it }
+            return AtlasSchemaEngine.resolveSlotFromAnyId(clean)
+        }
+
+        fun hitTest(u: Float, v: Float, schema: AtlasSchemaType = AtlasSchemaType.OFFICIAL_FC_30): AtlasPartSlot? {
+            if (schema == AtlasSchemaType.STUDIO_V1_36) {
+                val px = u * 2048f
+                val py = v * 2048f
+                return AtlasSchemaEngine.hitTestStudioV1(px, py)
+            }
+            return officialEntries.firstOrNull { it.containsNormalized(u, v) }
+        }
+    }
+}
+
+enum class AtlasSchemaType(val id: String, val displayName: String, val slotCount: Int) {
+    OFFICIAL_FC_30("official_fc", "Official FC (30-Slot)", 30),
+    STUDIO_V1_36("studio_v1", "Studio Pro (36-Slot Dual-Side)", 36);
+
+    companion object {
+        fun fromId(raw: String?): AtlasSchemaType =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: OFFICIAL_FC_30
+    }
+}
+
+/**
+ * Pixel-space bounding box inside a canonical 2048×2048 atlas sheet.
+ */
+data class AtlasSlotBox(
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float
+) {
+    val u0: Float get() = (x / 2048f).coerceIn(0f, 1f)
+    val v0: Float get() = (y / 2048f).coerceIn(0f, 1f)
+    val u1: Float get() = ((x + w) / 2048f).coerceIn(0f, 1f)
+    val v1: Float get() = ((y + h) / 2048f).coerceIn(0f, 1f)
+    val widthU: Float get() = (u1 - u0).coerceAtLeast(0.0005f)
+    val heightV: Float get() = (v1 - v0).coerceAtLeast(0.0005f)
+    val right: Float get() = x + w
+    val bottom: Float get() = y + h
+
+    fun containsPx(px: Float, py: Float): Boolean = px in x..right && py in y..bottom
+}
+
+/**
+ * Live Rig Fit, Concentric Ball-Joint & Layer Order configuration persisted in `.fcchar.json`,
+ * project JSON, and PNG `fcMeta` chunks. All fields have backward-compatible defaults.
+ */
+data class RigFitConfig(
+    val neckY: Float = 0f,           // -45..45
+    val overlap: Float = 0f,         // -30..35
+    val shoulderX: Float = 0f,       // -35..35
+    val shoulderY: Float = 0f,       // -35..35
+    val hipX: Float = 0f,            // -30..30
+    val hipY: Float = 0f,            // -35..35
+    val eyeY: Float = 0f,            // -45..45
+    val eyeGap: Float = 0f,          // -25..25
+    val mouthY: Float = 0f,          // -45..45
+    val faceSc: Float = 100f,        // 55..165 (%)
+    val tuckBehind: Boolean = true,
+    val autoPatch: Boolean = false,
+    val armsOverTorso: Boolean = false,
+    val layerOrder: List<String>? = null
+) {
+    fun sanitized(): RigFitConfig = copy(
+        neckY = clampFinite(neckY, -45f, 45f, 0f),
+        overlap = clampFinite(overlap, -30f, 35f, 0f),
+        shoulderX = clampFinite(shoulderX, -35f, 35f, 0f),
+        shoulderY = clampFinite(shoulderY, -35f, 35f, 0f),
+        hipX = clampFinite(hipX, -30f, 30f, 0f),
+        hipY = clampFinite(hipY, -35f, 35f, 0f),
+        eyeY = clampFinite(eyeY, -45f, 45f, 0f),
+        eyeGap = clampFinite(eyeGap, -25f, 25f, 0f),
+        mouthY = clampFinite(mouthY, -45f, 45f, 0f),
+        faceSc = clampFinite(faceSc, 55f, 165f, 100f),
+        layerOrder = layerOrder?.filter { it in CANONICAL_LAYERS }?.distinct()
+            ?.takeIf { it.size == CANONICAL_LAYERS.size }
+    )
+
+    companion object {
+        val CANONICAL_LAYERS: List<String> = listOf(
+            "Head", "BodyAcc", "Torso", "Neck", "L_Arm", "R_Arm", "L_Leg", "R_Leg"
+        )
+
+        private fun clampFinite(v: Float, lo: Float, hi: Float, fallback: Float): Float =
+            if (v.isFinite()) v.coerceIn(lo, hi) else fallback
+    }
+}
+
+/**
+ * Dual-schema (`studio_v1` 36-slot + `official_fc` 30-slot) coordinate mapper, auto-detector,
+ * mirror-pair registry, and slot alias resolver.
+ */
+object AtlasSchemaEngine {
+
+    /** Exact 36-slot `studio_v1` 2048×2048 layout matching the FrameCraft Studio specification. */
+    val STUDIO_V1_BOXES: Map<AtlasPartSlot, AtlasSlotBox> = linkedMapOf(
+        // Band 1 (0..512): Head, Neck, Torso, Hair, Ear, Accessories
+        AtlasPartSlot.HEAD to AtlasSlotBox(40f, 40f, 320f, 420f),
+        AtlasPartSlot.NECK to AtlasSlotBox(400f, 150f, 140f, 210f),
+        AtlasPartSlot.CHEST_BODY to AtlasSlotBox(580f, 30f, 380f, 450f),
+        AtlasPartSlot.HAIR_FRONT to AtlasSlotBox(988f, 20f, 288f, 254f),
+        AtlasPartSlot.EAR to AtlasSlotBox(1000f, 280f, 140f, 160f),
+        AtlasPartSlot.HAIR_BACK to AtlasSlotBox(1290f, 40f, 280f, 420f),
+        AtlasPartSlot.ACCESSORY to AtlasSlotBox(1610f, 40f, 390f, 200f),
+        AtlasPartSlot.ACCESSORY_BODY to AtlasSlotBox(1610f, 265f, 390f, 215f),
+
+        // Band 2 (512..1024): Eyes, Brows, Lips
+        AtlasPartSlot.EYE_WHITE to AtlasSlotBox(40f, 560f, 200f, 150f),
+        AtlasPartSlot.EYEBALL to AtlasSlotBox(270f, 560f, 160f, 150f),
+        AtlasPartSlot.EYELID to AtlasSlotBox(460f, 560f, 210f, 150f),
+        AtlasPartSlot.BROW_IDLE to AtlasSlotBox(740f, 585f, 260f, 100f),
+        AtlasPartSlot.BROW_HAPPY to AtlasSlotBox(1050f, 585f, 260f, 100f),
+        AtlasPartSlot.BROW_ANGRY to AtlasSlotBox(1360f, 585f, 260f, 100f),
+        AtlasPartSlot.BROW_SCARED to AtlasSlotBox(1670f, 585f, 260f, 100f),
+        AtlasPartSlot.LIP_IDLE to AtlasSlotBox(60f, 790f, 300f, 150f),
+        AtlasPartSlot.LIP_HAPPY to AtlasSlotBox(440f, 790f, 300f, 150f),
+        AtlasPartSlot.LIP_ANGRY to AtlasSlotBox(820f, 790f, 300f, 150f),
+        AtlasPartSlot.LIP_SCARED to AtlasSlotBox(1200f, 790f, 300f, 150f),
+        AtlasPartSlot.LIP_SHOCKED to AtlasSlotBox(1580f, 790f, 300f, 150f),
+
+        // Band 3 (1024..1536): Dual-Side Arms, Legs & Feet
+        AtlasPartSlot.R_UPPER_ARM to AtlasSlotBox(24f, 1070f, 184f, 420f),
+        AtlasPartSlot.L_UPPER_ARM to AtlasSlotBox(220f, 1070f, 184f, 420f),
+        AtlasPartSlot.R_LOWER_ARM to AtlasSlotBox(420f, 1070f, 184f, 420f),
+        AtlasPartSlot.L_LOWER_ARM to AtlasSlotBox(616f, 1070f, 184f, 420f),
+        AtlasPartSlot.R_UPPER_LEG to AtlasSlotBox(824f, 1070f, 194f, 420f),
+        AtlasPartSlot.L_UPPER_LEG to AtlasSlotBox(1030f, 1070f, 194f, 420f),
+        AtlasPartSlot.R_LOWER_LEG to AtlasSlotBox(1240f, 1070f, 188f, 420f),
+        AtlasPartSlot.L_LOWER_LEG to AtlasSlotBox(1440f, 1070f, 188f, 420f),
+        AtlasPartSlot.R_FOOT to AtlasSlotBox(1648f, 1180f, 184f, 280f),
+        AtlasPartSlot.L_FOOT to AtlasSlotBox(1844f, 1180f, 184f, 280f),
+
+        // Band 4 (1536..2048): Dual-Side Hands & Props
+        AtlasPartSlot.HAND_OPEN to AtlasSlotBox(30f, 1580f, 295f, 410f),
+        AtlasPartSlot.L_HAND_OPEN to AtlasSlotBox(350f, 1580f, 295f, 410f),
+        AtlasPartSlot.HAND_FIST to AtlasSlotBox(675f, 1580f, 295f, 410f),
+        AtlasPartSlot.HAND_POINT to AtlasSlotBox(1000f, 1580f, 295f, 410f),
+        AtlasPartSlot.PROP_HAND_L to AtlasSlotBox(1325f, 1580f, 325f, 410f),
+        AtlasPartSlot.PROP_HAND_R to AtlasSlotBox(1680f, 1580f, 340f, 410f)
+    )
+
+    val STUDIO_V1_SLOT_ID_MAP: Map<AtlasPartSlot, String> = linkedMapOf(
+        AtlasPartSlot.HEAD to "slot_head",
+        AtlasPartSlot.NECK to "slot_neck",
+        AtlasPartSlot.CHEST_BODY to "slot_torso",
+        AtlasPartSlot.HAIR_FRONT to "slot_hair_front",
+        AtlasPartSlot.EAR to "slot_ear",
+        AtlasPartSlot.HAIR_BACK to "slot_hair_back",
+        AtlasPartSlot.ACCESSORY to "slot_accessory_head",
+        AtlasPartSlot.ACCESSORY_BODY to "slot_accessory_body",
+        AtlasPartSlot.EYE_WHITE to "slot_eye_white",
+        AtlasPartSlot.EYEBALL to "slot_eyeball",
+        AtlasPartSlot.EYELID to "slot_eyelid",
+        AtlasPartSlot.BROW_IDLE to "slot_brow_neutral",
+        AtlasPartSlot.BROW_HAPPY to "slot_brow_happy",
+        AtlasPartSlot.BROW_ANGRY to "slot_brow_angry",
+        AtlasPartSlot.BROW_SCARED to "slot_brow_scared",
+        AtlasPartSlot.LIP_IDLE to "slot_lip_neutral",
+        AtlasPartSlot.LIP_HAPPY to "slot_lip_happy",
+        AtlasPartSlot.LIP_ANGRY to "slot_lip_angry",
+        AtlasPartSlot.LIP_SCARED to "slot_lip_scared",
+        AtlasPartSlot.LIP_SHOCKED to "slot_lip_shock",
+        AtlasPartSlot.R_UPPER_ARM to "slot_arm_upper",
+        AtlasPartSlot.L_UPPER_ARM to "slot_l_arm_upper",
+        AtlasPartSlot.R_LOWER_ARM to "slot_arm_lower",
+        AtlasPartSlot.L_LOWER_ARM to "slot_l_arm_lower",
+        AtlasPartSlot.R_UPPER_LEG to "slot_leg_upper",
+        AtlasPartSlot.L_UPPER_LEG to "slot_l_leg_upper",
+        AtlasPartSlot.R_LOWER_LEG to "slot_leg_lower",
+        AtlasPartSlot.L_LOWER_LEG to "slot_l_leg_lower",
+        AtlasPartSlot.R_FOOT to "slot_foot",
+        AtlasPartSlot.L_FOOT to "slot_l_foot",
+        AtlasPartSlot.HAND_OPEN to "slot_hand_open",
+        AtlasPartSlot.L_HAND_OPEN to "slot_l_hand_open",
+        AtlasPartSlot.HAND_FIST to "slot_hand_fist",
+        AtlasPartSlot.HAND_POINT to "slot_hand_point",
+        AtlasPartSlot.PROP_HAND_L to "slot_prop_hand_l",
+        AtlasPartSlot.PROP_HAND_R to "slot_prop_hand_r"
+    )
+
+    val OFFICIAL_FC_SLOT_ID_MAP: Map<AtlasPartSlot, String> by lazy {
+        AtlasPartSlot.officialEntries.associateWith { "slot_${it.id}" }
+    }
+
+    /** Bidirectional dual-side mirror pairs for 1-tap Mirror in Atlas Pro Tools. */
+    val ATLAS_MIRROR_PAIRS: Map<AtlasPartSlot, AtlasPartSlot> = linkedMapOf(
+        AtlasPartSlot.R_UPPER_ARM to AtlasPartSlot.L_UPPER_ARM,
+        AtlasPartSlot.L_UPPER_ARM to AtlasPartSlot.R_UPPER_ARM,
+        AtlasPartSlot.R_LOWER_ARM to AtlasPartSlot.L_LOWER_ARM,
+        AtlasPartSlot.L_LOWER_ARM to AtlasPartSlot.R_LOWER_ARM,
+        AtlasPartSlot.R_UPPER_LEG to AtlasPartSlot.L_UPPER_LEG,
+        AtlasPartSlot.L_UPPER_LEG to AtlasPartSlot.R_UPPER_LEG,
+        AtlasPartSlot.R_LOWER_LEG to AtlasPartSlot.L_LOWER_LEG,
+        AtlasPartSlot.L_LOWER_LEG to AtlasPartSlot.R_LOWER_LEG,
+        AtlasPartSlot.R_FOOT to AtlasPartSlot.L_FOOT,
+        AtlasPartSlot.L_FOOT to AtlasPartSlot.R_FOOT,
+        AtlasPartSlot.HAND_OPEN to AtlasPartSlot.L_HAND_OPEN,
+        AtlasPartSlot.L_HAND_OPEN to AtlasPartSlot.HAND_OPEN,
+        AtlasPartSlot.PROP_HAND_R to AtlasPartSlot.PROP_HAND_L,
+        AtlasPartSlot.PROP_HAND_L to AtlasPartSlot.PROP_HAND_R
+    )
+
+    private val aliasToSlot: Map<String, AtlasPartSlot> by lazy {
+        val m = LinkedHashMap<String, AtlasPartSlot>()
+        for (slot in AtlasPartSlot.entries) {
+            m[slot.id] = slot
+            m["slot_${slot.id}"] = slot
+            m[slot.shortCode.lowercase()] = slot
+        }
+        for ((slot, studioId) in STUDIO_V1_SLOT_ID_MAP) {
+            m[studioId] = slot
+            m[studioId.removePrefix("slot_")] = slot
+        }
+        // Extra common synonyms (neutral<->idle, shock<->shocked, torso<->chest_body, foot/arm/leg aliases)
+        m["torso"] = AtlasPartSlot.CHEST_BODY
+        m["slot_torso"] = AtlasPartSlot.CHEST_BODY
+        m["chest"] = AtlasPartSlot.CHEST_BODY
+        m["accessory_head"] = AtlasPartSlot.ACCESSORY
+        m["slot_accessory_head"] = AtlasPartSlot.ACCESSORY
+        m["brow_neutral"] = AtlasPartSlot.BROW_IDLE
+        m["slot_brow_neutral"] = AtlasPartSlot.BROW_IDLE
+        m["lip_neutral"] = AtlasPartSlot.LIP_IDLE
+        m["slot_lip_neutral"] = AtlasPartSlot.LIP_IDLE
+        m["lip_shock"] = AtlasPartSlot.LIP_SHOCKED
+        m["slot_lip_shock"] = AtlasPartSlot.LIP_SHOCKED
+        m["arm_upper"] = AtlasPartSlot.R_UPPER_ARM
+        m["slot_arm_upper"] = AtlasPartSlot.R_UPPER_ARM
+        m["arm_lower"] = AtlasPartSlot.R_LOWER_ARM
+        m["slot_arm_lower"] = AtlasPartSlot.R_LOWER_ARM
+        m["leg_upper"] = AtlasPartSlot.R_UPPER_LEG
+        m["slot_leg_upper"] = AtlasPartSlot.R_UPPER_LEG
+        m["leg_lower"] = AtlasPartSlot.R_LOWER_LEG
+        m["slot_leg_lower"] = AtlasPartSlot.R_LOWER_LEG
+        m["foot"] = AtlasPartSlot.R_FOOT
+        m["slot_foot"] = AtlasPartSlot.R_FOOT
+        m["l_arm_upper"] = AtlasPartSlot.L_UPPER_ARM
+        m["l_arm_lower"] = AtlasPartSlot.L_LOWER_ARM
+        m["l_leg_upper"] = AtlasPartSlot.L_UPPER_LEG
+        m["l_leg_lower"] = AtlasPartSlot.L_LOWER_LEG
+        m
+    }
+
+    fun resolveSlotFromAnyId(rawId: String?): AtlasPartSlot? {
+        if (rawId.isNullOrBlank()) return null
+        return aliasToSlot[rawId.trim().lowercase()]
+    }
+
+    fun slotIdForSchema(slot: AtlasPartSlot, schema: AtlasSchemaType): String = when (schema) {
+        AtlasSchemaType.STUDIO_V1_36 -> STUDIO_V1_SLOT_ID_MAP[slot] ?: "slot_${slot.id}"
+        AtlasSchemaType.OFFICIAL_FC_30 -> OFFICIAL_FC_SLOT_ID_MAP[slot] ?: "slot_${slot.id}"
+    }
+
+    fun slotsForSchema(schema: AtlasSchemaType): List<AtlasPartSlot> = when (schema) {
+        AtlasSchemaType.STUDIO_V1_36 -> AtlasPartSlot.entries
+        AtlasSchemaType.OFFICIAL_FC_30 -> AtlasPartSlot.officialEntries
+    }
+
+    fun boxForSlot(
+        slot: AtlasPartSlot,
+        schema: AtlasSchemaType,
+        customBoxes: Map<String, AtlasSlotBox> = emptyMap()
+    ): AtlasSlotBox {
+        // Check explicit custom boxes by either canonical id or studio_v1 id
+        customBoxes[slot.id]?.let { return it }
+        customBoxes["slot_${slot.id}"]?.let { return it }
+        STUDIO_V1_SLOT_ID_MAP[slot]?.let { sid ->
+            customBoxes[sid]?.let { return it }
+            customBoxes[sid.removePrefix("slot_")]?.let { return it }
+        }
+        return if (schema == AtlasSchemaType.STUDIO_V1_36) {
+            STUDIO_V1_BOXES[slot] ?: AtlasSlotBox(slot.u0 * 2048f, slot.v0 * 2048f, slot.widthU * 2048f, slot.heightV * 2048f)
+        } else {
+            AtlasSlotBox(slot.u0 * 2048f, slot.v0 * 2048f, slot.widthU * 2048f, slot.heightV * 2048f)
+        }
+    }
+
+    /**
+     * Auto-detects whether an SVG atlas uses `official_fc` (30-slot) or `studio_v1` (36-slot dual-side).
+     * Explicit `official_fc` markers (`slot_chest_body`, `slot_l_upper_arm`, `slot_brow_idle`, `slot_lip_idle`)
+     * select `OFFICIAL_FC_30`; `studio_v1` markers (`slot_torso`, `slot_arm_upper`, `slot_brow_neutral`,
+     * `slot_lip_neutral`, `slot_l_hand_open`, `slot_l_foot`, `data-schema="studio_v1"`) select `STUDIO_V1_36`.
+     */
+    fun detectSchemaFromSvg(svgContent: String?): AtlasSchemaType {
+        if (svgContent.isNullOrBlank()) return AtlasSchemaType.OFFICIAL_FC_30
+        val lower = svgContent.lowercase()
+        if (lower.contains("data-schema=\"studio_v1\"") || lower.contains("data-schema='studio_v1'")) {
+            return AtlasSchemaType.STUDIO_V1_36
+        }
+        val officialMarkers = listOf(
+            "slot_chest_body", "slot_l_upper_arm", "slot_brow_idle", "slot_lip_idle"
+        )
+        val studioMarkers = listOf(
+            "slot_torso", "slot_arm_upper", "slot_l_arm_upper", "slot_brow_neutral",
+            "slot_lip_neutral", "slot_lip_shock", "slot_l_hand_open", "slot_l_foot",
+            "slot_accessory_head", "slot_accessory_body"
+        )
+        val officialHits = officialMarkers.count { lower.contains(it) }
+        val studioHits = studioMarkers.count { lower.contains(it) }
+        return when {
+            officialHits > 0 && officialHits >= studioHits -> AtlasSchemaType.OFFICIAL_FC_30
+            studioHits > 0 -> AtlasSchemaType.STUDIO_V1_36
+            else -> AtlasSchemaType.OFFICIAL_FC_30
+        }
+    }
+
+    fun hitTestStudioV1(px: Float, py: Float): AtlasPartSlot? =
+        STUDIO_V1_BOXES.entries.firstOrNull { (_, box) -> box.containsPx(px, py) }?.key
+
+    /**
+     * Resolves a dedicated unflipped Left slot if present, otherwise falls back to mirroring the Right slot.
+     * Returns `Pair(resolvedSlot, shouldMirrorX)`.
+     */
+    fun <T : Any> resolveDualSidePart(
+        parts: Map<AtlasPartSlot, T>,
+        leftSlot: AtlasPartSlot,
+        rightSlot: AtlasPartSlot,
+        requestLeft: Boolean
+    ): Pair<T?, Boolean> {
+        if (!requestLeft) {
+            return (parts[rightSlot] ?: parts[leftSlot]) to false
+        }
+        val dedicatedLeft = parts[leftSlot]
+        if (dedicatedLeft != null) {
+            return dedicatedLeft to false
+        }
+        val rightFallback = parts[rightSlot]
+        return if (rightFallback != null) rightFallback to true else null to false
     }
 }
 
@@ -185,8 +528,14 @@ data class SpriteAtlasRigConfig(
     val inlineAtlasSvg: String? = null,
     val placements: Map<String, AtlasPartPlacement> = emptyMap(),
     val metadataJsonPath: String? = null,
-    val faceBakedInHead: Boolean = false
+    val faceBakedInHead: Boolean = false,
+    val schemaType: String = AtlasSchemaType.OFFICIAL_FC_30.id,
+    val rigFit: RigFitConfig = RigFitConfig(),
+    val slotBoxes: Map<String, AtlasSlotBox> = emptyMap()
 ) {
+    val resolvedSchema: AtlasSchemaType
+        get() = AtlasSchemaType.fromId(schemaType)
+
     fun placementFor(slot: AtlasPartSlot): AtlasPartPlacement =
         placements[slot.id] ?: AtlasPartPlacement(slotId = slot.id)
 
@@ -201,7 +550,7 @@ data class SpriteAtlasRigConfig(
 /**
  * Clean, human-readable FrameCraft Character Code Format (.fcchar.json) schema v1.
  * Enables artists and developers to author, copy/paste, share, and import/export crisp
- * 30-slot SVG or PNG character rigs completely offline.
+ * 30-slot (`official_fc`) or 36-slot dual-side (`studio_v1`) SVG or PNG character rigs completely offline.
  */
 data class CharacterCodeSlot(
     val x: Float = 0f,
@@ -229,7 +578,10 @@ data class FrameCraftCharacterCode(
     val atlasSvg: String? = null,
     val slots: Map<String, CharacterCodeSlot> = emptyMap(),
     val animations: List<String> = listOf("idle", "walk", "run", "talk1", "mth1", "mth2", "mth3", "mth4"),
-    val faceBakedInHead: Boolean = false
+    val faceBakedInHead: Boolean = false,
+    val atlasSchema: String = AtlasSchemaType.OFFICIAL_FC_30.id,
+    val rigFit: RigFitConfig? = null,
+    val slotBoxes: Map<String, AtlasSlotBox> = emptyMap()
 )
 
 object CharacterCodeCodec {
@@ -297,7 +649,10 @@ object CharacterCodeCodec {
             atlasSvg = inlineSvgAtlas ?: config.inlineAtlasSvg,
             slots = slotsMap,
             animations = listOf("idle", "walk", "run", "eyeclose", "talk1", "talk2", "mth1", "mth2", "mth3", "mth4"),
-            faceBakedInHead = config.faceBakedInHead
+            faceBakedInHead = config.faceBakedInHead,
+            atlasSchema = config.schemaType,
+            rigFit = config.rigFit.sanitized(),
+            slotBoxes = config.slotBoxes
         )
     }
 
@@ -322,6 +677,13 @@ object CharacterCodeCodec {
             )
         }
         val pose = AtlasPoseTemplate.fromId(code.poseTemplate)
+        val detectedSchema = if (code.atlasSchema.equals(AtlasSchemaType.STUDIO_V1_36.id, true)) {
+            AtlasSchemaType.STUDIO_V1_36.id
+        } else if (!code.atlasSvg.isNullOrBlank()) {
+            AtlasSchemaEngine.detectSchemaFromSvg(code.atlasSvg).id
+        } else {
+            code.atlasSchema.ifBlank { AtlasSchemaType.OFFICIAL_FC_30.id }
+        }
         return SpriteAtlasRigConfig(
             poseTemplate = pose,
             resolutionPx = if (code.atlasSize >= 4096) 4096 else 2048,
@@ -330,7 +692,10 @@ object CharacterCodeCodec {
             importedFullSheetPath = resolvedAtlasPath,
             inlineAtlasSvg = code.atlasSvg,
             placements = placements,
-            faceBakedInHead = code.faceBakedInHead
+            faceBakedInHead = code.faceBakedInHead,
+            schemaType = detectedSchema,
+            rigFit = (code.rigFit ?: RigFitConfig()).sanitized(),
+            slotBoxes = code.slotBoxes
         )
     }
 }

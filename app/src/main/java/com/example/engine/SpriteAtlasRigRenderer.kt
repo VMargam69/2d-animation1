@@ -34,6 +34,8 @@ object SpriteAtlasRigRenderer {
             strokeCap = Paint.Cap.ROUND
         }
         val dst = RectF()
+        val patchRect = RectF()
+        val autoPatchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val shadowRect = RectF()
         val shadowMatrix = Matrix()
         val shadowGradient = RadialGradient(
@@ -92,9 +94,11 @@ object SpriteAtlasRigRenderer {
         phase: Float = 0f,
         isRun: Boolean = false,
         timeSec: Float = 0f,
-        drawGroundShadow: Boolean = true
+        drawGroundShadow: Boolean = true,
+        rigFit: RigFitConfig = RigFitConfig()
     ) {
         val s = rigScale
+        val fit = rigFit.sanitized()
         val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
         val scratch = scratchLocal.get()!!
         val paint = scratch.bmpPaint
@@ -108,21 +112,28 @@ object SpriteAtlasRigRenderer {
 
         val isBackSide = poseTemplate == AtlasPoseTemplate.BACK_SIDE
         val isThreeQuarter = poseTemplate == AtlasPoseTemplate.THREE_QUARTER_FRONT
-        val shoulderSpread = when (poseTemplate) {
-            AtlasPoseTemplate.FRONT -> 28f * s
-            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 22f * s
-            AtlasPoseTemplate.BACK_SIDE -> 7f * s
-        }
-        val hipSpread = when (poseTemplate) {
-            AtlasPoseTemplate.FRONT -> 15f * s
-            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 13f * s
-            AtlasPoseTemplate.BACK_SIDE -> 7f * s
-        }
+        val shoulderSpread = (when (poseTemplate) {
+            AtlasPoseTemplate.FRONT -> 28f
+            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 22f
+            AtlasPoseTemplate.BACK_SIDE -> 7f
+        } + fit.shoulderX * 0.45f) * s
+        val hipSpread = (when (poseTemplate) {
+            AtlasPoseTemplate.FRONT -> 15f
+            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 13f
+            AtlasPoseTemplate.BACK_SIDE -> 7f
+        } + fit.hipX * 0.40f) * s
         val faceShiftX = when (poseTemplate) {
             AtlasPoseTemplate.FRONT -> 0f
             AtlasPoseTemplate.THREE_QUARTER_FRONT -> 4.5f * s
             AtlasPoseTemplate.BACK_SIDE -> 9.0f * s
         }
+        val shoulderOffsetY = fit.shoulderY * 0.35f * s
+        val hipOffsetY = fit.hipY * 0.35f * s
+        val neckOffsetY = fit.neckY * 0.35f * s
+        val faceScaleMul = (fit.faceSc / 100f).coerceIn(0.55f, 1.65f)
+        val eyeOffsetYFit = fit.eyeY * 0.25f * s
+        val eyeGapFit = fit.eyeGap * 0.28f * s
+        val mouthOffsetYFit = fit.mouthY * 0.25f * s
 
         val effectiveOrientation = orientation ?: poseTemplate.defaultOrientation
         val p3dActive = pseudo3D.isActive
@@ -245,16 +256,23 @@ object SpriteAtlasRigRenderer {
             } else {
                 pose.leftForearmDeg
             }
+            val (upperBmp, upperMirror) = AtlasSchemaEngine.resolveDualSidePart(
+                slices, AtlasPartSlot.L_UPPER_ARM, AtlasPartSlot.R_UPPER_ARM, requestLeft = true
+            )
+            val (lowerBmp, lowerMirror) = AtlasSchemaEngine.resolveDualSidePart(
+                slices, AtlasPartSlot.L_LOWER_ARM, AtlasPartSlot.R_LOWER_ARM, requestLeft = true
+            )
+            val (handBmp, handMirror) = resolveHandBitmapWithMirror(slices, handPose, isLeft = true)
             applyPartBrightness(fx.brightness)
             drawArmChain(
                 canvas = canvas,
                 originX = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -30.5f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -30.5f * s + shoulderOffsetY + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
-                upperBmp = slices[AtlasPartSlot.L_UPPER_ARM],
-                lowerBmp = slices[AtlasPartSlot.L_LOWER_ARM],
-                handBmp = resolveHandBitmap(slices, handPose, isLeft = true),
+                upperBmp = upperBmp,
+                lowerBmp = lowerBmp,
+                handBmp = handBmp,
                 s = s,
                 paint = paint,
                 scratch = scratch,
@@ -267,7 +285,11 @@ object SpriteAtlasRigRenderer {
                 swayOffsetX = pose.propSwayOffsetX * s,
                 swayOffsetY = pose.propSwayOffsetY * s,
                 limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY
+                limbScaleY = fx.scaleY,
+                rigFit = fit,
+                upperMirrorX = upperMirror,
+                lowerMirrorX = lowerMirror,
+                handMirrorX = handMirror
             )
             paint.colorFilter = baseTintFilter
         }
@@ -284,16 +306,17 @@ object SpriteAtlasRigRenderer {
             } else {
                 pose.rightForearmDeg
             }
+            val (handBmp, handMirror) = resolveHandBitmapWithMirror(slices, handPose, isLeft = false)
             applyPartBrightness(fx.brightness)
             drawArmChain(
                 canvas = canvas,
                 originX = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -30.5f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -30.5f * s + shoulderOffsetY + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],
                 lowerBmp = slices[AtlasPartSlot.R_LOWER_ARM],
-                handBmp = resolveHandBitmap(slices, handPose, isLeft = false),
+                handBmp = handBmp,
                 s = s,
                 paint = paint,
                 scratch = scratch,
@@ -306,7 +329,9 @@ object SpriteAtlasRigRenderer {
                 swayOffsetX = pose.propSwayOffsetX * s,
                 swayOffsetY = pose.propSwayOffsetY * s,
                 limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY
+                limbScaleY = fx.scaleY,
+                rigFit = fit,
+                handMirrorX = handMirror
             )
             paint.colorFilter = baseTintFilter
         }
@@ -314,16 +339,27 @@ object SpriteAtlasRigRenderer {
         fun drawLeftAtlasLeg() {
             val fx = limbFX.leftLeg
             applyPartBrightness(fx.brightness)
+            val (upperBmp, upperMirror) = AtlasSchemaEngine.resolveDualSidePart(
+                slices, AtlasPartSlot.L_UPPER_LEG, AtlasPartSlot.R_UPPER_LEG, requestLeft = true
+            )
+            val (lowerBmp, lowerMirror) = AtlasSchemaEngine.resolveDualSidePart(
+                slices, AtlasPartSlot.L_LOWER_LEG, AtlasPartSlot.R_LOWER_LEG, requestLeft = true
+            )
+            val (footBmp, footMirrorAuto) = AtlasSchemaEngine.resolveDualSidePart(
+                slices, AtlasPartSlot.L_FOOT, AtlasPartSlot.R_FOOT, requestLeft = true
+            )
             // Guardrail #7: Preserve consistent shoe facing direction across all 5 angles
             val footMirror = if (p3dActive && effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK) -1f else 1f
+            val effectiveFootMirror = if (footMirrorAuto) -footMirror else footMirror
             drawLegChain(
                 canvas = canvas,
                 originX = -hipSpread,
-                originY = 18f * s,
+                originY = 18f * s + hipOffsetY,
                 upperDeg = pose.leftLegDeg,
                 lowerDeg = pose.leftKneeDeg,
-                upperBmp = slices[AtlasPartSlot.L_UPPER_LEG],
-                lowerBmp = slices[AtlasPartSlot.L_LOWER_LEG],
+                upperBmp = upperBmp,
+                lowerBmp = lowerBmp,
+                footBmp = footBmp,
                 s = s,
                 paint = paint,
                 scratch = scratch,
@@ -331,7 +367,10 @@ object SpriteAtlasRigRenderer {
                 showGuide = showGuide,
                 limbScaleX = fx.scaleX,
                 limbScaleY = fx.scaleY,
-                lowerMirrorX = footMirror
+                upperMirrorX = upperMirror,
+                lowerMirrorX = if (lowerMirror) -footMirror else footMirror,
+                footMirrorX = effectiveFootMirror,
+                rigFit = fit
             )
             paint.colorFilter = baseTintFilter
         }
@@ -343,11 +382,12 @@ object SpriteAtlasRigRenderer {
             drawLegChain(
                 canvas = canvas,
                 originX = hipSpread,
-                originY = 18f * s,
+                originY = 18f * s + hipOffsetY,
                 upperDeg = pose.rightLegDeg,
                 lowerDeg = pose.rightKneeDeg,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_LEG],
                 lowerBmp = slices[AtlasPartSlot.R_LOWER_LEG],
+                footBmp = slices[AtlasPartSlot.R_FOOT],
                 s = s,
                 paint = paint,
                 scratch = scratch,
@@ -355,9 +395,34 @@ object SpriteAtlasRigRenderer {
                 showGuide = showGuide,
                 limbScaleX = fx.scaleX,
                 limbScaleY = fx.scaleY,
-                lowerMirrorX = footMirror
+                lowerMirrorX = footMirror,
+                footMirrorX = footMirror,
+                rigFit = fit
             )
             paint.colorFilter = baseTintFilter
+        }
+
+        fun drawNeckPart() {
+            val neckBmp = slices[AtlasPartSlot.NECK] ?: return
+            if (neckBmp.isRecycled) return
+            canvas.save()
+            canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.5f - breath.verticalLiftNorm * 10f * s)
+            drawBitmapAnchored(canvas, neckBmp, 20f * s, 22f * s, 0.50f, 0.72f, paint, scratch.dst)
+            canvas.restore()
+        }
+
+        fun drawBodyAccPart() {
+            val bodyAccBmp = slices[AtlasPartSlot.ACCESSORY_BODY] ?: return
+            if (bodyAccBmp.isRecycled) return
+            canvas.save()
+            if (p3dActive) {
+                canvas.translate(torsoTx.dx * 48f * s, torsoTx.dy * 48f * s)
+                canvas.rotate(torsoTx.rotationDeltaDeg + pose.accessoryFlutterDeg * 0.20f)
+                canvas.scale(torsoTx.scaleX, torsoTx.scaleY)
+            }
+            val bodyW = if (isBackSide) 54f * s else 68f * s
+            drawBitmapAnchored(canvas, bodyAccBmp, bodyW, 56f * s, 0.50f, 0.35f, paint, scratch.dst)
+            canvas.restore()
         }
 
         fun drawTorsoPart() {
@@ -378,13 +443,23 @@ object SpriteAtlasRigRenderer {
         }
 
         fun drawHeadGroup() {
-            // Anchored directly to CHEST_BODY's top-neck pivot (-36f * s) so chin/neck never detaches from torso
+            // Anchored directly to CHEST_BODY's top-neck pivot (-36f * s) + RigFit neckY offset
             canvas.save()
             canvas.translate(
                 headTx.dx * headBoxW,
-                -36f * s + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
+                -36f * s + neckOffsetY + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
             )
             canvas.rotate(headNodTotal)
+
+            // Optional dedicated studio_v1 EAR slot behind/side of head
+            val earBmp = slices[AtlasPartSlot.EAR]
+            if (earBmp != null && !earBmp.isRecycled && !isBackView) {
+                canvas.save()
+                val earX = if (isBackSide) -12f * s else -24f * s
+                canvas.translate(earX, -24f * s)
+                drawBitmapAnchored(canvas, earBmp, 16f * s, 20f * s, 0.50f, 0.50f, paint, scratch.dst)
+                canvas.restore()
+            }
 
             val headBmp = slices[AtlasPartSlot.HEAD]
             if (headBmp != null && !headBmp.isRecycled) {
@@ -414,14 +489,14 @@ object SpriteAtlasRigRenderer {
                 drawGhostHead(canvas, s, alphaInt, scratch)
             }
 
-            val eyeY = -27f * s + eyeWhiteTx.dy * headBoxH
+            val eyeY = -27f * s + eyeOffsetYFit + eyeWhiteTx.dy * headBoxH
             val eyeParallaxX = eyeWhiteTx.dx * headBoxW
             val eyeOffsets = if (isBackSide) {
                 listOf(faceShiftX + eyeParallaxX)
             } else if (isThreeQuarter) {
-                listOf(-8f * s + faceShiftX + eyeParallaxX, 11f * s + faceShiftX + eyeParallaxX)
+                listOf(-8f * s - eyeGapFit + faceShiftX + eyeParallaxX, 11f * s + eyeGapFit + faceShiftX + eyeParallaxX)
             } else {
-                listOf(-11f * s + eyeParallaxX, 11f * s + eyeParallaxX)
+                listOf(-11f * s - eyeGapFit + eyeParallaxX, 11f * s + eyeGapFit + eyeParallaxX)
             }
 
             if (!skipFaceOverlays && !isBackView) {
@@ -587,12 +662,12 @@ object SpriteAtlasRigRenderer {
                     val cheekLiftY = -(organicFace?.cheekSquint ?: 0f) * 0.9f * s
                     canvas.translate(
                         faceShiftX * 0.85f + lipTx.dx * headBoxW,
-                        -11.5f * s + cheekLiftY + lipTx.dy * headBoxH
+                        -11.5f * s + mouthOffsetYFit + cheekLiftY + lipTx.dy * headBoxH
                     )
-                    val sxMouth = (organicFace?.mouthScaleX ?: 1f) * lipTx.scaleX
+                    val sxMouth = (organicFace?.mouthScaleX ?: 1f) * lipTx.scaleX * faceScaleMul
                     val syMouth = (organicFace?.mouthScaleY ?: if (mouthSlotOverride == null && pose.mouthOpen > 0.15f) {
                         1f + pose.mouthOpen * 0.35f
-                    } else 1f) * lipTx.scaleY
+                    } else 1f) * lipTx.scaleY * faceScaleMul
                     canvas.scale(sxMouth, syMouth)
                     drawBitmapAnchored(canvas, mouthBmp, 20f * s, 13f * s, 0.50f, 0.50f, paint, scratch.dst)
                     canvas.restore()
@@ -639,29 +714,36 @@ object SpriteAtlasRigRenderer {
             canvas.restore() // restore head bone
         }
 
-        if (p3dActive) {
-            // Exact 5-angle 2.5D Z-order (Guardrails #2 & #6 — zero mid-stride arm popping, LEFT-near 3/4 BACK)
+        val hasCustomOrder = fit.layerOrder != null
+        if (p3dActive || hasCustomOrder || fit.armsOverTorso) {
+            val activeOrder = if (p3dActive && !hasCustomOrder) {
+                limbFX.layerOrder
+            } else {
+                ConcentricBallJointMath.resolveLayerOrder(effectiveOrientation, fit, p3dActive)
+            }
             drawHairBack()
-            for (layer in limbFX.layerOrder) {
+            for (layer in activeOrder) {
                 when (layer) {
                     Pseudo3DPartLayer.L_LEG -> drawLeftAtlasLeg()
                     Pseudo3DPartLayer.R_LEG -> drawRightAtlasLeg()
                     Pseudo3DPartLayer.L_ARM -> drawLeftAtlasArm()
                     Pseudo3DPartLayer.R_ARM -> drawRightAtlasArm()
-                    Pseudo3DPartLayer.NECK -> Unit
+                    Pseudo3DPartLayer.NECK -> drawNeckPart()
                     Pseudo3DPartLayer.TORSO -> drawTorsoPart()
-                    Pseudo3DPartLayer.BODY_ACC -> Unit
+                    Pseudo3DPartLayer.BODY_ACC -> drawBodyAccPart()
                     Pseudo3DPartLayer.HEAD -> drawHeadGroup()
                 }
             }
         } else {
-            // 100% Backward-compatible legacy Z-order when Pseudo-3D is disabled (Guardrail #8)
+            // 100% Backward-compatible legacy Z-order when Pseudo-3D & custom order are disabled (Guardrail #8)
             drawHairBack()
             if (armLayering.leftArmBehindTorso) drawLeftAtlasArm()
             if (armLayering.rightArmBehindTorso) drawRightAtlasArm()
             drawLeftAtlasLeg()
             drawRightAtlasLeg()
+            drawNeckPart()
             drawTorsoPart()
+            drawBodyAccPart()
             drawHeadGroup()
             if (!armLayering.leftArmBehindTorso) drawLeftAtlasArm()
             if (!armLayering.rightArmBehindTorso) drawRightAtlasArm()
@@ -669,8 +751,6 @@ object SpriteAtlasRigRenderer {
 
         paint.colorFilter = null
     }
-
-        // (Legacy lines 260..458 moved cleanly into drawHeadGroup() above)
 
     private fun drawArmChain(
         canvas: Canvas,
@@ -693,10 +773,22 @@ object SpriteAtlasRigRenderer {
         swayOffsetX: Float = 0f,
         swayOffsetY: Float = 0f,
         limbScaleX: Float = 1f,
-        limbScaleY: Float = 1f
+        limbScaleY: Float = 1f,
+        rigFit: RigFitConfig = RigFitConfig(),
+        upperMirrorX: Boolean = false,
+        lowerMirrorX: Boolean = false,
+        handMirrorX: Boolean = false
     ) {
-        val upperLen = 28f * s
-        val lowerLen = 25f * s
+        val upperBoxW = 22f * s
+        val upperBoxH = 35f * s
+        val lowerBoxW = 20f * s
+        val lowerBoxH = 30.5f * s
+        val upperGeo = ConcentricBallJointMath.computeLimbJointGeometry(upperBoxW, upperBoxH, rigFit, s)
+        val lowerGeo = ConcentricBallJointMath.computeLimbJointGeometry(lowerBoxW, lowerBoxH, rigFit, s)
+        val upperLen = if (rigFit.overlap != 0f) upperGeo.boneSpanPx else 28f * s
+        val lowerLen = if (rigFit.overlap != 0f) lowerGeo.boneSpanPx else 25f * s
+        val upperPivotV = if (rigFit.overlap != 0f) upperGeo.anchorYNorm else 0.14f
+        val lowerPivotV = if (rigFit.overlap != 0f) lowerGeo.anchorYNorm else 0.14f
 
         canvas.save()
         canvas.translate(originX, originY)
@@ -705,35 +797,55 @@ object SpriteAtlasRigRenderer {
         }
         canvas.rotate(upperDeg)
 
-        if (upperBmp != null && !upperBmp.isRecycled) {
-            drawBitmapAnchored(canvas, upperBmp, 22f * s, upperLen * 1.25f, 0.50f, 0.14f, paint, scratch.dst)
-        } else if (showGuide) {
-            drawGhostCapsule(canvas, 0f, upperLen * 0.5f, 12f * s, upperLen, 0x35F59E0B, alphaInt, scratch)
+        fun drawLowerAndHand() {
+            canvas.save()
+            canvas.translate(0f, upperLen)
+            canvas.rotate(lowerDeg)
+            if (lowerBmp != null && !lowerBmp.isRecycled) {
+                drawBitmapAnchoredMirrored(canvas, lowerBmp, lowerBoxW, lowerBoxH, 0.50f, lowerPivotV, lowerMirrorX, paint, scratch.dst)
+            } else if (showGuide) {
+                drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 10f * s, lowerLen, 0x35FBBF24, alphaInt, scratch)
+            }
+
+            canvas.translate(0f, lowerLen)
+            if (handBmp != null && !handBmp.isRecycled) {
+                drawBitmapAnchoredMirrored(canvas, handBmp, 22f * s, 22f * s, 0.50f, 0.18f, handMirrorX, paint, scratch.dst)
+            } else if (showGuide) {
+                scratch.guideFill.color = Color.argb((alphaInt * 0.35f).toInt(), 45, 212, 191)
+                canvas.drawCircle(0f, 4f * s, 6.5f * s, scratch.guideFill)
+            }
+
+            if (propType != CharacterPropType.NONE) {
+                PropAndModularChartRenderer.drawPropAtSocket(
+                    canvas, propType, customPropBitmap, s * propScale, swayDeg, alphaInt,
+                    swayOffsetX, swayOffsetY
+                )
+            }
+            canvas.restore()
         }
 
-        canvas.translate(0f, upperLen)
-        canvas.rotate(lowerDeg)
-
-        if (lowerBmp != null && !lowerBmp.isRecycled) {
-            drawBitmapAnchored(canvas, lowerBmp, 20f * s, lowerLen * 1.22f, 0.50f, 0.14f, paint, scratch.dst)
-        } else if (showGuide) {
-            drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 10f * s, lowerLen, 0x35FBBF24, alphaInt, scratch)
+        fun drawUpper() {
+            if (upperBmp != null && !upperBmp.isRecycled) {
+                drawBitmapAnchoredMirrored(canvas, upperBmp, upperBoxW, upperBoxH, 0.50f, upperPivotV, upperMirrorX, paint, scratch.dst)
+            } else if (showGuide) {
+                drawGhostCapsule(canvas, 0f, upperLen * 0.5f, 12f * s, upperLen, 0x35F59E0B, alphaInt, scratch)
+            }
         }
 
-        canvas.translate(0f, lowerLen)
-        if (handBmp != null && !handBmp.isRecycled) {
-            drawBitmapAnchored(canvas, handBmp, 22f * s, 22f * s, 0.50f, 0.18f, paint, scratch.dst)
-        } else if (showGuide) {
-            scratch.guideFill.color = Color.argb((alphaInt * 0.35f).toInt(), 45, 212, 191)
-            canvas.drawCircle(0f, 4f * s, 6.5f * s, scratch.guideFill)
+        // DO-NOT-UNDO INVARIANT: When tuckBehind is ON, draw lower child behind upper parent;
+        // draw Auto-Patch joint-seam ellipse ON gUpper AFTER upperArt at (0, upperLen) so patch sits above seams!
+        if (rigFit.tuckBehind) {
+            drawLowerAndHand()
+            drawUpper()
+        } else {
+            drawUpper()
+            drawLowerAndHand()
         }
 
-        if (propType != CharacterPropType.NONE) {
-            PropAndModularChartRenderer.drawPropAtSocket(
-                canvas, propType, customPropBitmap, s * propScale, swayDeg, alphaInt,
-                swayOffsetX, swayOffsetY
-            )
+        if (rigFit.autoPatch && upperBmp != null && !upperBmp.isRecycled) {
+            drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperGeo.patchRadiusX, upperGeo.patchRadiusY, alphaInt, scratch)
         }
+
         canvas.restore()
     }
 
@@ -745,6 +857,7 @@ object SpriteAtlasRigRenderer {
         lowerDeg: Float,
         upperBmp: Bitmap?,
         lowerBmp: Bitmap?,
+        footBmp: Bitmap? = null,
         s: Float,
         paint: Paint,
         scratch: DrawScratch,
@@ -752,10 +865,21 @@ object SpriteAtlasRigRenderer {
         showGuide: Boolean,
         limbScaleX: Float = 1f,
         limbScaleY: Float = 1f,
-        lowerMirrorX: Float = 1f
+        upperMirrorX: Boolean = false,
+        lowerMirrorX: Float = 1f,
+        footMirrorX: Float = 1f,
+        rigFit: RigFitConfig = RigFitConfig()
     ) {
-        val upperLen = 33f * s
-        val lowerLen = 34f * s
+        val upperBoxW = 26f * s
+        val upperBoxH = 41.25f * s
+        val lowerBoxW = 24f * s
+        val lowerBoxH = 42.5f * s
+        val upperGeo = ConcentricBallJointMath.computeLimbJointGeometry(upperBoxW, upperBoxH, rigFit, s)
+        val lowerGeo = ConcentricBallJointMath.computeLimbJointGeometry(lowerBoxW, lowerBoxH, rigFit, s)
+        val upperLen = if (rigFit.overlap != 0f) upperGeo.boneSpanPx else 33f * s
+        val lowerLen = if (rigFit.overlap != 0f) lowerGeo.boneSpanPx else 34f * s
+        val upperPivotV = if (rigFit.overlap != 0f) upperGeo.anchorYNorm else 0.14f
+        val lowerPivotV = if (rigFit.overlap != 0f) lowerGeo.anchorYNorm else 0.14f
 
         canvas.save()
         canvas.translate(originX, originY)
@@ -764,46 +888,115 @@ object SpriteAtlasRigRenderer {
         }
         canvas.rotate(upperDeg)
 
-        if (upperBmp != null && !upperBmp.isRecycled) {
-            drawBitmapAnchored(canvas, upperBmp, 26f * s, upperLen * 1.25f, 0.50f, 0.14f, paint, scratch.dst)
-        } else if (showGuide) {
-            drawGhostCapsule(canvas, 0f, upperLen * 0.5f, 14f * s, upperLen, 0x358B5CF6, alphaInt, scratch)
-        }
-
-        canvas.translate(0f, upperLen)
-        canvas.rotate(lowerDeg)
-
-        if (lowerBmp != null && !lowerBmp.isRecycled) {
-            if (lowerMirrorX < 0f) {
-                canvas.save()
-                canvas.scale(-1f, 1f)
-                drawBitmapAnchored(canvas, lowerBmp, 24f * s, lowerLen * 1.25f, 0.50f, 0.14f, paint, scratch.dst)
-                canvas.restore()
-            } else {
-                drawBitmapAnchored(canvas, lowerBmp, 24f * s, lowerLen * 1.25f, 0.50f, 0.14f, paint, scratch.dst)
+        fun drawLowerAndFoot() {
+            canvas.save()
+            canvas.translate(0f, upperLen)
+            canvas.rotate(lowerDeg)
+            if (lowerBmp != null && !lowerBmp.isRecycled) {
+                drawBitmapAnchoredMirrored(canvas, lowerBmp, lowerBoxW, lowerBoxH, 0.50f, lowerPivotV, lowerMirrorX < 0f, paint, scratch.dst)
+            } else if (showGuide) {
+                drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 13f * s, lowerLen, 0x35A78BFA, alphaInt, scratch)
             }
-        } else if (showGuide) {
-            drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 13f * s, lowerLen, 0x35A78BFA, alphaInt, scratch)
+            if (footBmp != null && !footBmp.isRecycled) {
+                canvas.translate(0f, lowerLen * 0.92f)
+                drawBitmapAnchoredMirrored(canvas, footBmp, 24f * s, 16f * s, 0.42f, 0.25f, footMirrorX < 0f, paint, scratch.dst)
+            }
+            canvas.restore()
         }
+
+        fun drawUpper() {
+            if (upperBmp != null && !upperBmp.isRecycled) {
+                drawBitmapAnchoredMirrored(canvas, upperBmp, upperBoxW, upperBoxH, 0.50f, upperPivotV, upperMirrorX, paint, scratch.dst)
+            } else if (showGuide) {
+                drawGhostCapsule(canvas, 0f, upperLen * 0.5f, 14f * s, upperLen, 0x358B5CF6, alphaInt, scratch)
+            }
+        }
+
+        if (rigFit.tuckBehind) {
+            drawLowerAndFoot()
+            drawUpper()
+        } else {
+            drawUpper()
+            drawLowerAndFoot()
+        }
+
+        if (rigFit.autoPatch && upperBmp != null && !upperBmp.isRecycled) {
+            drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperGeo.patchRadiusX, upperGeo.patchRadiusY, alphaInt, scratch)
+        }
+
         canvas.restore()
     }
 
-    private fun resolveHandBitmap(
+    /**
+     * Draws a seamless joint-cap Auto-Patch ellipse ON the parent upper bone AFTER upper art at `(cx, cy)`
+     * using the upper limb's sampled interior fill color (zero allocations).
+     */
+    private fun drawAutoJointPatch(
+        canvas: Canvas,
+        sampleBmp: Bitmap,
+        cx: Float,
+        cy: Float,
+        rx: Float,
+        ry: Float,
+        alphaInt: Int,
+        scratch: DrawScratch
+    ) {
+        val sx = (sampleBmp.width / 2).coerceIn(0, sampleBmp.width - 1)
+        val sy = (sampleBmp.height * 0.65f).toInt().coerceIn(0, sampleBmp.height - 1)
+        val px = sampleBmp.getPixel(sx, sy)
+        val a = (px ushr 24) and 0xFF
+        if (a < 64) return
+        val combinedAlpha = ((a * alphaInt) / 255).coerceIn(0, 255)
+        scratch.autoPatchPaint.color = Color.argb(combinedAlpha, Color.red(px), Color.green(px), Color.blue(px))
+        scratch.patchRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
+        canvas.drawOval(scratch.patchRect, scratch.autoPatchPaint)
+    }
+
+    private fun drawBitmapAnchoredMirrored(
+        canvas: Canvas,
+        bmp: Bitmap,
+        boxW: Float,
+        boxH: Float,
+        pivotU: Float,
+        pivotV: Float,
+        mirrorX: Boolean,
+        paint: Paint,
+        dst: RectF
+    ) {
+        if (mirrorX) {
+            canvas.save()
+            canvas.scale(-1f, 1f)
+            drawBitmapAnchored(canvas, bmp, boxW, boxH, pivotU, pivotV, paint, dst)
+            canvas.restore()
+        } else {
+            drawBitmapAnchored(canvas, bmp, boxW, boxH, pivotU, pivotV, paint, dst)
+        }
+    }
+
+    private fun resolveHandBitmapWithMirror(
         slices: Map<AtlasPartSlot, Bitmap>,
         handPose: HandPoseType,
         isLeft: Boolean
-    ): Bitmap? {
+    ): Pair<Bitmap?, Boolean> {
+        if (handPose == HandPoseType.OPEN && isLeft) {
+            val dedicated = slices[AtlasPartSlot.L_HAND_OPEN]
+            if (dedicated != null && !dedicated.isRecycled) return dedicated to false
+            val rightOpen = slices[AtlasPartSlot.HAND_OPEN]
+            if (rightOpen != null && !rightOpen.isRecycled) return rightOpen to true
+        }
         val primary = when (handPose) {
             HandPoseType.OPEN -> AtlasPartSlot.HAND_OPEN
             HandPoseType.FIST -> AtlasPartSlot.HAND_FIST
             HandPoseType.POINT -> AtlasPartSlot.HAND_POINT
             HandPoseType.PROP_GRIP -> if (isLeft) AtlasPartSlot.PROP_HAND_L else AtlasPartSlot.PROP_HAND_R
         }
-        return slices[primary]
+        val bmp = slices[primary]
             ?: slices[AtlasPartSlot.HAND_OPEN]
             ?: slices[AtlasPartSlot.HAND_FIST]
             ?: slices[AtlasPartSlot.PROP_HAND_R]
             ?: slices[AtlasPartSlot.PROP_HAND_L]
+        val shouldMirror = isLeft && primary != AtlasPartSlot.PROP_HAND_L
+        return bmp to shouldMirror
     }
 
     private fun resolveEyebrowBitmap(

@@ -32,7 +32,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.LocalAssetStorage
+import com.example.engine.AndroidSvgComplianceValidator
+import com.example.engine.AssembledSvgConverter
+import com.example.engine.CharacterRecolorAndroid
+import com.example.engine.CharacterRecolorCore
+import com.example.engine.OutfitGarmentZone
+import com.example.engine.PngFcMeta
+import com.example.engine.PngFcMetaCodec
 import com.example.engine.ProceduralRigRenderer
+import com.example.engine.RecolorBackupSnapshot
+import com.example.engine.SlotProEditorCore
 import com.example.engine.SpriteAtlasEngine
 import com.example.engine.SvgAtlasRenderer
 import com.example.model.*
@@ -40,6 +49,7 @@ import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 /**
@@ -89,9 +99,16 @@ fun CharacterMakerScreen(
     var previewEnabled by remember { mutableStateOf(true) }
     var bodyPartsExpanded by remember { mutableStateOf(true) }
     var showCodeDialog by remember { mutableStateOf(false) }
+    var showRigFitDialog by remember { mutableStateOf(false) }
+    var showPngSlicer by remember { mutableStateOf(false) }
+    var showRecolorDialog by remember { mutableStateOf(false) }
+    var showAuditDialog by remember { mutableStateOf(false) }
+    var editingProSlot by remember { mutableStateOf<AtlasPartSlot?>(null) }
 
     var selectedSlot by remember { mutableStateOf<AtlasPartSlot?>(AtlasPartSlot.HEAD) }
     var pendingImportSlot by remember { mutableStateOf<AtlasPartSlot?>(null) }
+    var recolorBackup by remember { mutableStateOf<RecolorBackupSnapshot?>(null) }
+    var focusSlotTrigger by remember { mutableStateOf<Pair<AtlasPartSlot, Int>?>(null) }
 
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var isBusy by remember { mutableStateOf(false) }
@@ -101,9 +118,11 @@ fun CharacterMakerScreen(
     var importedSheetSlices by remember { mutableStateOf<Map<AtlasPartSlot, Bitmap>>(emptyMap()) }
     var individualPartBitmaps by remember { mutableStateOf<Map<AtlasPartSlot, Bitmap>>(emptyMap()) }
 
-    // Async load imported full sprite sheet + slice cache on Dispatchers.IO (high-DPI for SVG & PNG)
-    LaunchedEffect(config.importedFullSheetPath, selectedResolution) {
+    // Async load imported full sprite sheet + slice cache on Dispatchers.IO (schema & fcMeta box aware)
+    LaunchedEffect(config.importedFullSheetPath, selectedResolution, config.schemaType, config.slotBoxes) {
         val path = config.importedFullSheetPath
+        val activeSchema = config.resolvedSchema
+        val customBoxes = config.slotBoxes
         if (path.isNullOrBlank()) {
             importedSheetBitmap = null
             importedSheetSlices = emptyMap()
@@ -111,7 +130,13 @@ fun CharacterMakerScreen(
             val targetPx = selectedResolution.px.coerceIn(2048, 4096)
             val loaded = withContext(Dispatchers.IO) {
                 val bmp = assetStorage.loadBitmapFromFile(path, maxDimension = targetPx)
-                val slices = bmp?.let { SpriteAtlasEngine.sliceAtlasIntoParts(it) } ?: emptyMap()
+                val slices = bmp?.let {
+                    SpriteAtlasEngine.sliceAtlasIntoParts(
+                        atlasBitmap = it,
+                        schema = activeSchema,
+                        customBoxes = customBoxes
+                    )
+                } ?: emptyMap()
                 bmp to slices
             }
             importedSheetBitmap = loaded.first
@@ -220,30 +245,78 @@ fun CharacterMakerScreen(
                     config.textureName.ifBlank { cleanedImportedName.ifBlank { "CustomHero" } }
                 }
                 if (isSvg) {
-                    val inlineSvg = withContext(Dispatchers.IO) {
+                    val rawInlineSvg = withContext(Dispatchers.IO) {
                         assetStorage.readSvgTextFromPath(imported.filePath)
+                    }
+                    // Auto-detect raw assembled data-pivot SVG and pack into 36-slot studio_v1 vector atlas
+                    val conversion = if (!rawInlineSvg.isNullOrBlank() && AssembledSvgConverter.isRawAssembledPivotSvg(rawInlineSvg)) {
+                        AssembledSvgConverter.convertAssembledSvgToStudioAtlas(rawInlineSvg, resolvedName)
+                            .takeIf { it.converted }
+                    } else null
+                    val finalSvgText = conversion?.atlasSvg ?: rawInlineSvg
+                    val finalPath = if (conversion != null) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val targetFile = File(imported.filePath)
+                                targetFile.writeText(conversion.atlasSvg, Charsets.UTF_8)
+                                targetFile.absolutePath
+                            }.getOrElse { imported.filePath }
+                        }
+                    } else imported.filePath
+                    val detectedSchema = if (conversion != null) {
+                        AtlasSchemaType.STUDIO_V1_36
+                    } else {
+                        AtlasSchemaEngine.detectSchemaFromSvg(finalSvgText)
                     }
                     showImportedSheet = true
                     config = config.copy(
-                        importedFullSheetPath = imported.filePath,
-                        inlineAtlasSvg = inlineSvg,
+                        importedFullSheetPath = finalPath,
+                        inlineAtlasSvg = finalSvgText,
                         renderMode = "SVG",
+                        schemaType = detectedSchema.id,
+                        slotBoxes = emptyMap(),
                         textureName = resolvedName
                     )
-                    statusBanner = "Imported crisp HD SVG sprite sheet \"$resolvedName\" (${selectedResolution.label})"
+                    statusBanner = if (conversion != null) {
+                        "Auto-converted assembled pivot SVG -> 36-slot Studio Pro Atlas (${conversion.packedSlots.size} slots)"
+                    } else {
+                        "Imported HD SVG atlas \"$resolvedName\" (${detectedSchema.displayName})"
+                    }
                 } else {
                     val (w, h) = assetStorage.inspectImageDimensions(imported.filePath)
                     val validation = SpriteAtlasEngine.validateAtlasDimensions(w, h)
+                    val extractedMeta = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bytes = File(imported.filePath).readBytes()
+                            PngFcMetaCodec.extractFcMetaFromPngBytes(bytes)
+                        }.getOrNull()
+                    }
                     selectedResolution = validation.recommendedResolution
                     showImportedSheet = true
-                    config = config.copy(
-                        importedFullSheetPath = imported.filePath,
-                        inlineAtlasSvg = null,
-                        renderMode = "PNG",
-                        resolutionPx = validation.recommendedResolution.px,
-                        textureName = resolvedName
-                    )
-                    statusBanner = validation.message
+                    if (extractedMeta != null) {
+                        val restoredSchema = AtlasSchemaType.fromId(extractedMeta.schema)
+                        config = config.copy(
+                            importedFullSheetPath = imported.filePath,
+                            inlineAtlasSvg = null,
+                            renderMode = "PNG",
+                            resolutionPx = validation.recommendedResolution.px,
+                            textureName = extractedMeta.name.ifBlank { resolvedName },
+                            schemaType = restoredSchema.id,
+                            rigFit = extractedMeta.rigFit.sanitized(),
+                            slotBoxes = extractedMeta.boxes
+                        )
+                        statusBanner = "Restored lossless fcMeta PNG (${restoredSchema.displayName}, ${extractedMeta.boxes.size} exact boxes + Rig Fit)"
+                    } else {
+                        config = config.copy(
+                            importedFullSheetPath = imported.filePath,
+                            inlineAtlasSvg = null,
+                            renderMode = "PNG",
+                            resolutionPx = validation.recommendedResolution.px,
+                            textureName = resolvedName,
+                            slotBoxes = emptyMap()
+                        )
+                        statusBanner = validation.message
+                    }
                 }
             } else {
                 statusBanner = "Could not import PNG/SVG sprite sheet"
@@ -260,14 +333,15 @@ fun CharacterMakerScreen(
                 val resPx = selectedResolution.px
                 val cleanConfig = config.copy(
                     resolutionPx = resPx,
-                    textureName = config.textureName.trim().ifBlank { "CustomHero" }
+                    textureName = config.textureName.trim().ifBlank { "CustomHero" },
+                    rigFit = config.rigFit.sanitized()
                 )
                 val result = withContext(Dispatchers.IO) {
                     val fullSheetForExport = if (showImportedSheet && !cleanConfig.importedFullSheetPath.isNullOrBlank()) {
                         assetStorage.loadBitmapFromFile(cleanConfig.importedFullSheetPath, maxDimension = resPx)
                     } else null
                     val exportParts = LinkedHashMap<AtlasPartSlot, Bitmap>()
-                    for (slot in AtlasPartSlot.entries) {
+                    for (slot in AtlasSchemaEngine.slotsForSchema(cleanConfig.resolvedSchema)) {
                         val p = cleanConfig.placementFor(slot)
                         if (!p.visible || p.partImagePath.isNullOrBlank()) continue
                         val bmp = assetStorage.loadBitmapFromFile(p.partImagePath, maxDimension = 1536)
@@ -282,10 +356,23 @@ fun CharacterMakerScreen(
                         importedSheetBitmap = fullSheetForExport,
                         partBitmapsBySlot = exportParts
                     )
+                    val activeBoxes = LinkedHashMap<String, AtlasSlotBox>()
+                    for (slot in AtlasSchemaEngine.slotsForSchema(cleanConfig.resolvedSchema)) {
+                        activeBoxes[slot.id] = AtlasSchemaEngine.boxForSlot(slot, cleanConfig.resolvedSchema, cleanConfig.slotBoxes)
+                    }
+                    val fcMeta = PngFcMeta(
+                        v = 1,
+                        name = cleanConfig.textureName,
+                        angle = cleanConfig.poseTemplate.defaultOrientation.name,
+                        schema = cleanConfig.resolvedSchema.id,
+                        rigFit = cleanConfig.rigFit,
+                        boxes = activeBoxes
+                    )
                     val exported = assetStorage.exportTransparentAtlasPng(
                         bitmap = atlasBitmap,
                         textureName = cleanConfig.textureName,
-                        saveToGallery = !saveToLibraryAfter
+                        saveToGallery = !saveToLibraryAfter,
+                        fcMeta = fcMeta
                     )
                     atlasBitmap.recycle()
                     exported
@@ -358,6 +445,262 @@ fun CharacterMakerScreen(
         }
     }
 
+    fun ensureRecolorBackup(): RecolorBackupSnapshot {
+        val existing = recolorBackup
+        if (existing != null) return existing
+        val snap = RecolorBackupSnapshot(
+            angleKey = config.poseTemplate.id,
+            originalSheetPath = config.importedFullSheetPath,
+            originalInlineSvg = config.inlineAtlasSvg,
+            originalSlotPaths = config.placements.mapValues { it.value.partImagePath },
+            originalSlotSvgs = config.placements.mapValues { it.value.svgInline }
+        )
+        recolorBackup = snap
+        return snap
+    }
+
+    fun applySkinRecolor(targetHex: String) {
+        if (isBusy) return
+        val backup = ensureRecolorBackup()
+        scope.launch {
+            isBusy = true
+            try {
+                val baseSvg = backup.originalInlineSvg
+                if (!baseSvg.isNullOrBlank()) {
+                    val recoloredSvg = withContext(Dispatchers.IO) {
+                        CharacterRecolorCore.recolorSvgSkin(baseSvg, targetHex)
+                    }
+                    val savedPath = assetStorage.exportCleanAtlasSvg(recoloredSvg, "${config.textureName}_skin")
+                    config = config.copy(
+                        inlineAtlasSvg = recoloredSvg,
+                        importedFullSheetPath = savedPath ?: config.importedFullSheetPath
+                    )
+                    statusBanner = "Applied Hue-Cone skin tone $targetHex to SVG atlas!"
+                } else {
+                    val updated = withContext(Dispatchers.IO) {
+                        var newSheetPath = config.importedFullSheetPath
+                        if (!backup.originalSheetPath.isNullOrBlank()) {
+                            val srcSheet = assetStorage.loadBitmapFromFile(backup.originalSheetPath, maxDimension = selectedResolution.px)
+                            if (srcSheet != null && !srcSheet.isRecycled) {
+                                val recolored = CharacterRecolorAndroid.recolorBitmapSkin(srcSheet, targetHex)
+                                val saved = assetStorage.exportTransparentAtlasPng(recolored, "${config.textureName}_skin", saveToGallery = false)
+                                recolored.recycle()
+                                if (saved != null) newSheetPath = saved.internalPath
+                            }
+                        }
+                        val nextPlacements = LinkedHashMap(config.placements)
+                        for ((slotId, origPath) in backup.originalSlotPaths) {
+                            if (origPath.isNullOrBlank()) continue
+                            val curP = nextPlacements[slotId] ?: continue
+                            val srcBmp = assetStorage.loadBitmapFromFile(origPath, maxDimension = 768) ?: continue
+                            val recolored = CharacterRecolorAndroid.recolorBitmapSkin(srcBmp, targetHex)
+                            val saved = assetStorage.exportTransparentAtlasPng(recolored, "${config.textureName}_${slotId}_skin", saveToGallery = false)
+                            recolored.recycle()
+                            if (saved != null) {
+                                nextPlacements[slotId] = curP.copy(partImagePath = saved.internalPath)
+                            }
+                        }
+                        newSheetPath to nextPlacements
+                    }
+                    config = config.copy(
+                        importedFullSheetPath = updated.first,
+                        placements = updated.second
+                    )
+                    statusBanner = "Applied Hue-Cone skin tone $targetHex (black hair & outlines preserved)!"
+                }
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    fun applyOutfitRecolor(zone: OutfitGarmentZone, targetHex: String) {
+        if (isBusy) return
+        ensureRecolorBackup()
+        scope.launch {
+            isBusy = true
+            try {
+                val curSvg = config.inlineAtlasSvg
+                if (!curSvg.isNullOrBlank()) {
+                    val recoloredSvg = withContext(Dispatchers.IO) {
+                        CharacterRecolorCore.recolorSvgGarment(curSvg, zone, targetHex, config.resolvedSchema)
+                    }
+                    val savedPath = assetStorage.exportCleanAtlasSvg(recoloredSvg, "${config.textureName}_${zone.id}")
+                    config = config.copy(
+                        inlineAtlasSvg = recoloredSvg,
+                        importedFullSheetPath = savedPath ?: config.importedFullSheetPath
+                    )
+                    statusBanner = "Recolored ${zone.label} -> $targetHex in SVG atlas!"
+                } else {
+                    val updated = withContext(Dispatchers.IO) {
+                        var newSheetPath = config.importedFullSheetPath
+                        if (!newSheetPath.isNullOrBlank()) {
+                            val srcSheet = assetStorage.loadBitmapFromFile(newSheetPath, maxDimension = selectedResolution.px)
+                            if (srcSheet != null && !srcSheet.isRecycled) {
+                                val recolored = CharacterRecolorAndroid.recolorBitmapGarmentRegion(
+                                    source = srcSheet,
+                                    zone = zone,
+                                    targetGarmentHex = targetHex,
+                                    schema = config.resolvedSchema,
+                                    customBoxes = config.slotBoxes
+                                )
+                                val saved = assetStorage.exportTransparentAtlasPng(recolored, "${config.textureName}_${zone.id}", saveToGallery = false)
+                                recolored.recycle()
+                                if (saved != null) newSheetPath = saved.internalPath
+                            }
+                        }
+                        val nextPlacements = LinkedHashMap(config.placements)
+                        for (slot in zone.slots) {
+                            val curP = nextPlacements[slot.id] ?: continue
+                            val path = curP.partImagePath ?: continue
+                            val srcBmp = assetStorage.loadBitmapFromFile(path, maxDimension = 768) ?: continue
+                            val recolored = CharacterRecolorAndroid.recolorSingleSlotBitmapGarment(srcBmp, targetHex)
+                            val saved = assetStorage.exportTransparentAtlasPng(recolored, "${config.textureName}_${slot.id}_${zone.id}", saveToGallery = false)
+                            recolored.recycle()
+                            if (saved != null) {
+                                nextPlacements[slot.id] = curP.copy(partImagePath = saved.internalPath)
+                            }
+                        }
+                        newSheetPath to nextPlacements
+                    }
+                    config = config.copy(
+                        importedFullSheetPath = updated.first,
+                        placements = updated.second
+                    )
+                    statusBanner = "Recolored ${zone.label} -> $targetHex (outlines & skin protected)!"
+                }
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    fun resetAllRecolors() {
+        val snap = recolorBackup ?: return
+        val restoredPlacements = LinkedHashMap(config.placements)
+        for ((slotId, origPath) in snap.originalSlotPaths) {
+            val curP = restoredPlacements[slotId] ?: continue
+            restoredPlacements[slotId] = curP.copy(
+                partImagePath = origPath,
+                svgInline = snap.originalSlotSvgs[slotId]
+            )
+        }
+        config = config.copy(
+            importedFullSheetPath = snap.originalSheetPath,
+            inlineAtlasSvg = snap.originalInlineSvg,
+            placements = restoredPlacements
+        )
+        recolorBackup = null
+        statusBanner = "Reset All restored original character colors!"
+    }
+
+    fun mirrorSlotToOpposite(sourceSlot: AtlasPartSlot) {
+        val targetSlot = AtlasSchemaEngine.ATLAS_MIRROR_PAIRS[sourceSlot] ?: return
+        val srcBitmap = individualPartBitmaps[sourceSlot]
+            ?: if (showImportedSheet) importedSheetSlices[sourceSlot] else null
+        if (srcBitmap == null || srcBitmap.isRecycled) {
+            statusBanner = "No artwork in ${sourceSlot.label} to mirror."
+            return
+        }
+        scope.launch {
+            isBusy = true
+            try {
+                val savedPath = withContext(Dispatchers.IO) {
+                    val w = srcBitmap.width
+                    val h = srcBitmap.height
+                    val px = IntArray(w * h)
+                    srcBitmap.getPixels(px, 0, w, 0, 0, w, h)
+                    val flipped = SlotProEditorCore.flipHorizontal(px, w, h)
+                    val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    outBmp.setPixels(flipped, 0, w, 0, 0, w, h)
+                    val saved = assetStorage.exportTransparentAtlasPng(
+                        bitmap = outBmp,
+                        textureName = "${config.textureName}_mirror_${targetSlot.id}",
+                        saveToGallery = false
+                    )
+                    outBmp.recycle()
+                    saved?.internalPath
+                }
+                if (savedPath != null) {
+                    val cur = config.placementFor(targetSlot)
+                    config = config.copy(
+                        placements = config.placements + (targetSlot.id to cur.copy(
+                            partImagePath = savedPath,
+                            svgInline = null,
+                            visible = true,
+                            locked = false,
+                            offsetX = 0f,
+                            offsetY = 0f,
+                            scale = 1f,
+                            rotationDeg = 0f
+                        ))
+                    )
+                    selectedSlot = targetSlot
+                    statusBanner = "Mirrored ${sourceSlot.label} -> ${targetSlot.label}!"
+                }
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    editingProSlot?.let { targetSlot ->
+        val seedBitmap = individualPartBitmaps[targetSlot]
+            ?: if (showImportedSheet) importedSheetSlices[targetSlot] else null
+        SlotProEditorScreen(
+            slot = targetSlot,
+            initialBitmap = seedBitmap,
+            assetStorage = assetStorage,
+            onSavedToSlot = { savedSlot, savedPath ->
+                val cur = config.placementFor(savedSlot)
+                config = config.copy(
+                    placements = config.placements + (savedSlot.id to cur.copy(
+                        partImagePath = savedPath,
+                        svgInline = null,
+                        visible = true,
+                        locked = false,
+                        offsetX = 0f,
+                        offsetY = 0f,
+                        scale = 1f,
+                        rotationDeg = 0f
+                    ))
+                )
+                selectedSlot = savedSlot
+                editingProSlot = null
+                statusBanner = "Saved 520×520 Pro edit directly into ${savedSlot.label}!"
+            },
+            onClose = { editingProSlot = null }
+        )
+        return
+    }
+
+    if (showPngSlicer) {
+        PngAtlasSlicerScreen(
+            characterName = config.textureName,
+            initialRigFit = config.rigFit,
+            assetStorage = assetStorage,
+            onLoadedIntoRig = { atlasPath, meta, poseTemplate ->
+                config = config.copy(
+                    poseTemplate = poseTemplate,
+                    resolutionPx = 2048,
+                    textureName = meta.name.ifBlank { config.textureName },
+                    renderMode = "PNG",
+                    importedFullSheetPath = atlasPath,
+                    inlineAtlasSvg = null,
+                    schemaType = AtlasSchemaType.STUDIO_V1_36.id,
+                    rigFit = meta.rigFit.sanitized(),
+                    slotBoxes = meta.boxes
+                )
+                selectedResolution = AtlasResolution.RES_2048
+                showImportedSheet = true
+                showPngSlicer = false
+                statusBanner = "Loaded ${meta.boxes.size} sliced parts into 36-slot Studio Pro Live Rig!"
+            },
+            onBack = { showPngSlicer = false }
+        )
+        return
+    }
+
     Scaffold(
         containerColor = StudioObsidian,
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -382,6 +725,11 @@ fun CharacterMakerScreen(
                     fullSheetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
                 },
                 onExportTex = { runExportAtlas(saveToLibraryAfter = false) },
+                onOpenSlotEditorPro = { editingProSlot = selectedSlot ?: AtlasPartSlot.HEAD },
+                onOpenPngSlicer = { showPngSlicer = true },
+                onOpenRigFit = { showRigFitDialog = true },
+                onOpenRecolor = { showRecolorDialog = true },
+                onOpenAudit = { showAuditDialog = true },
                 onOpenCodeDialog = { showCodeDialog = true },
                 onSaveRig = { runExportAtlas(saveToLibraryAfter = true) },
                 onBack = onBack
@@ -497,6 +845,7 @@ fun CharacterMakerScreen(
                                 testAnimation = testAnimation,
                                 liveSlices = livePreviewSlices,
                                 skipFaceOverlays = config.faceBakedInHead,
+                                rigFit = config.rigFit,
                                 modifier = Modifier
                                     .width(220.dp)
                                     .fillMaxHeight()
@@ -525,6 +874,21 @@ fun CharacterMakerScreen(
                                         rotationDeg = cur.rotationDeg + rotDelta
                                     ))
                                 )
+                            },
+                            focusSlotTrigger = focusSlotTrigger,
+                            onEditSelectedSlotPro = { slot ->
+                                selectedSlot = slot
+                                editingProSlot = slot
+                            },
+                            onMirrorSelectedSlot = { slot -> mirrorSlotToOpposite(slot) },
+                            onClearSelectedSlot = { slot ->
+                                val cur = config.placementFor(slot)
+                                config = config.copy(
+                                    placements = config.placements + (slot.id to cur.copy(
+                                        partImagePath = null, offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
+                                    ))
+                                )
+                                statusBanner = "Cleared custom part in ${slot.label}"
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -555,6 +919,10 @@ fun CharacterMakerScreen(
                             onImportSlotPng = { slot ->
                                 pendingImportSlot = slot
                                 partAssetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
+                            },
+                            onEditSlotPro = { slot ->
+                                selectedSlot = slot
+                                editingProSlot = slot
                             },
                             onClearSlotPng = { slot ->
                                 val cur = config.placementFor(slot)
@@ -632,6 +1000,7 @@ fun CharacterMakerScreen(
                                     testAnimation = testAnimation,
                                     liveSlices = livePreviewSlices,
                                     skipFaceOverlays = config.faceBakedInHead,
+                                    rigFit = config.rigFit,
                                     modifier = Modifier
                                         .weight(0.42f)
                                         .fillMaxHeight()
@@ -660,6 +1029,21 @@ fun CharacterMakerScreen(
                                             rotationDeg = cur.rotationDeg + rotDelta
                                         ))
                                     )
+                                },
+                                focusSlotTrigger = focusSlotTrigger,
+                                onEditSelectedSlotPro = { slot ->
+                                    selectedSlot = slot
+                                    editingProSlot = slot
+                                },
+                                onMirrorSelectedSlot = { slot -> mirrorSlotToOpposite(slot) },
+                                onClearSelectedSlot = { slot ->
+                                    val cur = config.placementFor(slot)
+                                    config = config.copy(
+                                        placements = config.placements + (slot.id to cur.copy(
+                                            partImagePath = null, offsetX = 0f, offsetY = 0f, scale = 1f, rotationDeg = 0f
+                                        ))
+                                    )
+                                    statusBanner = "Cleared custom part in ${slot.label}"
                                 },
                                 modifier = Modifier
                                     .weight(if (previewEnabled) 0.58f else 1f)
@@ -692,6 +1076,10 @@ fun CharacterMakerScreen(
                                 pendingImportSlot = slot
                                 partAssetPicker.launch(arrayOf("image/png", "image/webp", "image/svg+xml"))
                             },
+                            onEditSlotPro = { slot ->
+                                selectedSlot = slot
+                                editingProSlot = slot
+                            },
                             onClearSlotPng = { slot ->
                                 val cur = config.placementFor(slot)
                                 config = config.copy(
@@ -712,6 +1100,21 @@ fun CharacterMakerScreen(
         }
     }
 
+    if (showRigFitDialog) {
+        RigFitInspectorDialog(
+            rigFit = config.rigFit,
+            schemaType = config.resolvedSchema,
+            onUpdateRigFit = { nextFit ->
+                config = config.copy(rigFit = nextFit.sanitized())
+            },
+            onSelectSchema = { nextSchema ->
+                config = config.copy(schemaType = nextSchema.id)
+                statusBanner = "Switched atlas schema to ${nextSchema.displayName}"
+            },
+            onDismiss = { showRigFitDialog = false }
+        )
+    }
+
     if (showCodeDialog) {
         CharacterCodeDialog(
             config = config,
@@ -723,6 +1126,45 @@ fun CharacterMakerScreen(
                 statusBanner = msg
             },
             onDismiss = { showCodeDialog = false }
+        )
+    }
+
+    if (showRecolorDialog) {
+        CharacterRecolorDialog(
+            hasBackup = recolorBackup != null,
+            isBusy = isBusy,
+            onApplySkinHex = { hex -> applySkinRecolor(hex) },
+            onApplyOutfitHex = { zone, hex -> applyOutfitRecolor(zone, hex) },
+            onResetAll = { resetAllRecolors() },
+            onDismiss = { showRecolorDialog = false }
+        )
+    }
+
+    if (showAuditDialog) {
+        val svgReport = remember(config.inlineAtlasSvg) {
+            config.inlineAtlasSvg?.takeIf { it.isNotBlank() }?.let {
+                AndroidSvgComplianceValidator.validate(it)
+            }
+        }
+        val auditLoadedSlots = remember(individualPartBitmaps, importedSheetSlices, showImportedSheet) {
+            val loaded = LinkedHashSet<AtlasPartSlot>()
+            loaded.addAll(individualPartBitmaps.keys)
+            if (showImportedSheet) loaded.addAll(importedSheetSlices.keys)
+            loaded
+        }
+        SlotAuditAndSvgComplianceDialog(
+            schema = config.resolvedSchema,
+            loadedSlots = auditLoadedSlots,
+            svgComplianceReport = svgReport,
+            onSpotlightSlot = { slot ->
+                selectedSlot = slot
+                focusSlotTrigger = slot to ((focusSlotTrigger?.second ?: 0) + 1)
+            },
+            onEditSlotPro = { slot ->
+                selectedSlot = slot
+                editingProSlot = slot
+            },
+            onDismiss = { showAuditDialog = false }
         )
     }
 }
@@ -740,6 +1182,11 @@ private fun MakerTopControlBar(
     isBusy: Boolean,
     onImportTex: () -> Unit,
     onExportTex: () -> Unit,
+    onOpenSlotEditorPro: () -> Unit,
+    onOpenPngSlicer: () -> Unit,
+    onOpenRigFit: () -> Unit,
+    onOpenRecolor: () -> Unit,
+    onOpenAudit: () -> Unit,
     onOpenCodeDialog: () -> Unit,
     onSaveRig: () -> Unit,
     onBack: () -> Unit
@@ -917,6 +1364,86 @@ private fun MakerTopControlBar(
                     Text("ExportTex", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
 
+                // Slot Editor Pro 520x520
+                OutlinedButton(
+                    onClick = onOpenSlotEditorPro,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, Color(0xFFF472B6)),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_slot_editor_pro_btn")
+                ) {
+                    Icon(Icons.Rounded.Brush, null, tint = Color(0xFFF472B6), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit Slot", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF472B6), fontWeight = FontWeight.SemiBold)
+                }
+
+                // Smart PNG Slicer Studio (1-Tap Pick + 9-Pin Auto-Cut + 5-View Split)
+                OutlinedButton(
+                    onClick = onOpenPngSlicer,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, Color(0xFFA78BFA)),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_png_slicer_btn")
+                ) {
+                    Icon(Icons.Rounded.ContentCut, null, tint = Color(0xFFA78BFA), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("PNG Slicer", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA78BFA), fontWeight = FontWeight.SemiBold)
+                }
+
+                // Rig Fit & Concentric Ball-Joint Inspector
+                OutlinedButton(
+                    onClick = onOpenRigFit,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, AmberKeyframe),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_rig_fit_btn")
+                ) {
+                    Icon(Icons.Rounded.Tune, null, tint = AmberKeyframe, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Rig Fit", style = MaterialTheme.typography.labelSmall, color = AmberKeyframe, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Skin & Outfit Recolor Suite (Hue-Cone + Power-Curve)
+                OutlinedButton(
+                    onClick = onOpenRecolor,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, Color(0xFFFB7185)),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_recolor_btn")
+                ) {
+                    Icon(Icons.Rounded.Palette, null, tint = Color(0xFFFB7185), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Recolor", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFB7185), fontWeight = FontWeight.SemiBold)
+                }
+
+                // 8-Category Slot Audit + AndroidSVG 1.4 Compliance Check
+                OutlinedButton(
+                    onClick = onOpenAudit,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, Color(0xFF2DD4BF)),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("maker_audit_btn")
+                ) {
+                    Icon(Icons.Rounded.Verified, null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Audit", style = MaterialTheme.typography.labelSmall, color = Color(0xFF2DD4BF), fontWeight = FontWeight.SemiBold)
+                }
+
                 // Import / Export Character Code (.fcchar.json / .svg)
                 OutlinedButton(
                     onClick = onOpenCodeDialog,
@@ -1088,6 +1615,7 @@ private fun RightPartsInspectorPanel(
     onToggleSlotVisible: (AtlasPartSlot, Boolean) -> Unit,
     onToggleSlotLocked: (AtlasPartSlot) -> Unit,
     onImportSlotPng: (AtlasPartSlot) -> Unit,
+    onEditSlotPro: (AtlasPartSlot) -> Unit,
     onClearSlotPng: (AtlasPartSlot) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1136,6 +1664,9 @@ private fun RightPartsInspectorPanel(
 
             if (bodyPartsExpanded) {
                 HorizontalDivider(color = StudioBorderSubtle)
+                val activeSlots = remember(config.schemaType) {
+                    AtlasSchemaEngine.slotsForSchema(config.resolvedSchema)
+                }
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
@@ -1144,7 +1675,7 @@ private fun RightPartsInspectorPanel(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    items(AtlasPartSlot.entries, key = { it.id }) { slot ->
+                    items(activeSlots, key = { it.id }) { slot ->
                         val placement = config.placementFor(slot)
                         val hasCustomPart = !placement.partImagePath.isNullOrBlank()
                         val isSvgPart = SvgAtlasRenderer.isSvgPath(placement.partImagePath)
@@ -1237,6 +1768,20 @@ private fun RightPartsInspectorPanel(
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
+                                }
+
+                                IconButton(
+                                    onClick = { onEditSlotPro(slot) },
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .testTag("maker_part_edit_pro_${slot.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Brush,
+                                        contentDescription = "Edit ${slot.label} in Slot Editor Pro",
+                                        tint = Color(0xFFF472B6),
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                 }
 
                                 FilledTonalButton(

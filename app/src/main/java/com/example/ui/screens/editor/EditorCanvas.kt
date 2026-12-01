@@ -19,12 +19,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import com.example.engine.CameraBoxEngine
 import com.example.engine.CameraBoxHandle
+import com.example.engine.DirectStagePoseDragSolver
 import com.example.engine.IkRigSolver
 import com.example.engine.KeyframeEvaluator
 import com.example.engine.ProceduralRigRenderer
 import com.example.engine.PropAndModularChartRenderer
 import com.example.engine.SceneRenderer
 import com.example.engine.StageGesturePreview
+import com.example.engine.StagePoseDragTarget
 import com.example.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +51,7 @@ fun EditorCanvas(
     canvasZoom: Float,
     isDrawingMode: Boolean,
     isIkPosingMode: Boolean = false,
+    isPoseDragMode: Boolean = false,
     ikFlipBend: Boolean = false,
     ikJointLimitsEnabled: Boolean = true,
     isCameraKeyMode: Boolean = false,
@@ -66,6 +69,7 @@ fun EditorCanvas(
     onCommitCameraBoxTransform: (boxId: String, centerX: Float, centerY: Float, zoom: Float, rotation: Float) -> Unit = { _, _, _, _, _ -> },
     onDragStateChanged: (isDragging: Boolean) -> Unit,
     onActiveIkHandleChanged: (IkHandleId?) -> Unit = {},
+    onPoseDragHudChanged: (String?) -> Unit = {},
     onFinishStroke: (List<NormalizedPoint>) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -92,6 +96,7 @@ fun EditorCanvas(
     val latestSelectedId by rememberUpdatedState(selectedClipId)
     val latestDrawingMode by rememberUpdatedState(isDrawingMode)
     val latestIkPosingMode by rememberUpdatedState(isIkPosingMode)
+    val latestPoseDragMode by rememberUpdatedState(isPoseDragMode)
     val latestIkFlipBend by rememberUpdatedState(ikFlipBend)
     val latestIkJointLimits by rememberUpdatedState(ikJointLimitsEnabled)
     val latestCameraKeyMode by rememberUpdatedState(isCameraKeyMode)
@@ -99,6 +104,7 @@ fun EditorCanvas(
     val latestCameraPreviewMode by rememberUpdatedState(isCameraPreviewMode)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestOnActiveIkHandleChanged by rememberUpdatedState(onActiveIkHandleChanged)
+    val latestOnPoseDragHudChanged by rememberUpdatedState(onPoseDragHudChanged)
     val latestOnSelectCameraBox by rememberUpdatedState(onSelectCameraBox)
     val latestOnCommitCameraBoxTransform by rememberUpdatedState(onCommitCameraBoxTransform)
     val liveFrameState = playbackFrameFlow.collectAsState()
@@ -160,6 +166,11 @@ fun EditorCanvas(
                 var ikDragRig: CharacterRigDefinition? = null
                 var ikBaseEval: com.example.engine.EvaluatedTransform? = null
                 var ikBasePose: ProceduralRigRenderer.PoseAngles? = null
+                var directPoseDragClip: TimelineClip? = null
+                var directPoseTarget: StagePoseDragTarget? = null
+                var directPoseStartOffsets: PoseKeyframeOffsets? = null
+                var directPoseStartWx = 0f
+                var directPoseStartWy = 0f
                 var dragCameraSnapshot: com.example.engine.EvaluatedCamera = com.example.engine.EvaluatedCamera()
                 var smoothVelX = 0f
                 var smoothVelY = 0f
@@ -269,6 +280,49 @@ fun EditorCanvas(
                             }
                         }
 
+                        // Direct On-Stage Drag Pose mode: drag any limb/head directly around its joint pivot
+                        if (latestPoseDragMode) {
+                            val candidateClip = latestScene.clips.firstOrNull { it.id == latestSelectedId }
+                                ?: hitTestClipAtPoint(latestScene, frame, wx, wy)
+                            val rig = candidateClip?.characterId?.let { latestCharactersById[it] }
+                            if (candidateClip != null && rig != null && frame in candidateClip.startFrame until candidateClip.endFrame) {
+                                val hitRadius = (0.105f / camera.zoom.coerceIn(0.6f, 2.5f)).coerceIn(0.05f, 0.15f)
+                                val boneTarget = DirectStagePoseDragSolver.hitTestPoseBone(
+                                    clip = candidateClip,
+                                    rig = rig,
+                                    frame = frame,
+                                    worldNx = wx,
+                                    worldNy = wy,
+                                    stageWidth = w,
+                                    stageHeight = h,
+                                    hitRadiusNorm = hitRadius
+                                )
+                                if (boneTarget != null) {
+                                    val eval = KeyframeEvaluator.evaluate(candidateClip, frame)
+                                    if (candidateClip.id != latestSelectedId) onSelectClip(candidateClip.id)
+                                    directPoseDragClip = candidateClip
+                                    directPoseTarget = boneTarget
+                                    directPoseStartOffsets = eval.poseOffsets
+                                    directPoseStartWx = wx
+                                    directPoseStartWy = wy
+                                    val initialPreview = DirectStagePoseDragSolver.applyBoneAngleDelta(
+                                        bone = boneTarget.bone,
+                                        baseOffsets = eval.poseOffsets,
+                                        deltaDeg = 0f,
+                                        flipHorizontal = candidateClip.flipHorizontal,
+                                        enforceLimits = latestIkJointLimits
+                                    )
+                                    latestOnPoseDragHudChanged(initialPreview.hudLabel)
+                                    gesturePreviewState.value = StageGesturePreview(
+                                        ikClipId = candidateClip.id,
+                                        ikPoseOffsets = eval.poseOffsets
+                                    )
+                                    onDragStateChanged(true)
+                                    return@detectDragGestures
+                                }
+                            }
+                        }
+
                         // Standard object hit-test & translation in camera-world space
                         val hit = hitTestClipAtPoint(latestScene, frame, wx, wy)
                         activeDragClipId = hit?.id ?: latestSelectedId
@@ -369,6 +423,33 @@ fun EditorCanvas(
                                     ikPoseOffsets = solved
                                 )
                             }
+                        } else if (directPoseDragClip != null && directPoseTarget != null && directPoseStartOffsets != null) {
+                            val clip = directPoseDragClip!!
+                            val target = directPoseTarget!!
+                            val startOffsets = directPoseStartOffsets!!
+                            val sx = (change.position.x / w).coerceIn(-0.15f, 1.15f)
+                            val sy = (change.position.y / h).coerceIn(-0.15f, 1.15f)
+                            val (wx, wy) = IkRigSolver.screenNormToWorldNorm(sx, sy, dragCameraSnapshot, w, h)
+                            val deltaDeg = DirectStagePoseDragSolver.computePivotAngleDeltaDeg(
+                                pivotX = target.pivotNx * w,
+                                pivotY = target.pivotNy * h,
+                                startX = directPoseStartWx * w,
+                                startY = directPoseStartWy * h,
+                                currentX = wx * w,
+                                currentY = wy * h
+                            )
+                            val solved = DirectStagePoseDragSolver.applyBoneAngleDelta(
+                                bone = target.bone,
+                                baseOffsets = startOffsets,
+                                deltaDeg = deltaDeg,
+                                flipHorizontal = clip.flipHorizontal,
+                                enforceLimits = latestIkJointLimits
+                            )
+                            latestOnPoseDragHudChanged(solved.hudLabel)
+                            gesturePreviewState.value = StageGesturePreview(
+                                ikClipId = clip.id,
+                                ikPoseOffsets = solved.updatedOffsets
+                            )
                         } else if (activeDragClipId != null) {
                             val (dxNorm, dyNorm) = IkRigSolver.screenDeltaToWorldNormDelta(
                                 dxPx = dragAmount.x,
@@ -403,7 +484,7 @@ fun EditorCanvas(
                             val hadCamBoxDrag = camBoxDragBase != null
                             val finishedCamBox = liveCameraBoxPreview.value
                             val finishedCam = draggingCamera
-                            val finishedIkClipId = ikDragClip?.id
+                            val finishedIkClipId = ikDragClip?.id ?: directPoseDragClip?.id
                             val finishedIkOffsets = preview.ikPoseOffsets
                             val finishedDragClipId = activeDragClipId
 
@@ -416,6 +497,10 @@ fun EditorCanvas(
                             draggingCamera = false
                             activeIkHandleState.value = null
                             latestOnActiveIkHandleChanged(null)
+                            directPoseDragClip = null
+                            directPoseTarget = null
+                            directPoseStartOffsets = null
+                            latestOnPoseDragHudChanged(null)
                             activeDragClipId = null
                             ikDragClip = null
                             ikDragRig = null
@@ -461,6 +546,10 @@ fun EditorCanvas(
                         draggingCamera = false
                         activeIkHandleState.value = null
                         latestOnActiveIkHandleChanged(null)
+                        directPoseDragClip = null
+                        directPoseTarget = null
+                        directPoseStartOffsets = null
+                        latestOnPoseDragHudChanged(null)
                         activeDragClipId = null
                         ikDragClip = null
                         ikDragRig = null

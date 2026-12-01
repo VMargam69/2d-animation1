@@ -244,7 +244,8 @@ object ProceduralRigRenderer {
                 phase = p,
                 isRun = isRunPreset,
                 timeSec = timeSec,
-                drawGroundShadow = drawGroundShadow
+                drawGroundShadow = drawGroundShadow,
+                rigFit = rig.spriteAtlasRig?.rigFit ?: RigFitConfig()
             )
             canvas.restore()
             return

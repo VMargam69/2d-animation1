@@ -375,14 +375,23 @@ object CharacterPackImporter {
             packDir.deleteRecursively()
             return CharacterPackImportResult(null, "Invalid or unsafe SVG file.")
         }
-        val svgFile = File(packDir, "atlas.svg").apply { writeText(svgText, Charsets.UTF_8) }
         val cleanName = fallbackName.ifBlank { "SVG Hero" }
+        val conversion = AssembledSvgConverter.convertAssembledSvgToStudioAtlas(svgText, cleanName)
+        val finalSvg = if (conversion.converted) conversion.atlasSvg else svgText
+        val detectedSchema = if (conversion.converted) {
+            conversion.schema
+        } else {
+            AtlasSchemaEngine.detectSchemaFromSvg(finalSvg)
+        }
+        val svgFile = File(packDir, "atlas.svg").apply { writeText(finalSvg, Charsets.UTF_8) }
         val rigConfig = SpriteAtlasRigConfig(
             poseTemplate = AtlasPoseTemplate.THREE_QUARTER_FRONT,
             resolutionPx = 2048,
             textureName = cleanName,
             renderMode = "SVG",
-            importedFullSheetPath = svgFile.absolutePath
+            importedFullSheetPath = svgFile.absolutePath,
+            inlineAtlasSvg = finalSvg,
+            schemaType = detectedSchema.id
         )
         val charDef = CharacterRigDefinition(
             id = packId,
@@ -392,7 +401,9 @@ object CharacterPackImporter {
             supportedOrientations = listOf(
                 CharacterOrientation.THREE_QUARTER_FRONT,
                 CharacterOrientation.FRONT,
-                CharacterOrientation.SIDE
+                CharacterOrientation.SIDE,
+                CharacterOrientation.THREE_QUARTER_BACK,
+                CharacterOrientation.BACK
             ),
             isCustom = true,
             isLatest = true,
@@ -400,7 +411,12 @@ object CharacterPackImporter {
             skeletonRig = SkeletonRigConfig(enabled = true, rigMode = CustomRigMode.ATLAS_RIG_PRO),
             spriteAtlasRig = rigConfig
         )
-        return CharacterPackImportResult(charDef, "Imported HD SVG Atlas \"$cleanName\"")
+        val statusMsg = if (conversion.converted) {
+            "Auto-converted \"$cleanName\" into 36-Slot studio_v1 SVG Atlas (${conversion.packedSlots.size} parts)"
+        } else {
+            "Imported HD SVG Atlas \"$cleanName\" (${detectedSchema.displayName})"
+        }
+        return CharacterPackImportResult(charDef, statusMsg)
     }
 
     private fun buildCharacterFromExtractedFiles(

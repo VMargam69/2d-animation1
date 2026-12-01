@@ -411,6 +411,25 @@ class LocalAssetStorage(private val context: Context) {
         maxDimension: Int = THUMBNAIL_ATLAS_MAX_DIM
     ): Map<AtlasPartSlot, Bitmap>? = loadOrSliceAtlasThumbnailWithStatus(path, maxDimension).first
 
+    private fun resolveAtlasSchemaAndBoxes(path: String): Pair<com.example.model.AtlasSchemaType, Map<String, com.example.model.AtlasSlotBox>> {
+        if (SvgAtlasRenderer.isSvgPath(path)) {
+            val svgText = readSvgTextFromPath(path)
+            return com.example.model.AtlasSchemaEngine.detectSchemaFromSvg(svgText) to emptyMap()
+        }
+        if (path.endsWith(".png", ignoreCase = true) && !path.startsWith(CharacterPackImporter.ASSET_URI_PREFIX)) {
+            val file = File(path)
+            if (file.exists() && file.length() in 32L..(24L * 1024L * 1024L)) {
+                val meta = runCatching {
+                    com.example.engine.PngFcMetaCodec.extractFcMetaFromPngBytes(file.readBytes())
+                }.getOrNull()
+                if (meta != null) {
+                    return com.example.model.AtlasSchemaType.fromId(meta.schema) to meta.boxes
+                }
+            }
+        }
+        return com.example.model.AtlasSchemaType.OFFICIAL_FC_30 to emptyMap()
+    }
+
     private fun loadOrSliceAtlasThumbnailWithStatus(
         path: String?,
         maxDimension: Int
@@ -422,7 +441,8 @@ class LocalAssetStorage(private val context: Context) {
         }
         val safeDim = maxDimension.coerceIn(256, 512)
         val fullBmp = decodeBitmapUncached(path, maxDimension = safeDim) ?: return null to false
-        val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp)
+        val (schema, boxes) = resolveAtlasSchemaAndBoxes(path)
+        val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp, schema = schema, customBoxes = boxes)
         if (!fullBmp.isRecycled) {
             fullBmp.recycle()
         }
@@ -449,7 +469,8 @@ class LocalAssetStorage(private val context: Context) {
         // Cap live-slicing decode at 2048px for 4GB-RAM safety and avoid keeping the raw un-sliced sheet in bitmapCache
         val safeDim = maxDimension.coerceIn(1024, STAGE_ATLAS_MAX_DIM)
         val fullBmp = decodeBitmapUncached(path, maxDimension = safeDim) ?: return null to false
-        val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp)
+        val (schema, boxes) = resolveAtlasSchemaAndBoxes(path)
+        val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp, schema = schema, customBoxes = boxes)
         if (!fullBmp.isRecycled) {
             fullBmp.recycle()
         }
@@ -595,13 +616,15 @@ class LocalAssetStorage(private val context: Context) {
     }
 
     /**
-     * Saves a clean transparent ARGB_8888 PNG sprite atlas offline, updates the slice cache,
-     * and optionally exports a copy into Pictures/FrameCraft via MediaStore (zero broad permissions).
+     * Saves a clean transparent ARGB_8888 PNG sprite atlas offline (optionally embedding lossless
+     * W3C `fcMeta` `tEXt` metadata before `IEND`), updates the slice cache, and optionally exports
+     * a copy into Pictures/FrameCraft via MediaStore (zero broad permissions).
      */
     suspend fun exportTransparentAtlasPng(
         bitmap: Bitmap,
         textureName: String,
-        saveToGallery: Boolean = true
+        saveToGallery: Boolean = true,
+        fcMeta: com.example.engine.PngFcMeta? = null
     ): ExportedAtlasResult? = withContext(Dispatchers.IO) {
         runCatching {
             val safeName = textureName.trim()
@@ -609,12 +632,24 @@ class LocalAssetStorage(private val context: Context) {
                 .ifBlank { "CustomHero" }
             val fileName = "${safeName}_${bitmap.width}x${bitmap.height}_${System.currentTimeMillis() % 10000}.png"
             val internalFile = File(assetsDir, fileName)
+            val rawPngStream = java.io.ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, rawPngStream)
+            val baseBytes = rawPngStream.toByteArray()
+            val finalBytes = if (fcMeta != null) {
+                com.example.engine.PngFcMetaCodec.injectFcMetaIntoPngBytes(baseBytes, fcMeta)
+            } else {
+                baseBytes
+            }
             FileOutputStream(internalFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.write(finalBytes)
+                out.flush()
             }
 
             // Pre-populate slice cache immediately so preview/stage is instant
-            val slices = SpriteAtlasEngine.sliceAtlasIntoParts(bitmap)
+            val schema = fcMeta?.let { com.example.model.AtlasSchemaType.fromId(it.schema) }
+                ?: com.example.model.AtlasSchemaType.OFFICIAL_FC_30
+            val boxes = fcMeta?.boxes ?: emptyMap()
+            val slices = SpriteAtlasEngine.sliceAtlasIntoParts(bitmap, schema = schema, customBoxes = boxes)
             atlasSlicesCache.putAndCheckEvicted(internalFile.absolutePath, slices)
             thumbnailAtlasSlicesCache.remove(internalFile.absolutePath)
             _bitmapVersion.value = _bitmapVersion.value + 1
@@ -633,7 +668,8 @@ class LocalAssetStorage(private val context: Context) {
                     val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                     if (uri != null) {
                         resolver.openOutputStream(uri)?.use { out ->
-                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            out.write(finalBytes)
+                            out.flush()
                         }
                         values.clear()
                         values.put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -644,7 +680,8 @@ class LocalAssetStorage(private val context: Context) {
                     val extDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "FrameCraft").apply { mkdirs() }
                     val extFile = File(extDir, fileName)
                     FileOutputStream(extFile).use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        out.write(finalBytes)
+                        out.flush()
                     }
                     publicLabel = extFile.absolutePath
                 }

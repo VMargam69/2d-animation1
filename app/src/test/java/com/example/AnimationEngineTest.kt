@@ -373,7 +373,7 @@ class AnimationEngineTest {
 
     @Test
     fun `sprite atlas slots are strictly within 0 to 1 and have zero overlapping regions`() {
-        val slots = AtlasPartSlot.entries
+        val slots = AtlasPartSlot.officialEntries
         assertEquals(30, slots.size)
 
         for (slot in slots) {
@@ -394,6 +394,24 @@ class AnimationEngineTest {
                 val overlapsX = a.u0 < b.u1 && b.u0 < a.u1
                 val overlapsY = a.v0 < b.v1 && b.v0 < a.v1
                 assertFalse("Atlas slots ${a.id} and ${b.id} overlap!", overlapsX && overlapsY)
+            }
+        }
+
+        // Also verify all 36 studio_v1 boxes are strictly within [0..2048] and non-overlapping
+        val studioBoxes = AtlasSchemaEngine.STUDIO_V1_BOXES.entries.toList()
+        assertEquals(36, studioBoxes.size)
+        for ((slot, box) in studioBoxes) {
+            assertTrue("studio_v1 ${slot.id} x out of range", box.x >= 0f && box.right <= 2048f)
+            assertTrue("studio_v1 ${slot.id} y out of range", box.y >= 0f && box.bottom <= 2048f)
+            assertTrue("studio_v1 ${slot.id} w/h positive", box.w > 0f && box.h > 0f)
+        }
+        for (i in studioBoxes.indices) {
+            for (j in i + 1 until studioBoxes.size) {
+                val (sa, ba) = studioBoxes[i]
+                val (sb, bb) = studioBoxes[j]
+                val overlapsX = ba.x < bb.right && bb.x < ba.right
+                val overlapsY = ba.y < bb.bottom && bb.y < ba.bottom
+                assertFalse("studio_v1 slots ${sa.id} and ${sb.id} overlap!", overlapsX && overlapsY)
             }
         }
 

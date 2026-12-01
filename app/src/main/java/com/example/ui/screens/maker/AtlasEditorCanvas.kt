@@ -53,10 +53,17 @@ fun AtlasWorkspaceCanvas(
     showImportedSheet: Boolean,
     onSelectSlot: (AtlasPartSlot?) -> Unit,
     onTransformSelectedSlot: (dxNorm: Float, dyNorm: Float, scaleFactor: Float, rotationDeltaDeg: Float) -> Unit,
+    focusSlotTrigger: Pair<AtlasPartSlot, Int>? = null,
+    onEditSelectedSlotPro: ((AtlasPartSlot) -> Unit)? = null,
+    onMirrorSelectedSlot: ((AtlasPartSlot) -> Unit)? = null,
+    onClearSelectedSlot: ((AtlasPartSlot) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var canvasZoom by remember { mutableFloatStateOf(1.0f) }
     var canvasPan by remember { mutableStateOf(Offset.Zero) }
+    var activeBandIndex by remember { mutableIntStateOf(0) } // 0=All, 1..4 = Band 1..4
+    var lastCanvasWidthPx by remember { mutableFloatStateOf(0f) }
+    var lastCanvasHeightPx by remember { mutableFloatStateOf(0f) }
 
     val currentDragMode by rememberUpdatedState(isDragPartMode)
     val currentSelectedSlot by rememberUpdatedState(selectedSlot)
@@ -64,9 +71,76 @@ fun AtlasWorkspaceCanvas(
     val currentOnSelect by rememberUpdatedState(onSelectSlot)
     val currentOnTransform by rememberUpdatedState(onTransformSelectedSlot)
 
+    val schema = config.resolvedSchema
+    val activeSlots = remember(schema) { AtlasSchemaEngine.slotsForSchema(schema) }
+
+    // Smoothly spotlight & zoom onto a slot requested from 8-Category Slot Audit
+    LaunchedEffect(focusSlotTrigger) {
+        val target = focusSlotTrigger?.first ?: return@LaunchedEffect
+        val minSide = min(lastCanvasWidthPx, lastCanvasHeightPx)
+        if (minSide > 20f) {
+            val box = AtlasSchemaEngine.boxForSlot(target, config.resolvedSchema, config.slotBoxes)
+            val cxU = (box.u0 + box.u1) * 0.5f
+            val cyV = (box.v0 + box.v1) * 0.5f
+            val targetZoom = (0.48f / maxOf(box.widthU, box.heightV).coerceAtLeast(0.12f)).coerceIn(1.6f, 3.4f)
+            val sheetSize = minSide * 0.94f * targetZoom
+            canvasZoom = targetZoom
+            canvasPan = Offset(
+                x = (0.5f - cxU) * sheetSize,
+                y = (0.5f - cyV) * sheetSize
+            )
+            activeBandIndex = 0
+        }
+    }
+
+    fun applyBandZoom(band: Int) {
+        activeBandIndex = band
+        if (band == 0) {
+            canvasZoom = 1f
+            canvasPan = Offset.Zero
+            return
+        }
+        val minSide = min(lastCanvasWidthPx, lastCanvasHeightPx).coerceAtLeast(100f)
+        val targetZoom = 2.0f
+        val sheetSize = minSide * 0.94f * targetZoom
+        val bandCenterV = ((band - 1) * 0.25f + 0.125f)
+        canvasZoom = targetZoom
+        canvasPan = Offset(
+            x = 0f,
+            y = (0.5f - bandCenterV) * sheetSize
+        )
+    }
+
+    // Pre-allocated scratch Paint/Rect objects (ZERO allocations inside Canvas draw loops)
     val bitmapPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
-    val loadedSlots = remember(partBitmapsBySlot, importedSheetBitmap, showImportedSheet, config.placements) {
-        AtlasPartSlot.entries.filter { slot ->
+    val selPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.6f
+        }
+    }
+    val lockBgPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCF59E0B.toInt() } }
+    val lockTxtPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0A0D12.toInt()
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+    }
+    val outerBorderPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = 0x5538BDF8
+        }
+    }
+    val checkerDarkPaint = remember { Paint().apply { color = 0xFF141A24.toInt() } }
+    val checkerLightPaint = remember { Paint().apply { color = 0xFF1C2432.toInt() } }
+    val scratchSrcRect = remember { Rect() }
+    val scratchDstRectF = remember { RectF() }
+
+    val loadedSlots = remember(activeSlots, partBitmapsBySlot, importedSheetBitmap, showImportedSheet, config.placements) {
+        activeSlots.filter { slot ->
             val p = config.placementFor(slot)
             p.visible && (partBitmapsBySlot[slot] != null || (showImportedSheet && importedSheetBitmap != null))
         }.toSet()
@@ -91,7 +165,13 @@ fun AtlasWorkspaceCanvas(
                         val u = (tap.x - left) / sheetSize
                         val v = (tap.y - top) / sheetSize
                         if (u in 0f..1f && v in 0f..1f) {
-                            currentOnSelect(AtlasPartSlot.hitTest(u, v))
+                            val activeSchema = currentConfig.resolvedSchema
+                            val hit = if (activeSchema == AtlasSchemaType.STUDIO_V1_36) {
+                                AtlasSchemaEngine.hitTestStudioV1(u * 2048f, v * 2048f)
+                            } else {
+                                AtlasPartSlot.hitTest(u, v)
+                            }
+                            currentOnSelect(hit)
                         } else {
                             // Clear selection on empty-space tap so placed parts cannot shift accidentally
                             currentOnSelect(null)
@@ -106,8 +186,9 @@ fun AtlasWorkspaceCanvas(
                         if (currentDragMode && activeSlot != null) {
                             // Respect per-part lock toggle so locked slots never shift accidentally
                             if (!currentConfig.isSlotLocked(activeSlot)) {
-                                val slotW = (activeSlot.widthU * sheetSize).coerceAtLeast(12f)
-                                val slotH = (activeSlot.heightV * sheetSize).coerceAtLeast(12f)
+                                val box = AtlasSchemaEngine.boxForSlot(activeSlot, currentConfig.resolvedSchema, currentConfig.slotBoxes)
+                                val slotW = (box.widthU * sheetSize).coerceAtLeast(12f)
+                                val slotH = (box.heightV * sheetSize).coerceAtLeast(12f)
                                 currentOnTransform(
                                     pan.x / slotW,
                                     pan.y / slotH,
@@ -116,6 +197,7 @@ fun AtlasWorkspaceCanvas(
                                 )
                             }
                         } else {
+                            activeBandIndex = 0
                             canvasZoom = (canvasZoom * zoom).coerceIn(0.65f, 4.5f)
                             val maxPan = minSide * canvasZoom * 0.75f
                             canvasPan = Offset(
@@ -126,6 +208,10 @@ fun AtlasWorkspaceCanvas(
                     }
                 }
         ) {
+            if (lastCanvasWidthPx != size.width || lastCanvasHeightPx != size.height) {
+                lastCanvasWidthPx = size.width
+                lastCanvasHeightPx = size.height
+            }
             val minSide = min(size.width, size.height)
             val sheetSize = minSide * 0.94f * canvasZoom
             val left = (size.width - sheetSize) * 0.5f + canvasPan.x
@@ -137,56 +223,59 @@ fun AtlasWorkspaceCanvas(
                 nc.translate(left, top)
                 nc.clipRect(0f, 0f, sheetSize, sheetSize)
 
-                // 1. Transparency checkerboard backdrop
-                drawCheckerboard(nc, sheetSize, sheetSize)
+                // 1. Transparency checkerboard backdrop (zero per-frame allocations)
+                drawCheckerboard(nc, sheetSize, sheetSize, checkerDarkPaint, checkerLightPaint)
 
                 // 2. BG Reference character sheet guide (never included in ExportTex)
                 if (showBgGuide) {
-                    SpriteAtlasEngine.drawReferenceGuideSheet(nc, sheetSize, sheetSize, config.poseTemplate)
+                    SpriteAtlasEngine.drawReferenceGuideSheet(nc, sheetSize, sheetSize, config.poseTemplate, schema)
                 }
 
                 // 3. IMG Full imported sprite sheet preview (drawn per-slot respecting visibility & placement)
                 if (showImportedSheet && importedSheetBitmap != null && !importedSheetBitmap.isRecycled) {
-                    for (slot in AtlasPartSlot.entries) {
+                    for (slot in activeSlots) {
                         val placement = config.placementFor(slot)
                         if (!placement.visible) continue
                         if (partBitmapsBySlot[slot] != null) continue // Individual part overrides slot
-                        val sl = slot.u0 * sheetSize
-                        val st = slot.v0 * sheetSize
-                        val sw = slot.widthU * sheetSize
-                        val sh = slot.heightV * sheetSize
-                        val src = Rect(
-                            (slot.u0 * importedSheetBitmap.width).roundToInt().coerceIn(0, importedSheetBitmap.width - 1),
-                            (slot.v0 * importedSheetBitmap.height).roundToInt().coerceIn(0, importedSheetBitmap.height - 1),
-                            (slot.u1 * importedSheetBitmap.width).roundToInt().coerceIn(1, importedSheetBitmap.width),
-                            (slot.v1 * importedSheetBitmap.height).roundToInt().coerceIn(1, importedSheetBitmap.height)
+                        val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+                        val sl = box.u0 * sheetSize
+                        val st = box.v0 * sheetSize
+                        val sw = box.widthU * sheetSize
+                        val sh = box.heightV * sheetSize
+                        scratchSrcRect.set(
+                            (box.u0 * importedSheetBitmap.width).roundToInt().coerceIn(0, importedSheetBitmap.width - 1),
+                            (box.v0 * importedSheetBitmap.height).roundToInt().coerceIn(0, importedSheetBitmap.height - 1),
+                            (box.u1 * importedSheetBitmap.width).roundToInt().coerceIn(1, importedSheetBitmap.width),
+                            (box.v1 * importedSheetBitmap.height).roundToInt().coerceIn(1, importedSheetBitmap.height)
                         )
-                        if (src.width() > 0 && src.height() > 0) {
+                        if (scratchSrcRect.width() > 0 && scratchSrcRect.height() > 0) {
                             nc.save()
                             nc.clipRect(sl, st, sl + sw, st + sh)
                             nc.translate(sl + sw * 0.5f + placement.offsetX * sw, st + sh * 0.5f + placement.offsetY * sh)
                             nc.rotate(placement.rotationDeg)
                             val sc = placement.scale.coerceIn(0.2f, 3.0f)
                             nc.scale(sc, sc)
-                            nc.drawBitmap(importedSheetBitmap, src, RectF(-sw * 0.5f, -sh * 0.5f, sw * 0.5f, sh * 0.5f), bitmapPaint)
+                            scratchDstRectF.set(-sw * 0.5f, -sh * 0.5f, sw * 0.5f, sh * 0.5f)
+                            nc.drawBitmap(importedSheetBitmap, scratchSrcRect, scratchDstRectF, bitmapPaint)
                             nc.restore()
                         }
                     }
                 }
 
                 // 4. Individual imported body part PNGs / SVGs
-                for (slot in AtlasPartSlot.entries) {
+                for (slot in activeSlots) {
                     val placement = config.placementFor(slot)
                     if (!placement.visible) continue
                     val bmp = partBitmapsBySlot[slot] ?: continue
                     if (bmp.isRecycled) continue
+                    val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
                     SpriteAtlasEngine.drawPlacedPartInSlot(
                         canvas = nc,
                         bitmap = bmp,
-                        slotLeft = slot.u0 * sheetSize,
-                        slotTop = slot.v0 * sheetSize,
-                        slotW = slot.widthU * sheetSize,
-                        slotH = slot.heightV * sheetSize,
+                        slotLeft = box.u0 * sheetSize,
+                        slotTop = box.v0 * sheetSize,
+                        slotW = box.widthU * sheetSize,
+                        slotH = box.heightV * sheetSize,
                         placement = placement,
                         paint = bitmapPaint
                     )
@@ -199,48 +288,147 @@ fun AtlasWorkspaceCanvas(
                         width = sheetSize,
                         height = sheetSize,
                         selectedSlot = selectedSlot,
-                        loadedSlots = loadedSlots
+                        loadedSlots = loadedSlots,
+                        schema = schema,
+                        customBoxes = config.slotBoxes
                     )
                 } else if (selectedSlot != null) {
-                    val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        strokeWidth = 2.6f
-                        color = if (selectedIsLocked) 0xFFF59E0B.toInt() else android.graphics.Color.WHITE
-                    }
+                    val box = AtlasSchemaEngine.boxForSlot(selectedSlot, schema, config.slotBoxes)
+                    selPaint.color = if (selectedIsLocked) 0xFFF59E0B.toInt() else android.graphics.Color.WHITE
                     nc.drawRect(
-                        selectedSlot.u0 * sheetSize,
-                        selectedSlot.v0 * sheetSize,
-                        selectedSlot.u1 * sheetSize,
-                        selectedSlot.v1 * sheetSize,
+                        box.u0 * sheetSize,
+                        box.v0 * sheetSize,
+                        box.u1 * sheetSize,
+                        box.v1 * sheetSize,
                         selPaint
                     )
                 }
 
                 // 5B. Lock badges on locked slots (UI only, never exported)
-                val lockBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCF59E0B.toInt() }
-                val lockTxtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFF0A0D12.toInt()
-                    textSize = (sheetSize * 0.015f).coerceIn(10f, 18f)
-                    isFakeBoldText = true
-                    textAlign = Paint.Align.CENTER
-                }
-                for (slot in AtlasPartSlot.entries) {
+                lockTxtPaint.textSize = (sheetSize * 0.015f).coerceIn(10f, 18f)
+                for (slot in activeSlots) {
                     if (config.isSlotLocked(slot)) {
-                        val rx = slot.u1 * sheetSize - 11f
-                        val ry = slot.v0 * sheetSize + 11f
+                        val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+                        val rx = box.u1 * sheetSize - 11f
+                        val ry = box.v0 * sheetSize + 11f
                         nc.drawCircle(rx, ry, 8.5f, lockBgPaint)
                         nc.drawText("L", rx, ry + lockTxtPaint.textSize * 0.36f, lockTxtPaint)
                     }
                 }
 
                 // Outer sheet frame border (UI only, never exported)
-                val outerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2f
-                    color = 0x5538BDF8
-                }
-                nc.drawRect(0f, 0f, sheetSize, sheetSize, outerBorder)
+                nc.drawRect(0f, 0f, sheetSize, sheetSize, outerBorderPaint)
                 nc.restore()
+            }
+        }
+
+        // Top-Right 1-Tap Band Zoom Pill (All | B1 | B2 | B3 | B4)
+        Surface(
+            color = StudioObsidian.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp)
+                .testTag("atlas_band_zoom_pill")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val bandLabels = listOf("All", "B1", "B2", "B3", "B4")
+                bandLabels.forEachIndexed { idx, label ->
+                    val active = activeBandIndex == idx
+                    Surface(
+                        onClick = { applyBandZoom(idx) },
+                        color = if (active) ElectricCyan else Color.Transparent,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.testTag("atlas_band_zoom_$idx")
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                            color = if (active) StudioObsidian else StudioTextSecondary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating Slot Actions Bar (Edit | Mirror | Clear) whenever a slot is selected
+        if (selectedSlot != null && (onEditSelectedSlotPro != null || onMirrorSelectedSlot != null || onClearSelectedSlot != null)) {
+            val mirrorTarget = AtlasSchemaEngine.ATLAS_MIRROR_PAIRS[selectedSlot]
+            Surface(
+                color = StudioCharcoal.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .testTag("atlas_floating_slot_actions")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = selectedSlot.shortCode,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricCyan,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    if (onEditSelectedSlotPro != null) {
+                        Surface(
+                            onClick = { onEditSelectedSlotPro(selectedSlot) },
+                            color = Color(0xFFF472B6).copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("atlas_float_edit_btn")
+                        ) {
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFF472B6),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (onMirrorSelectedSlot != null && mirrorTarget != null) {
+                        Surface(
+                            onClick = { onMirrorSelectedSlot(selectedSlot) },
+                            color = AmberKeyframe.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("atlas_float_mirror_btn")
+                        ) {
+                            Text(
+                                text = "Mirror",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberKeyframe,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (onClearSelectedSlot != null) {
+                        Surface(
+                            onClick = { onClearSelectedSlot(selectedSlot) },
+                            color = CoralPlayhead.copy(alpha = 0.20f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("atlas_float_clear_btn")
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoralPlayhead,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -265,7 +453,7 @@ fun AtlasWorkspaceCanvas(
                         isDragPartMode ->
                             "Part Edit • Tap slot (empty space clears)"
                         else ->
-                            "Workspace ${(canvasZoom * 100).toInt()}% • Pan/Pinch"
+                            "${schema.displayName} • ${(canvasZoom * 100).toInt()}%"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = when {
@@ -280,6 +468,7 @@ fun AtlasWorkspaceCanvas(
             if (canvasZoom != 1f || canvasPan != Offset.Zero) {
                 SmallFloatingActionButton(
                     onClick = {
+                        activeBandIndex = 0
                         canvasZoom = 1f
                         canvasPan = Offset.Zero
                     },
@@ -305,6 +494,7 @@ fun LiveRigPreviewPanel(
     testAnimation: MakerTestAnimation,
     liveSlices: Map<AtlasPartSlot, Bitmap>,
     skipFaceOverlays: Boolean = false,
+    rigFit: RigFitConfig = RigFitConfig(),
     modifier: Modifier = Modifier
 ) {
     var previewOffset by remember { mutableStateOf(Offset.Zero) }
@@ -371,7 +561,8 @@ fun LiveRigPreviewPanel(
                     blinkOverride = testAnimation.blinkOverride,
                     mouthSlotOverride = testAnimation.mouthSlotOverride,
                     drawGhostFallbackWhenEmpty = true,
-                    skipFaceOverlays = skipFaceOverlays
+                    skipFaceOverlays = skipFaceOverlays,
+                    rigFit = rigFit
                 )
                 nc.restore()
             }
@@ -429,10 +620,14 @@ fun LiveRigPreviewPanel(
     }
 }
 
-private fun drawCheckerboard(canvas: android.graphics.Canvas, width: Float, height: Float) {
+private fun drawCheckerboard(
+    canvas: android.graphics.Canvas,
+    width: Float,
+    height: Float,
+    dark: Paint,
+    light: Paint
+) {
     val tile = (min(width, height) / 24f).coerceIn(10f, 32f)
-    val dark = Paint().apply { color = 0xFF141A24.toInt() }
-    val light = Paint().apply { color = 0xFF1C2432.toInt() }
     var row = 0
     var y = 0f
     while (y < height) {

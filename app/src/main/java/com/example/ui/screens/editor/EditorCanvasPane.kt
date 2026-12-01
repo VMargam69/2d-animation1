@@ -102,6 +102,15 @@ fun EditorCanvasPane(
     val aspectRatio = (project.width.toFloat() / project.height.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.5f)
     var isDraggingObject by remember { mutableStateOf(false) }
     var activeIkHandle by remember { mutableStateOf<IkHandleId?>(null) }
+    var isPoseDragMode by remember { mutableStateOf(false) }
+    var poseDragHudText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isPlaying, isDrawingMode, isCameraKeyMode, isIkPosingMode) {
+        if (isPlaying || isDrawingMode || isCameraKeyMode || isIkPosingMode) {
+            isPoseDragMode = false
+            poseDragHudText = null
+        }
+    }
 
     // Local GPU-only pinch zoom & pan preview (zero Compose recompositions during pinch!)
     var localPinchZoom by remember { mutableFloatStateOf(1f) }
@@ -203,6 +212,7 @@ fun EditorCanvasPane(
                 canvasZoom = effectiveZoom,
                 isDrawingMode = isDrawingMode,
                 isIkPosingMode = isIkPosingMode,
+                isPoseDragMode = isPoseDragMode,
                 ikFlipBend = ikFlipBend,
                 ikJointLimitsEnabled = ikJointLimitsEnabled,
                 isCameraKeyMode = isCameraKeyMode,
@@ -220,6 +230,7 @@ fun EditorCanvasPane(
                 onCommitCameraBoxTransform = onCommitCameraBoxTransform,
                 onDragStateChanged = { dragging -> isDraggingObject = dragging },
                 onActiveIkHandleChanged = { handle -> activeIkHandle = handle },
+                onPoseDragHudChanged = { label -> poseDragHudText = label },
                 onFinishStroke = onFinishStroke,
                 modifier = Modifier.fillMaxSize()
             )
@@ -329,15 +340,56 @@ fun EditorCanvasPane(
             }
         }
 
-        // Minimal Bottom-Left Active Mode Badge (shown ONLY when dragging or when a special overlay mode is active)
-        if (isDraggingObject || isIkPosingMode || isCameraKeyMode || project.onionSkinEnabled || project.showMotionPaths || scene.vfxConfig.hasActiveVfx) {
+        // Minimal Bottom-Left Active Mode Badge + Direct Stage Drag Pose toggle
+        val canDirectPoseDrag = !isPlaying && !isDrawingMode && !isCameraKeyMode && !isIkPosingMode &&
+            selectedClip?.characterId != null
+        if (canDirectPoseDrag || isDraggingObject || isIkPosingMode || isPoseDragMode || isCameraKeyMode || project.onionSkinEnabled || project.showMotionPaths || scene.vfxConfig.hasActiveVfx) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isDraggingObject && selectedEval != null) {
+                if (canDirectPoseDrag) {
+                    Surface(
+                        color = if (isPoseDragMode) AmberKeyframe.copy(alpha = 0.24f) else StudioObsidian.copy(alpha = 0.76f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (isPoseDragMode) AmberKeyframe else StudioBorderSubtle),
+                        modifier = Modifier
+                            .clickable {
+                                isPoseDragMode = !isPoseDragMode
+                                if (!isPoseDragMode) poseDragHudText = null
+                            }
+                            .testTag("stage_drag_pose_toggle_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.TouchApp,
+                                contentDescription = "Toggle Direct Stage Drag Pose",
+                                tint = if (isPoseDragMode) AmberKeyframe else StudioTextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (isPoseDragMode) "Drag Pose ON" else "Drag Pose",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isPoseDragMode) AmberKeyframe else StudioTextSecondary
+                            )
+                        }
+                    }
+                }
+                if (poseDragHudText != null) {
+                    CanvasStatusPill(
+                        text = poseDragHudText!!,
+                        accent = AmberKeyframe
+                    )
+                }
+                if (isDraggingObject && selectedEval != null && poseDragHudText == null) {
                     CanvasStatusPill(
                         text = if (isIkPosingMode) {
                             activeIkHandle?.let { "IK: ${it.label}" } ?: "IK Pose"

@@ -78,25 +78,30 @@ object SpriteAtlasEngine {
     }
 
     /**
-     * Slices a loaded sprite-sheet bitmap into per-slot bitmaps using normalized (0..1) UVs.
+     * Slices a loaded sprite-sheet bitmap into per-slot bitmaps using either the classic 30-slot
+     * `official_fc` schema, the 36-slot dual-side `studio_v1` schema, or exact `fcMeta` slot boxes.
      * Completely transparent empty slots are omitted so downstream rendering stays O(1) & memory-light.
      * Call ONLY on Dispatchers.IO / Default.
      */
     fun sliceAtlasIntoParts(
         atlasBitmap: Bitmap,
-        slots: List<AtlasPartSlot> = AtlasPartSlot.entries
+        slots: List<AtlasPartSlot>? = null,
+        schema: AtlasSchemaType = AtlasSchemaType.OFFICIAL_FC_30,
+        customBoxes: Map<String, AtlasSlotBox> = emptyMap()
     ): Map<AtlasPartSlot, Bitmap> {
         if (atlasBitmap.isRecycled || atlasBitmap.width < 16 || atlasBitmap.height < 16) {
             return emptyMap()
         }
+        val activeSlots = slots ?: AtlasSchemaEngine.slotsForSchema(schema)
         val w = atlasBitmap.width
         val h = atlasBitmap.height
-        val result = LinkedHashMap<AtlasPartSlot, Bitmap>(slots.size)
-        for (slot in slots) {
-            val sx = (slot.u0 * w).roundToInt().coerceIn(0, w - 1)
-            val sy = (slot.v0 * h).roundToInt().coerceIn(0, h - 1)
-            val ex = (slot.u1 * w).roundToInt().coerceIn(sx + 1, w)
-            val ey = (slot.v1 * h).roundToInt().coerceIn(sy + 1, h)
+        val result = LinkedHashMap<AtlasPartSlot, Bitmap>(activeSlots.size)
+        for (slot in activeSlots) {
+            val box = AtlasSchemaEngine.boxForSlot(slot, schema, customBoxes)
+            val sx = (box.u0 * w).roundToInt().coerceIn(0, w - 1)
+            val sy = (box.v0 * h).roundToInt().coerceIn(0, h - 1)
+            val ex = (box.u1 * w).roundToInt().coerceIn(sx + 1, w)
+            val ey = (box.v1 * h).roundToInt().coerceIn(sy + 1, h)
             val sw = (ex - sx).coerceAtLeast(1)
             val sh = (ey - sy).coerceAtLeast(1)
             val cropped = runCatching { Bitmap.createBitmap(atlasBitmap, sx, sy, sw, sh) }.getOrNull() ?: continue
@@ -112,6 +117,7 @@ object SpriteAtlasEngine {
     /**
      * Composes a clean, transparent ARGB_8888 PNG sprite atlas (2048×2048 or 4096×4096) with
      * ZERO preview borders, ZERO chart grid lines, ZERO pivot dots, and ZERO reference background.
+     * Supports both `official_fc` (30-slot) and `studio_v1` (36-slot dual-side) schemas.
      * Call ONLY on Dispatchers.IO / Default.
      */
     fun composeCleanAtlasBitmap(
@@ -126,15 +132,18 @@ object SpriteAtlasEngine {
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val sizeF = targetSize.toFloat()
+        val schema = config.resolvedSchema
+        val activeSlots = AtlasSchemaEngine.slotsForSchema(schema)
 
-        for (slot in AtlasPartSlot.entries) {
+        for (slot in activeSlots) {
             val placement = config.placementFor(slot)
             if (!placement.visible) continue
 
-            val slotLeft = slot.u0 * sizeF
-            val slotTop = slot.v0 * sizeF
-            val slotRight = slot.u1 * sizeF
-            val slotBottom = slot.v1 * sizeF
+            val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+            val slotLeft = box.u0 * sizeF
+            val slotTop = box.v0 * sizeF
+            val slotRight = box.u1 * sizeF
+            val slotBottom = box.v1 * sizeF
             val slotW = slotRight - slotLeft
             val slotH = slotBottom - slotTop
 
@@ -151,12 +160,11 @@ object SpriteAtlasEngine {
                     paint = paint
                 )
             } else if (importedSheetBitmap != null && !importedSheetBitmap.isRecycled) {
-                // Copy matching normalized region from imported full sheet, respecting user offset/scale/rotation
                 val srcRect = Rect(
-                    (slot.u0 * importedSheetBitmap.width).roundToInt().coerceIn(0, importedSheetBitmap.width - 1),
-                    (slot.v0 * importedSheetBitmap.height).roundToInt().coerceIn(0, importedSheetBitmap.height - 1),
-                    (slot.u1 * importedSheetBitmap.width).roundToInt().coerceIn(1, importedSheetBitmap.width),
-                    (slot.v1 * importedSheetBitmap.height).roundToInt().coerceIn(1, importedSheetBitmap.height)
+                    (box.u0 * importedSheetBitmap.width).roundToInt().coerceIn(0, importedSheetBitmap.width - 1),
+                    (box.v0 * importedSheetBitmap.height).roundToInt().coerceIn(0, importedSheetBitmap.height - 1),
+                    (box.u1 * importedSheetBitmap.width).roundToInt().coerceIn(1, importedSheetBitmap.width),
+                    (box.v1 * importedSheetBitmap.height).roundToInt().coerceIn(1, importedSheetBitmap.height)
                 )
                 if (srcRect.width() > 0 && srcRect.height() > 0) {
                     canvas.save()
@@ -217,7 +225,8 @@ object SpriteAtlasEngine {
         canvas: Canvas,
         width: Float,
         height: Float,
-        pose: AtlasPoseTemplate
+        pose: AtlasPoseTemplate,
+        schema: AtlasSchemaType = AtlasSchemaType.OFFICIAL_FC_30
     ) {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -239,11 +248,12 @@ object SpriteAtlasEngine {
             AtlasPoseTemplate.BACK_SIDE -> 0.14f
         }
 
-        for (slot in AtlasPartSlot.entries) {
-            val l = slot.u0 * width
-            val t = slot.v0 * height
-            val r = slot.u1 * width
-            val b = slot.v1 * height
+        for (slot in AtlasSchemaEngine.slotsForSchema(schema)) {
+            val box = AtlasSchemaEngine.boxForSlot(slot, schema)
+            val l = box.u0 * width
+            val t = box.v0 * height
+            val r = box.u1 * width
+            val b = box.v1 * height
             val sw = r - l
             val sh = b - t
             val cx = l + sw * 0.5f
@@ -256,8 +266,19 @@ object SpriteAtlasEngine {
                     val headRect = RectF(cx - rad * 0.88f, cy - rad, cx + rad * 0.88f, cy + rad)
                     canvas.drawOval(headRect, fill)
                     canvas.drawOval(headRect, stroke)
-                    // Subtle ear & centerline
                     canvas.drawLine(cx + sw * xBias, cy - rad * 0.9f, cx + sw * xBias, cy + rad * 0.9f, stroke)
+                }
+                AtlasPartSlot.NECK -> {
+                    fill.color = skinGuide
+                    val rect = RectF(cx - sw * 0.28f, t + sh * 0.14f, cx + sw * 0.28f, b - sh * 0.14f)
+                    canvas.drawRoundRect(rect, sw * 0.18f, sw * 0.18f, fill)
+                    canvas.drawRoundRect(rect, sw * 0.18f, sw * 0.18f, stroke)
+                }
+                AtlasPartSlot.EAR -> {
+                    fill.color = skinGuide
+                    val rad = min(sw, sh) * 0.30f
+                    canvas.drawOval(RectF(cx - rad * 0.72f, cy - rad, cx + rad * 0.72f, cy + rad), fill)
+                    canvas.drawOval(RectF(cx - rad * 0.72f, cy - rad, cx + rad * 0.72f, cy + rad), stroke)
                 }
                 AtlasPartSlot.HAIR_FRONT -> {
                     fill.color = hairGuide
@@ -305,7 +326,7 @@ object SpriteAtlasEngine {
                     canvas.drawOval(RectF(cx - sw * 0.28f, cy - mh, cx + sw * 0.28f, cy + mh), fill)
                     canvas.drawOval(RectF(cx - sw * 0.28f, cy - mh, cx + sw * 0.28f, cy + mh), stroke)
                 }
-                AtlasPartSlot.ACCESSORY -> {
+                AtlasPartSlot.ACCESSORY, AtlasPartSlot.ACCESSORY_BODY -> {
                     fill.color = 0x35FACC15
                     canvas.drawRoundRect(RectF(cx - sw * 0.34f, cy - sh * 0.26f, cx + sw * 0.34f, cy + sh * 0.26f), 10f, 10f, fill)
                     canvas.drawRoundRect(RectF(cx - sw * 0.34f, cy - sh * 0.26f, cx + sw * 0.34f, cy + sh * 0.26f), 10f, 10f, stroke)
@@ -324,7 +345,13 @@ object SpriteAtlasEngine {
                     canvas.drawRoundRect(rect, sw * 0.24f, sw * 0.24f, fill)
                     canvas.drawRoundRect(rect, sw * 0.24f, sw * 0.24f, stroke)
                 }
-                AtlasPartSlot.HAND_OPEN, AtlasPartSlot.HAND_FIST, AtlasPartSlot.HAND_POINT,
+                AtlasPartSlot.R_FOOT, AtlasPartSlot.L_FOOT -> {
+                    fill.color = accentGuide
+                    val rect = RectF(cx - sw * 0.36f, cy - sh * 0.20f, cx + sw * 0.36f, cy + sh * 0.22f)
+                    canvas.drawRoundRect(rect, sh * 0.16f, sh * 0.16f, fill)
+                    canvas.drawRoundRect(rect, sh * 0.16f, sh * 0.16f, stroke)
+                }
+                AtlasPartSlot.HAND_OPEN, AtlasPartSlot.L_HAND_OPEN, AtlasPartSlot.HAND_FIST, AtlasPartSlot.HAND_POINT,
                 AtlasPartSlot.PROP_HAND_L, AtlasPartSlot.PROP_HAND_R -> {
                     fill.color = skinGuide
                     val rHand = min(sw, sh) * 0.30f
@@ -343,7 +370,9 @@ object SpriteAtlasEngine {
         width: Float,
         height: Float,
         selectedSlot: AtlasPartSlot?,
-        loadedSlots: Set<AtlasPartSlot> = emptySet()
+        loadedSlots: Set<AtlasPartSlot> = emptySet(),
+        schema: AtlasSchemaType = AtlasSchemaType.OFFICIAL_FC_30,
+        customBoxes: Map<String, AtlasSlotBox> = emptyMap()
     ) {
         val minDim = min(width, height).coerceAtLeast(1f)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -359,26 +388,23 @@ object SpriteAtlasEngine {
             color = Color.WHITE
         }
 
-        for (slot in AtlasPartSlot.entries) {
+        for (slot in AtlasSchemaEngine.slotsForSchema(schema)) {
             val isSelected = slot == selectedSlot
             val isLoaded = slot in loadedSlots
             val color = ProceduralRigRenderer.parseColorSafe(slot.guideColorHex, 0xFF38BDF8.toInt())
-            val rect = RectF(slot.u0 * width, slot.v0 * height, slot.u1 * width, slot.v1 * height)
+            val box = AtlasSchemaEngine.boxForSlot(slot, schema, customBoxes)
+            val rect = RectF(box.u0 * width, box.v0 * height, box.u1 * width, box.v1 * height)
 
-            // Subtle slot tint
             fillPaint.color = Color.argb(if (isSelected) 48 else if (isLoaded) 18 else 24, Color.red(color), Color.green(color), Color.blue(color))
             canvas.drawRect(rect, fillPaint)
 
-            // Color-coded slot border
             borderPaint.color = if (isSelected) Color.WHITE else Color.argb(215, Color.red(color), Color.green(color), Color.blue(color))
             borderPaint.strokeWidth = if (isSelected) (minDim * 0.0045f).coerceAtLeast(2.4f) else (minDim * 0.0020f).coerceAtLeast(1.1f)
             canvas.drawRect(rect, borderPaint)
 
-            // Slot code label
             textPaint.color = if (isSelected) Color.WHITE else color
             canvas.drawText(slot.shortCode, rect.left + 4f, rect.top + textPaint.textSize + 2f, textPaint)
 
-            // Joint / Pivot alignment crosshair & dot
             val px = rect.left + rect.width() * slot.pivotU
             val py = rect.top + rect.height() * slot.pivotV
             val dotR = (minDim * 0.0055f).coerceIn(3f, 7f)

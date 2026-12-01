@@ -227,15 +227,21 @@ object SvgAtlasRenderer {
         baseSheetSvg: String? = null
     ): String {
         val size = if (config.resolutionPx >= 4096) 4096 else 2048
+        val schema = config.resolvedSchema
+        val activeSlots = com.example.model.AtlasSchemaEngine.slotsForSchema(schema)
         val sb = StringBuilder(8192)
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-        sb.append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $size $size\" width=\"$size\" height=\"$size\">\n")
+        sb.append(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" " +
+                "data-schema=\"${schema.id}\" viewBox=\"0 0 $size $size\" width=\"$size\" height=\"$size\">\n"
+        )
         sb.append("  <defs>\n")
-        for (slot in AtlasPartSlot.entries) {
-            val l = slot.u0 * size
-            val t = slot.v0 * size
-            val w = slot.widthU * size
-            val h = slot.heightV * size
+        for (slot in activeSlots) {
+            val box = com.example.model.AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+            val l = box.u0 * size
+            val t = box.v0 * size
+            val w = box.widthU * size
+            val h = box.heightV * size
             sb.append(
                 String.format(
                     java.util.Locale.US,
@@ -258,7 +264,7 @@ object SvgAtlasRenderer {
             }
         }
 
-        for (slot in AtlasPartSlot.entries) {
+        for (slot in activeSlots) {
             val placement = config.placementFor(slot)
             if (!placement.visible) continue
             val rawSvg = partSvgStringsBySlot[slot] ?: placement.svgInline ?: continue
@@ -280,15 +286,18 @@ object SvgAtlasRenderer {
                 "0 0 256 256"
             }
 
-            val l = slot.u0 * size
-            val t = slot.v0 * size
-            val w = slot.widthU * size
-            val h = slot.heightV * size
+            val box = com.example.model.AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+            val slotTagId = com.example.model.AtlasSchemaEngine.slotIdForSchema(slot, schema)
+            val l = box.u0 * size
+            val t = box.v0 * size
+            val w = box.widthU * size
+            val h = box.heightV * size
             val cx = l + w * 0.5f + placement.offsetX * w
             val cy = t + h * 0.5f + placement.offsetY * h
             val sc = placement.scale.coerceIn(0.25f, 2.8f)
 
-            sb.append("  <g id=\"slot_${slot.id}\" clip-path=\"url(#clip_${slot.id})\">\n")
+            // Do-Not-Undo invariant: transform is ALWAYS on inner <g>, NEVER on <g id="slot_...">
+            sb.append("  <g id=\"$slotTagId\" clip-path=\"url(#clip_${slot.id})\">\n")
             sb.append(
                 String.format(
                     java.util.Locale.US,
