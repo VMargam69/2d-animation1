@@ -49,6 +49,17 @@ object SpriteAtlasRigRenderer {
         // Quantized brightness ColorMatrixColorFilter pool (0.60f..1.40f in 0.02f steps -> 41 slots, zero per-frame alloc)
         val brightnessFilters = arrayOfNulls<ColorMatrixColorFilter>(41)
         val brightnessMatrix = ColorMatrix()
+        var lastTintColor: Int? = null
+        var cachedTintFilter: PorterDuffColorFilter? = null
+
+        fun tintFilter(tintColor: Int?): PorterDuffColorFilter? {
+            if (tintColor == null) return null
+            if (lastTintColor != tintColor || cachedTintFilter == null) {
+                lastTintColor = tintColor
+                cachedTintFilter = PorterDuffColorFilter(tintColor, PorterDuff.Mode.SRC_ATOP)
+            }
+            return cachedTintFilter
+        }
 
         fun brightnessFilter(brightness: Float): ColorMatrixColorFilter? {
             if (kotlin.math.abs(brightness - 1f) < 0.01f) return null
@@ -107,11 +118,7 @@ object SpriteAtlasRigRenderer {
         val scratch = scratchLocal.get()!!
         val paint = scratch.bmpPaint
         paint.alpha = alphaInt
-        val baseTintFilter = if (tintOverlayColor != null) {
-            PorterDuffColorFilter(tintOverlayColor, PorterDuff.Mode.SRC_ATOP)
-        } else {
-            null
-        }
+        val baseTintFilter = scratch.tintFilter(tintOverlayColor)
         paint.colorFilter = baseTintFilter
 
         val effectiveOrientation = orientation ?: poseTemplate.defaultOrientation
@@ -541,16 +548,16 @@ object SpriteAtlasRigRenderer {
 
             val eyeY = -22.2f * s + eyeOffsetYFit + eyeWhiteTx.dy * headBoxH
             val eyeParallaxX = eyeWhiteTx.dx * headBoxW
-            val eyeOffsets = when {
-                isSide -> listOf(faceShiftX + eyeParallaxX)
-                isThreeQuarterFront -> listOf(
-                    -6.5f * s - eyeGapFit + faceShiftX + eyeParallaxX,
-                    13.5f * s + eyeGapFit + faceShiftX + eyeParallaxX
-                )
-                else -> listOf(
-                    -11.5f * s - eyeGapFit + eyeParallaxX,
-                    11.5f * s + eyeGapFit + eyeParallaxX
-                )
+            val eyeCount = if (isSide) 1 else 2
+            val eyeX0 = when {
+                isSide -> faceShiftX + eyeParallaxX
+                isThreeQuarterFront -> -6.5f * s - eyeGapFit + faceShiftX + eyeParallaxX
+                else -> -11.5f * s - eyeGapFit + eyeParallaxX
+            }
+            val eyeX1 = when {
+                isSide -> eyeX0
+                isThreeQuarterFront -> 13.5f * s + eyeGapFit + faceShiftX + eyeParallaxX
+                else -> 11.5f * s + eyeGapFit + eyeParallaxX
             }
 
             if (!skipFaceOverlays && !isBackView) {
@@ -561,7 +568,8 @@ object SpriteAtlasRigRenderer {
                 val hasAnyEyeSlice = eyeWhite != null || eyeball != null || eyelid != null
 
                 if (hasAnyEyeSlice) {
-                    eyeOffsets.forEachIndexed { idx, ex ->
+                    for (idx in 0 until eyeCount) {
+                        val ex = if (idx == 0) eyeX0 else eyeX1
                         val isRightEye = idx == 1 || (isSide && idx == 0)
                         val eyeClosed = when {
                             blinkOverride != null -> blinkOverride
@@ -651,12 +659,12 @@ object SpriteAtlasRigRenderer {
 
             // Animated Tears FX anchored beneath Sprite Atlas eye coordinates (works even when faceBakedInHead is true!)
             if (!isBackView && tearsConfig.isActive) {
-                val tearAnchors = eyeOffsets.mapIndexed { idx, ex ->
-                    val sideSign = if (isSide) 1f else if (idx == 0) -1f else 1f
-                    ClipVisualFxEngine.TearEyeAnchor(
-                        x = ex,
-                        y = eyeY + 5.0f * s,
-                        sideSign = sideSign
+                val tearAnchors = if (isSide) {
+                    listOf(ClipVisualFxEngine.TearEyeAnchor(x = eyeX0, y = eyeY + 5.0f * s, sideSign = 1f))
+                } else {
+                    listOf(
+                        ClipVisualFxEngine.TearEyeAnchor(x = eyeX0, y = eyeY + 5.0f * s, sideSign = -1f),
+                        ClipVisualFxEngine.TearEyeAnchor(x = eyeX1, y = eyeY + 5.0f * s, sideSign = 1f)
                     )
                 }
                 ClipVisualFxEngine.drawTearsAtEyes(
@@ -697,14 +705,14 @@ object SpriteAtlasRigRenderer {
                         canvas.restore()
                     } else {
                         canvas.save()
-                        canvas.translate(eyeOffsets.first() + browExtraX, baseBrowY + leftLiftY)
+                        canvas.translate(eyeX0 + browExtraX, baseBrowY + leftLiftY)
                         canvas.rotate(leftTilt)
                         canvas.scale(browTx.scaleX, browTx.scaleY)
                         drawBitmapAnchored(canvas, browBmp, browW, browH, 0.50f, 0.50f, paint, scratch.dst)
                         canvas.restore()
 
                         canvas.save()
-                        canvas.translate(eyeOffsets.last() + browExtraX, baseBrowY + rightLiftY)
+                        canvas.translate(eyeX1 + browExtraX, baseBrowY + rightLiftY)
                         canvas.rotate(rightTilt)
                         canvas.scale(-browTx.scaleX, browTx.scaleY)
                         drawBitmapAnchored(canvas, browBmp, browW, browH, 0.50f, 0.50f, paint, scratch.dst)

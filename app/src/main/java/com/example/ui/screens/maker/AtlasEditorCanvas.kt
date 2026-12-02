@@ -1,9 +1,12 @@
 package com.example.ui.screens.maker
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -44,10 +47,45 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * Isolated, zero-recomposition live rig preview state holder.
+ * Slider drags in Rig Fit & Pose Test mutate these state holders directly so ONLY the active slider
+ * and the LiveRigPreviewPanel Canvas draw phase invalidate — NEVER recomposing CharacterMakerScreen
+ * or redrawing AtlasWorkspaceCanvas!
+ */
+@Stable
+class LiveRigPreviewState(
+    initialRigFit: RigFitConfig = RigFitConfig(),
+    initialShowJointGuides: Boolean = false
+) {
+    val rigFitState = mutableStateOf(initialRigFit)
+    val showJointGuidesState = mutableStateOf(initialShowJointGuides)
+    val poseTestOffsetsState = mutableStateOf(PoseKeyframeOffsets())
+    val leftHandDegState = mutableFloatStateOf(0f)
+    val rightHandDegState = mutableFloatStateOf(0f)
+
+    val hasActivePoseTest: Boolean
+        get() = poseTestOffsetsState.value.hasCustomOffsets ||
+            leftHandDegState.floatValue != 0f ||
+            rightHandDegState.floatValue != 0f
+
+    fun resetPoseTest() {
+        if (poseTestOffsetsState.value.hasCustomOffsets) {
+            poseTestOffsetsState.value = PoseKeyframeOffsets()
+        }
+        if (leftHandDegState.floatValue != 0f) {
+            leftHandDegState.floatValue = 0f
+        }
+        if (rightHandDegState.floatValue != 0f) {
+            rightHandDegState.floatValue = 0f
+        }
+    }
+}
+
+/**
  * Interactive Center Atlas Editor Canvas:
  * - Drag OFF: Pinch-zoom and pan the atlas workspace smoothly; tap a slot to select, tap outside to deselect.
  * - Drag ON: Drag, pinch-scale, and rotate the currently selected body part live; tap outside to deselect.
- * - Respects BG (reference character sheet), Chart (color-coded slot grid + pivot dots), and IMG (imported sheet).
+ * - Uses 1-draw-call BitmapShader checkerboard + cached offscreen sheet composite for 120fps pan/zoom.
  * - ZERO bitmap decoding inside DrawScope: all bitmaps are passed in pre-cached from Dispatchers.IO.
  */
 @Composable
@@ -106,6 +144,37 @@ fun AtlasWorkspaceCanvas(
         }
     }
 
+    // Pre-allocated 1-draw-call BitmapShader checkerboard (replaces 576 drawRect calls!)
+    val checkerResources = remember {
+        val tilePx = 32
+        val tileBmp = Bitmap.createBitmap(tilePx * 2, tilePx * 2, Bitmap.Config.ARGB_8888)
+        val c = AndroidCanvas(tileBmp)
+        val dark = Paint().apply { color = 0xFF141A24.toInt() }
+        val light = Paint().apply { color = 0xFF1C2432.toInt() }
+        c.drawRect(0f, 0f, tilePx.toFloat(), tilePx.toFloat(), dark)
+        c.drawRect(tilePx.toFloat(), tilePx.toFloat(), (tilePx * 2).toFloat(), (tilePx * 2).toFloat(), dark)
+        c.drawRect(tilePx.toFloat(), 0f, (tilePx * 2).toFloat(), tilePx.toFloat(), light)
+        c.drawRect(0f, tilePx.toFloat(), tilePx.toFloat(), (tilePx * 2).toFloat(), light)
+        val paint = Paint().apply {
+            shader = BitmapShader(tileBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        }
+        tileBmp to paint
+    }
+    val checkerPaint = checkerResources.second
+
+    // Reusable offscreen sheet composite bitmap for 1-draw-call GPU blitting during pan/zoom
+    val cachedSheetBitmap = remember {
+        Bitmap.createBitmap(768, 768, Bitmap.Config.ARGB_8888)
+    }
+    val cachedSheetCanvas = remember(cachedSheetBitmap) { AndroidCanvas(cachedSheetBitmap) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!checkerResources.first.isRecycled) checkerResources.first.recycle()
+            if (!cachedSheetBitmap.isRecycled) cachedSheetBitmap.recycle()
+        }
+    }
+
     // Pre-allocated scratch Paint/Rect objects (ZERO allocations inside Canvas draw loops)
     val bitmapPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val selPaint = remember {
@@ -129,8 +198,6 @@ fun AtlasWorkspaceCanvas(
             color = 0x5538BDF8
         }
     }
-    val checkerDarkPaint = remember { Paint().apply { color = 0xFF141A24.toInt() } }
-    val checkerLightPaint = remember { Paint().apply { color = 0xFF1C2432.toInt() } }
     val scratchSrcRect = remember { Rect() }
     val scratchDstRectF = remember { RectF() }
 
@@ -141,6 +208,129 @@ fun AtlasWorkspaceCanvas(
         }.toSet()
     }
     val selectedIsLocked = selectedSlot?.let { config.isSlotLocked(it) } == true
+
+    fun renderSheetInto(nc: AndroidCanvas, sheetSize: Float) {
+        nc.save()
+        nc.clipRect(0f, 0f, sheetSize, sheetSize)
+
+        // 1. 1-draw-call BitmapShader checkerboard backdrop (zero per-frame allocations)
+        nc.drawRect(0f, 0f, sheetSize, sheetSize, checkerPaint)
+
+        // 2. BG Reference character sheet guide (never included in ExportTex)
+        if (showBgGuide) {
+            SpriteAtlasEngine.drawReferenceGuideSheet(nc, sheetSize, sheetSize, config.poseTemplate, schema)
+        }
+
+        // 3. IMG Full imported sprite sheet preview (drawn per-slot respecting visibility & placement)
+        if (showImportedSheet && importedSheetBitmap != null && !importedSheetBitmap.isRecycled) {
+            for (slot in activeSlots) {
+                val placement = config.placementFor(slot)
+                if (!placement.visible) continue
+                if (partBitmapsBySlot[slot] != null) continue
+                val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+                val sl = box.u0 * sheetSize
+                val st = box.v0 * sheetSize
+                val sw = box.widthU * sheetSize
+                val sh = box.heightV * sheetSize
+                scratchSrcRect.set(
+                    (box.u0 * importedSheetBitmap.width).roundToInt().coerceIn(0, importedSheetBitmap.width - 1),
+                    (box.v0 * importedSheetBitmap.height).roundToInt().coerceIn(0, importedSheetBitmap.height - 1),
+                    (box.u1 * importedSheetBitmap.width).roundToInt().coerceIn(1, importedSheetBitmap.width),
+                    (box.v1 * importedSheetBitmap.height).roundToInt().coerceIn(1, importedSheetBitmap.height)
+                )
+                if (scratchSrcRect.width() > 0 && scratchSrcRect.height() > 0) {
+                    nc.save()
+                    nc.clipRect(sl, st, sl + sw, st + sh)
+                    nc.translate(sl + sw * 0.5f + placement.offsetX * sw, st + sh * 0.5f + placement.offsetY * sh)
+                    if (placement.rotationDeg != 0f) nc.rotate(placement.rotationDeg)
+                    val sc = placement.scale.coerceIn(0.2f, 3.0f)
+                    if (sc != 1f) nc.scale(sc, sc)
+                    scratchDstRectF.set(-sw * 0.5f, -sh * 0.5f, sw * 0.5f, sh * 0.5f)
+                    nc.drawBitmap(importedSheetBitmap, scratchSrcRect, scratchDstRectF, bitmapPaint)
+                    nc.restore()
+                }
+            }
+        }
+
+        // 4. Individual imported body part PNGs / SVGs
+        for (slot in activeSlots) {
+            val placement = config.placementFor(slot)
+            if (!placement.visible) continue
+            val bmp = partBitmapsBySlot[slot] ?: continue
+            if (bmp.isRecycled) continue
+            val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+            SpriteAtlasEngine.drawPlacedPartInSlot(
+                canvas = nc,
+                bitmap = bmp,
+                slotLeft = box.u0 * sheetSize,
+                slotTop = box.v0 * sheetSize,
+                slotW = box.widthU * sheetSize,
+                slotH = box.heightV * sheetSize,
+                placement = placement,
+                paint = bitmapPaint
+            )
+        }
+
+        // 5. Chart overlay (color-coded slots + joint/pivot dots)
+        if (showChartGrid) {
+            SpriteAtlasEngine.drawAtlasChartOverlay(
+                canvas = nc,
+                width = sheetSize,
+                height = sheetSize,
+                selectedSlot = selectedSlot,
+                loadedSlots = loadedSlots,
+                schema = schema,
+                customBoxes = config.slotBoxes
+            )
+        } else if (selectedSlot != null) {
+            val box = AtlasSchemaEngine.boxForSlot(selectedSlot, schema, config.slotBoxes)
+            selPaint.color = if (selectedIsLocked) 0xFFF59E0B.toInt() else android.graphics.Color.WHITE
+            nc.drawRect(
+                box.u0 * sheetSize,
+                box.v0 * sheetSize,
+                box.u1 * sheetSize,
+                box.v1 * sheetSize,
+                selPaint
+            )
+        }
+
+        // 5B. Lock badges on locked slots (UI only, never exported)
+        lockTxtPaint.textSize = (sheetSize * 0.015f).coerceIn(10f, 18f)
+        for (slot in activeSlots) {
+            if (config.isSlotLocked(slot)) {
+                val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
+                val rx = box.u1 * sheetSize - 11f
+                val ry = box.v0 * sheetSize + 11f
+                nc.drawCircle(rx, ry, 8.5f, lockBgPaint)
+                nc.drawText("L", rx, ry + lockTxtPaint.textSize * 0.36f, lockTxtPaint)
+            }
+        }
+
+        // Outer sheet frame border (UI only, never exported)
+        nc.drawRect(0f, 0f, sheetSize, sheetSize, outerBorderPaint)
+        nc.restore()
+    }
+
+    // Re-bake the 768x768 offscreen composite ONLY when sheet contents or overlays actually change (never on pan/zoom!)
+    val sheetCompositeVersion = remember(
+        importedSheetBitmap,
+        partBitmapsBySlot,
+        config.placements,
+        config.slotBoxes,
+        config.poseTemplate,
+        schema,
+        selectedSlot,
+        selectedIsLocked,
+        showBgGuide,
+        showChartGrid,
+        showImportedSheet
+    ) {
+        if (!cachedSheetBitmap.isRecycled) {
+            cachedSheetBitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+            renderSheetInto(cachedSheetCanvas, cachedSheetBitmap.width.toFloat())
+        }
+        System.nanoTime()
+    }
 
     Box(
         modifier = modifier
@@ -204,6 +394,7 @@ fun AtlasWorkspaceCanvas(
                     }
                 }
         ) {
+            if (sheetCompositeVersion == 0L) return@Canvas
             if (lastCanvasWidthPx != size.width || lastCanvasHeightPx != size.height) {
                 lastCanvasWidthPx = size.width
                 lastCanvasHeightPx = size.height
@@ -215,109 +406,20 @@ fun AtlasWorkspaceCanvas(
             val top = floatingTopInsetPx + (availH - sheetSize) * 0.5f + canvasPan.y
 
             drawIntoCanvas { composeCanvas ->
-                    val nc = composeCanvas.nativeCanvas
+                val nc = composeCanvas.nativeCanvas
+                if (canvasZoom <= 2.1f && !cachedSheetBitmap.isRecycled) {
+                    // Single ultra-fast GPU blit for 120fps pan/zoom & zero CPU overhead
+                    scratchDstRectF.set(left, top, left + sheetSize, top + sheetSize)
+                    nc.drawBitmap(cachedSheetBitmap, null, scratchDstRectF, bitmapPaint)
+                } else {
+                    // Deep zoom-in (>210%): live vector crisp rendering with zero-alloc overlays
                     nc.save()
                     nc.translate(left, top)
-                    nc.clipRect(0f, 0f, sheetSize, sheetSize)
-
-                    // 1. Transparency checkerboard backdrop (zero per-frame allocations)
-                    drawCheckerboard(nc, sheetSize, sheetSize, checkerDarkPaint, checkerLightPaint)
-
-                    // 2. BG Reference character sheet guide (never included in ExportTex)
-                    if (showBgGuide) {
-                        SpriteAtlasEngine.drawReferenceGuideSheet(nc, sheetSize, sheetSize, config.poseTemplate, schema)
-                    }
-
-                    // 3. IMG Full imported sprite sheet preview (drawn per-slot respecting visibility & placement)
-                    if (showImportedSheet && importedSheetBitmap != null && !importedSheetBitmap.isRecycled) {
-                        for (slot in activeSlots) {
-                            val placement = config.placementFor(slot)
-                            if (!placement.visible) continue
-                            if (partBitmapsBySlot[slot] != null) continue
-                            val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
-                            val sl = box.u0 * sheetSize
-                            val st = box.v0 * sheetSize
-                            val sw = box.widthU * sheetSize
-                            val sh = box.heightV * sheetSize
-                            scratchSrcRect.set(
-                                (box.u0 * importedSheetBitmap.width).roundToInt().coerceIn(0, importedSheetBitmap.width - 1),
-                                (box.v0 * importedSheetBitmap.height).roundToInt().coerceIn(0, importedSheetBitmap.height - 1),
-                                (box.u1 * importedSheetBitmap.width).roundToInt().coerceIn(1, importedSheetBitmap.width),
-                                (box.v1 * importedSheetBitmap.height).roundToInt().coerceIn(1, importedSheetBitmap.height)
-                            )
-                            if (scratchSrcRect.width() > 0 && scratchSrcRect.height() > 0) {
-                                nc.save()
-                                nc.clipRect(sl, st, sl + sw, st + sh)
-                                nc.translate(sl + sw * 0.5f + placement.offsetX * sw, st + sh * 0.5f + placement.offsetY * sh)
-                                nc.rotate(placement.rotationDeg)
-                                val sc = placement.scale.coerceIn(0.2f, 3.0f)
-                                nc.scale(sc, sc)
-                                scratchDstRectF.set(-sw * 0.5f, -sh * 0.5f, sw * 0.5f, sh * 0.5f)
-                                nc.drawBitmap(importedSheetBitmap, scratchSrcRect, scratchDstRectF, bitmapPaint)
-                                nc.restore()
-                            }
-                        }
-                    }
-
-                    // 4. Individual imported body part PNGs / SVGs
-                    for (slot in activeSlots) {
-                        val placement = config.placementFor(slot)
-                        if (!placement.visible) continue
-                        val bmp = partBitmapsBySlot[slot] ?: continue
-                        if (bmp.isRecycled) continue
-                        val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
-                        SpriteAtlasEngine.drawPlacedPartInSlot(
-                            canvas = nc,
-                            bitmap = bmp,
-                            slotLeft = box.u0 * sheetSize,
-                            slotTop = box.v0 * sheetSize,
-                            slotW = box.widthU * sheetSize,
-                            slotH = box.heightV * sheetSize,
-                            placement = placement,
-                            paint = bitmapPaint
-                        )
-                    }
-
-                    // 5. Chart overlay (color-coded slots + joint/pivot dots)
-                    if (showChartGrid) {
-                        SpriteAtlasEngine.drawAtlasChartOverlay(
-                            canvas = nc,
-                            width = sheetSize,
-                            height = sheetSize,
-                            selectedSlot = selectedSlot,
-                            loadedSlots = loadedSlots,
-                            schema = schema,
-                            customBoxes = config.slotBoxes
-                        )
-                    } else if (selectedSlot != null) {
-                        val box = AtlasSchemaEngine.boxForSlot(selectedSlot, schema, config.slotBoxes)
-                        selPaint.color = if (selectedIsLocked) 0xFFF59E0B.toInt() else android.graphics.Color.WHITE
-                        nc.drawRect(
-                            box.u0 * sheetSize,
-                            box.v0 * sheetSize,
-                            box.u1 * sheetSize,
-                            box.v1 * sheetSize,
-                            selPaint
-                        )
-                    }
-
-                    // 5B. Lock badges on locked slots (UI only, never exported)
-                    lockTxtPaint.textSize = (sheetSize * 0.015f).coerceIn(10f, 18f)
-                    for (slot in activeSlots) {
-                        if (config.isSlotLocked(slot)) {
-                            val box = AtlasSchemaEngine.boxForSlot(slot, schema, config.slotBoxes)
-                            val rx = box.u1 * sheetSize - 11f
-                            val ry = box.v0 * sheetSize + 11f
-                            nc.drawCircle(rx, ry, 8.5f, lockBgPaint)
-                            nc.drawText("L", rx, ry + lockTxtPaint.textSize * 0.36f, lockTxtPaint)
-                        }
-                    }
-
-                    // Outer sheet frame border (UI only, never exported)
-                    nc.drawRect(0f, 0f, sheetSize, sheetSize, outerBorderPaint)
+                    renderSheetInto(nc, sheetSize)
                     nc.restore()
                 }
             }
+        }
 
         // Card-free floating contextual slot pills (NO background card or box border behind them!)
         if (selectedSlot != null && hasFloatingActions) {
@@ -489,9 +591,9 @@ fun AtlasWorkspaceCanvas(
 /**
  * Live Rig Preview Canvas:
  * - Renders the assembled, animated sprite-atlas character in real time with Advance 2.5D enabled by default.
- * - Uses a continuous 60fps monotonic `withFrameNanos` clock (zero breathing/sway loop pops & instant animation switching).
- * - Responsive head-to-toe scaling (`min(w / 128, h / 212)`) so the character is always crisp and generously sized.
- * - Supports Play/Pause, Expand/Split Focus, Drag/Pinch zoom, and optional concentric ball-joint guide rings.
+ * - Reads animation clock, Rig Fit sliders, and Pose Test bone angles STRICTLY inside DrawScope
+ *   so dragging any slider causes ZERO Compose recompositions — locked 60fps butter-smooth response!
+ * - Responsive head-to-toe scaling (`min(w / 128, h / 212)`) + Play/Pause, Expand/Split, Drag/Pinch zoom.
  */
 @Composable
 fun LiveRigPreviewPanel(
@@ -500,6 +602,7 @@ fun LiveRigPreviewPanel(
     liveSlices: Map<AtlasPartSlot, Bitmap>,
     orientation: CharacterOrientation = poseTemplate.defaultOrientation,
     skipFaceOverlays: Boolean = false,
+    liveRigState: LiveRigPreviewState? = null,
     rigFit: RigFitConfig = RigFitConfig(),
     pseudo3D: Pseudo3DConfig = remember { Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO) },
     showJointDebugOverlay: Boolean = false,
@@ -514,16 +617,24 @@ fun LiveRigPreviewPanel(
     var previewZoom by remember { mutableFloatStateOf(1.0f) }
     var isPlaying by remember { mutableStateOf(true) }
     val elapsedSecState = remember { mutableFloatStateOf(0f) }
-    val hasPoseTest = poseTestOffsets.hasCustomOffsets || leftHandTestDeg != 0f || rightHandTestDeg != 0f
 
     val currentPlaying by rememberUpdatedState(isPlaying)
+    val currentTestAnim by rememberUpdatedState(testAnimation)
     LaunchedEffect(Unit) {
         var lastFrameNs = 0L
+        var accumDtNs = 0L
         while (true) {
             withFrameNanos { frameNs ->
                 if (lastFrameNs != 0L && currentPlaying) {
-                    val dtSec = ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    elapsedSecState.floatValue += dtSec
+                    val deltaNs = (frameNs - lastFrameNs).coerceIn(0L, 50_000_000L)
+                    // Smart frame pacing: 30fps on subtle Idle to leave maximum CPU/GPU headroom for touch drags,
+                    // full 60fps on active locomotion/action animations!
+                    val minStepNs = if (currentTestAnim == MakerTestAnimation.IDLE) 33_000_000L else 15_000_000L
+                    accumDtNs += deltaNs
+                    if (accumDtNs >= minStepNs) {
+                        elapsedSecState.floatValue += accumDtNs / 1_000_000_000f
+                        accumDtNs = 0L
+                    }
                 }
                 lastFrameNs = frameNs
             }
@@ -555,9 +666,18 @@ fun LiveRigPreviewPanel(
                     }
                 }
         ) {
-            // Read monotonic animation clock strictly inside DrawScope -> ZERO Compose recompositions/sec!
+            // Read clock + Rig Fit + Pose Test strictly inside DrawScope -> ZERO Compose recompositions!
             val timeSec = elapsedSecState.floatValue
             val phase = ((timeSec / cycleSec) % 1f + 1f) % 1f
+            val activeRigFit = liveRigState?.rigFitState?.value ?: rigFit
+            val activeShowGuides = liveRigState?.showJointGuidesState?.value ?: showJointDebugOverlay
+            val activePoseOffsets = liveRigState?.poseTestOffsetsState?.value ?: poseTestOffsets
+            val activeLeftHandDeg = liveRigState?.leftHandDegState?.floatValue ?: leftHandTestDeg
+            val activeRightHandDeg = liveRigState?.rightHandDegState?.floatValue ?: rightHandTestDeg
+            val hasPoseTest = activePoseOffsets.hasCustomOffsets ||
+                activeLeftHandDeg != 0f ||
+                activeRightHandDeg != 0f
+
             val isRun = testAnimation.preset == AnimationPresetType.RUNNING ||
                 testAnimation.preset == AnimationPresetType.JOGGING
             val effectivePseudo3D = if (pseudo3D.isActive) {
@@ -582,7 +702,7 @@ fun LiveRigPreviewPanel(
                     phase = phase,
                     orientation = orientation
                 )
-                val posed = basePose.withOffsets(poseTestOffsets, testAnimation.expression, swayDeg = 0f)
+                val posed = basePose.withOffsets(activePoseOffsets, testAnimation.expression, swayDeg = 0f)
 
                 nc.save()
                 nc.translate(size.width * 0.5f + previewOffset.x, size.height * 0.54f + previewOffset.y)
@@ -607,71 +727,31 @@ fun LiveRigPreviewPanel(
                     phase = phase,
                     isRun = isRun,
                     timeSec = timeSec,
-                    rigFit = rigFit,
-                    showJointDebugOverlay = showJointDebugOverlay,
-                    leftHandDeg = leftHandTestDeg,
-                    rightHandDeg = rightHandTestDeg,
+                    rigFit = activeRigFit,
+                    showJointDebugOverlay = activeShowGuides,
+                    leftHandDeg = activeLeftHandDeg,
+                    rightHandDeg = activeRightHandDeg,
                     bypassFrontBackArmClamp = hasPoseTest
                 )
                 nc.restore()
             }
         }
 
-        // Top compact HUD: Play/Pause + Angle/Anim badge + Optional Expand/Split button
-        Row(
+        // Isolated top HUD badge (derivedStateOf prevents recomposing LiveRigPreviewPanel during bone drags)
+        LivePreviewTopHud(
+            isPlaying = isPlaying,
+            orientation = orientation,
+            testAnimation = testAnimation,
+            liveRigState = liveRigState,
+            fallbackHasPoseTest = poseTestOffsets.hasCustomOffsets || leftHandTestDeg != 0f || rightHandTestDeg != 0f,
+            isFullFocus = isFullFocus,
+            onTogglePlay = { isPlaying = !isPlaying },
+            onToggleFullFocus = onToggleFullFocus,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .padding(5.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val badgeAccent = when {
-                hasPoseTest -> AmberKeyframe
-                isPlaying -> EmeraldLayer
-                else -> AmberKeyframe
-            }
-            Surface(
-                onClick = { isPlaying = !isPlaying },
-                color = StudioObsidian.copy(alpha = 0.84f),
-                shape = RoundedCornerShape(7.dp),
-                border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.48f)),
-                modifier = Modifier.testTag("live_preview_play_pause_btn")
-            ) {
-                Text(
-                    text = if (hasPoseTest) {
-                        "${if (isPlaying) "▶" else "⏸"} Pose Test • ${orientation.shortLabel}"
-                    } else {
-                        "${if (isPlaying) "▶" else "⏸"} 2.5D • ${orientation.shortLabel} • ${testAnimation.displayName}"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = badgeAccent,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-
-            if (onToggleFullFocus != null) {
-                Surface(
-                    onClick = onToggleFullFocus,
-                    color = StudioObsidian.copy(alpha = 0.84f),
-                    shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("live_preview_expand_btn")
-                ) {
-                    Text(
-                        text = if (isFullFocus) "Split" else "Full",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ElectricCyan,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
+                .padding(5.dp)
+        )
 
         // Reset zoom/pan chip when zoomed
         if (previewOffset != Offset.Zero || previewZoom != 1f) {
@@ -693,26 +773,70 @@ fun LiveRigPreviewPanel(
     }
 }
 
-private fun drawCheckerboard(
-    canvas: android.graphics.Canvas,
-    width: Float,
-    height: Float,
-    dark: Paint,
-    light: Paint
+@Composable
+private fun LivePreviewTopHud(
+    isPlaying: Boolean,
+    orientation: CharacterOrientation,
+    testAnimation: MakerTestAnimation,
+    liveRigState: LiveRigPreviewState?,
+    fallbackHasPoseTest: Boolean,
+    isFullFocus: Boolean,
+    onTogglePlay: () -> Unit,
+    onToggleFullFocus: (() -> Unit)?,
+    modifier: Modifier = Modifier
 ) {
-    val tile = (min(width, height) / 24f).coerceIn(10f, 32f)
-    var row = 0
-    var y = 0f
-    while (y < height) {
-        var col = 0
-        var x = 0f
-        while (x < width) {
-            val paint = if ((row + col) % 2 == 0) dark else light
-            canvas.drawRect(x, y, min(x + tile, width), min(y + tile, height), paint)
-            x += tile
-            col++
+    val hasPoseTest by remember(liveRigState, fallbackHasPoseTest) {
+        derivedStateOf { liveRigState?.hasActivePoseTest ?: fallbackHasPoseTest }
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val badgeAccent = when {
+            hasPoseTest -> AmberKeyframe
+            isPlaying -> EmeraldLayer
+            else -> AmberKeyframe
         }
-        y += tile
-        row++
+        Surface(
+            onClick = onTogglePlay,
+            color = StudioObsidian.copy(alpha = 0.84f),
+            shape = RoundedCornerShape(7.dp),
+            border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.48f)),
+            modifier = Modifier.testTag("live_preview_play_pause_btn")
+        ) {
+            Text(
+                text = if (hasPoseTest) {
+                    "${if (isPlaying) "▶" else "⏸"} Pose Test • ${orientation.shortLabel}"
+                } else {
+                    "${if (isPlaying) "▶" else "⏸"} 2.5D • ${orientation.shortLabel} • ${testAnimation.displayName}"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = badgeAccent,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+
+        if (onToggleFullFocus != null) {
+            Surface(
+                onClick = onToggleFullFocus,
+                color = StudioObsidian.copy(alpha = 0.84f),
+                shape = RoundedCornerShape(7.dp),
+                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("live_preview_expand_btn")
+            ) {
+                Text(
+                    text = if (isFullFocus) "Split" else "Full",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ElectricCyan,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
     }
 }

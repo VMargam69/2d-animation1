@@ -24,6 +24,26 @@ data class AtlasValidationResult(
  */
 object SpriteAtlasEngine {
 
+    private class OverlayScratch {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val pivotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val pivotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.WHITE
+        }
+        val rect = RectF()
+    }
+
+    private val overlayScratchLocal = ThreadLocal.withInitial { OverlayScratch() }
+
     fun validateAtlasDimensions(width: Int, height: Int): AtlasValidationResult {
         if (width <= 0 || height <= 0) {
             return AtlasValidationResult(
@@ -254,14 +274,12 @@ object SpriteAtlasEngine {
         pose: AtlasPoseTemplate,
         schema: AtlasSchemaType = AtlasSchemaType.OFFICIAL_FC_30
     ) {
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            strokeWidth = (min(width, height) * 0.0028f).coerceAtLeast(1.4f)
-            color = 0x5594A3B8
-        }
+        val scratch = overlayScratchLocal.get()!!
+        val fill = scratch.fill
+        val stroke = scratch.stroke
+        val rect = scratch.rect
+        stroke.strokeWidth = (min(width, height) * 0.0028f).coerceAtLeast(1.4f)
+        stroke.color = 0x5594A3B8
 
         val skinGuide = 0x35F2C6A0
         val suitGuide = 0x3538BDF8
@@ -292,56 +310,62 @@ object SpriteAtlasEngine {
                 AtlasPartSlot.HEAD -> {
                     fill.color = if (isBackPose) hairGuide else skinGuide
                     val rad = min(sw, sh) * 0.34f
-                    val headRect = RectF(cx - rad * 0.88f, cy - rad, cx + rad * 0.88f, cy + rad)
-                    canvas.drawOval(headRect, fill)
-                    canvas.drawOval(headRect, stroke)
+                    rect.set(cx - rad * 0.88f, cy - rad, cx + rad * 0.88f, cy + rad)
+                    canvas.drawOval(rect, fill)
+                    canvas.drawOval(rect, stroke)
                     if (!isBackPose) {
                         canvas.drawLine(cx + sw * xBias, cy - rad * 0.9f, cx + sw * xBias, cy + rad * 0.9f, stroke)
                     }
                 }
                 AtlasPartSlot.NECK -> {
                     fill.color = skinGuide
-                    val rect = RectF(cx - sw * 0.28f, t + sh * 0.14f, cx + sw * 0.28f, b - sh * 0.14f)
+                    rect.set(cx - sw * 0.28f, t + sh * 0.14f, cx + sw * 0.28f, b - sh * 0.14f)
                     canvas.drawRoundRect(rect, sw * 0.18f, sw * 0.18f, fill)
                     canvas.drawRoundRect(rect, sw * 0.18f, sw * 0.18f, stroke)
                 }
                 AtlasPartSlot.EAR -> {
                     fill.color = skinGuide
                     val rad = min(sw, sh) * 0.30f
-                    canvas.drawOval(RectF(cx - rad * 0.72f, cy - rad, cx + rad * 0.72f, cy + rad), fill)
-                    canvas.drawOval(RectF(cx - rad * 0.72f, cy - rad, cx + rad * 0.72f, cy + rad), stroke)
+                    rect.set(cx - rad * 0.72f, cy - rad, cx + rad * 0.72f, cy + rad)
+                    canvas.drawOval(rect, fill)
+                    canvas.drawOval(rect, stroke)
                 }
                 AtlasPartSlot.HAIR_FRONT -> {
                     fill.color = hairGuide
                     val rad = min(sw, sh) * 0.36f
-                    canvas.drawArc(RectF(cx - rad, cy - rad, cx + rad, cy + rad * 0.45f), 180f, 180f, true, fill)
-                    canvas.drawArc(RectF(cx - rad, cy - rad, cx + rad, cy + rad * 0.45f), 180f, 180f, false, stroke)
+                    rect.set(cx - rad, cy - rad, cx + rad, cy + rad * 0.45f)
+                    canvas.drawArc(rect, 180f, 180f, true, fill)
+                    canvas.drawArc(rect, 180f, 180f, false, stroke)
                 }
                 AtlasPartSlot.HAIR_BACK -> {
                     fill.color = hairGuide
                     val rad = min(sw, sh) * 0.37f
-                    canvas.drawRoundRect(RectF(cx - rad, cy - rad * 0.85f, cx + rad, cy + rad * 0.95f), rad * 0.6f, rad * 0.6f, fill)
-                    canvas.drawRoundRect(RectF(cx - rad, cy - rad * 0.85f, cx + rad, cy + rad * 0.95f), rad * 0.6f, rad * 0.6f, stroke)
+                    rect.set(cx - rad, cy - rad * 0.85f, cx + rad, cy + rad * 0.95f)
+                    canvas.drawRoundRect(rect, rad * 0.6f, rad * 0.6f, fill)
+                    canvas.drawRoundRect(rect, rad * 0.6f, rad * 0.6f, stroke)
                 }
                 AtlasPartSlot.CHEST_BODY -> {
                     fill.color = suitGuide
                     val bodyW = if (pose == AtlasPoseTemplate.SIDE) sw * 0.42f else sw * 0.58f
-                    val bodyRect = RectF(cx - bodyW * 0.5f, t + sh * 0.16f, cx + bodyW * 0.5f, b - sh * 0.14f)
-                    canvas.drawRoundRect(bodyRect, sw * 0.12f, sw * 0.12f, fill)
-                    canvas.drawRoundRect(bodyRect, sw * 0.12f, sw * 0.12f, stroke)
+                    rect.set(cx - bodyW * 0.5f, t + sh * 0.16f, cx + bodyW * 0.5f, b - sh * 0.14f)
+                    canvas.drawRoundRect(rect, sw * 0.12f, sw * 0.12f, fill)
+                    canvas.drawRoundRect(rect, sw * 0.12f, sw * 0.12f, stroke)
                 }
                 AtlasPartSlot.EYE_WHITE -> {
                     fill.color = 0x35FFFFFF
-                    canvas.drawOval(RectF(cx - sw * 0.32f, cy - sh * 0.24f, cx + sw * 0.32f, cy + sh * 0.24f), fill)
-                    canvas.drawOval(RectF(cx - sw * 0.32f, cy - sh * 0.24f, cx + sw * 0.32f, cy + sh * 0.24f), stroke)
+                    rect.set(cx - sw * 0.32f, cy - sh * 0.24f, cx + sw * 0.32f, cy + sh * 0.24f)
+                    canvas.drawOval(rect, fill)
+                    canvas.drawOval(rect, stroke)
                 }
                 AtlasPartSlot.EYEBALL -> {
                     fill.color = 0x5522D3EE
-                    canvas.drawCircle(cx, cy, min(sw, sh) * 0.25f, fill)
-                    canvas.drawCircle(cx, cy, min(sw, sh) * 0.25f, stroke)
+                    val rad = min(sw, sh) * 0.25f
+                    canvas.drawCircle(cx, cy, rad, fill)
+                    canvas.drawCircle(cx, cy, rad, stroke)
                 }
                 AtlasPartSlot.EYELID -> {
-                    canvas.drawArc(RectF(cx - sw * 0.32f, cy - sh * 0.22f, cx + sw * 0.32f, cy + sh * 0.22f), 190f, 160f, false, stroke)
+                    rect.set(cx - sw * 0.32f, cy - sh * 0.22f, cx + sw * 0.32f, cy + sh * 0.22f)
+                    canvas.drawArc(rect, 190f, 160f, false, stroke)
                 }
                 AtlasPartSlot.BROW_IDLE, AtlasPartSlot.BROW_HAPPY, AtlasPartSlot.BROW_ANGRY, AtlasPartSlot.BROW_SCARED -> {
                     val slope = when (slot) {
@@ -354,31 +378,33 @@ object SpriteAtlasEngine {
                 AtlasPartSlot.LIP_IDLE, AtlasPartSlot.LIP_HAPPY, AtlasPartSlot.LIP_SCARED, AtlasPartSlot.LIP_ANGRY, AtlasPartSlot.LIP_SHOCKED -> {
                     fill.color = accentGuide
                     val mh = if (slot == AtlasPartSlot.LIP_SHOCKED || slot == AtlasPartSlot.LIP_HAPPY) sh * 0.26f else sh * 0.14f
-                    canvas.drawOval(RectF(cx - sw * 0.28f, cy - mh, cx + sw * 0.28f, cy + mh), fill)
-                    canvas.drawOval(RectF(cx - sw * 0.28f, cy - mh, cx + sw * 0.28f, cy + mh), stroke)
+                    rect.set(cx - sw * 0.28f, cy - mh, cx + sw * 0.28f, cy + mh)
+                    canvas.drawOval(rect, fill)
+                    canvas.drawOval(rect, stroke)
                 }
                 AtlasPartSlot.ACCESSORY, AtlasPartSlot.ACCESSORY_BODY -> {
                     fill.color = 0x35FACC15
-                    canvas.drawRoundRect(RectF(cx - sw * 0.34f, cy - sh * 0.26f, cx + sw * 0.34f, cy + sh * 0.26f), 10f, 10f, fill)
-                    canvas.drawRoundRect(RectF(cx - sw * 0.34f, cy - sh * 0.26f, cx + sw * 0.34f, cy + sh * 0.26f), 10f, 10f, stroke)
+                    rect.set(cx - sw * 0.34f, cy - sh * 0.26f, cx + sw * 0.34f, cy + sh * 0.26f)
+                    canvas.drawRoundRect(rect, 10f, 10f, fill)
+                    canvas.drawRoundRect(rect, 10f, 10f, stroke)
                 }
                 AtlasPartSlot.L_UPPER_ARM, AtlasPartSlot.L_LOWER_ARM,
                 AtlasPartSlot.R_UPPER_ARM, AtlasPartSlot.R_LOWER_ARM -> {
                     fill.color = if (slot.name.contains("UPPER")) suitGuide else skinGuide
-                    val rect = RectF(cx - sw * 0.28f, t + sh * 0.10f, cx + sw * 0.28f, b - sh * 0.10f)
+                    rect.set(cx - sw * 0.28f, t + sh * 0.10f, cx + sw * 0.28f, b - sh * 0.10f)
                     canvas.drawRoundRect(rect, sw * 0.25f, sw * 0.25f, fill)
                     canvas.drawRoundRect(rect, sw * 0.25f, sw * 0.25f, stroke)
                 }
                 AtlasPartSlot.L_UPPER_LEG, AtlasPartSlot.L_LOWER_LEG,
                 AtlasPartSlot.R_UPPER_LEG, AtlasPartSlot.R_LOWER_LEG -> {
                     fill.color = legGuide
-                    val rect = RectF(cx - sw * 0.30f, t + sh * 0.10f, cx + sw * 0.30f, b - sh * 0.10f)
+                    rect.set(cx - sw * 0.30f, t + sh * 0.10f, cx + sw * 0.30f, b - sh * 0.10f)
                     canvas.drawRoundRect(rect, sw * 0.24f, sw * 0.24f, fill)
                     canvas.drawRoundRect(rect, sw * 0.24f, sw * 0.24f, stroke)
                 }
                 AtlasPartSlot.R_FOOT, AtlasPartSlot.L_FOOT -> {
                     fill.color = accentGuide
-                    val rect = RectF(cx - sw * 0.36f, cy - sh * 0.20f, cx + sw * 0.36f, cy + sh * 0.22f)
+                    rect.set(cx - sw * 0.36f, cy - sh * 0.20f, cx + sw * 0.36f, cy + sh * 0.22f)
                     canvas.drawRoundRect(rect, sh * 0.16f, sh * 0.16f, fill)
                     canvas.drawRoundRect(rect, sh * 0.16f, sh * 0.16f, stroke)
                 }
@@ -395,6 +421,7 @@ object SpriteAtlasEngine {
 
     /**
      * Draws color-coded slot boxes, short slot codes, and joint/pivot alignment dots when Chart is ON.
+     * Zero per-frame Paint, Typeface, or RectF allocations.
      */
     fun drawAtlasChartOverlay(
         canvas: Canvas,
@@ -406,31 +433,36 @@ object SpriteAtlasEngine {
         customBoxes: Map<String, AtlasSlotBox> = emptyMap()
     ) {
         val minDim = min(width, height).coerceAtLeast(1f)
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = (minDim * 0.017f).coerceIn(9f, 22f)
-        }
-        val pivotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val pivotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = (minDim * 0.0022f).coerceAtLeast(1.2f)
-            color = Color.WHITE
-        }
+        val scratch = overlayScratchLocal.get()!!
+        val borderPaint = scratch.stroke
+        val fillPaint = scratch.fill
+        val textPaint = scratch.text
+        val pivotPaint = scratch.pivotFill
+        val pivotRing = scratch.pivotRing
+        val rect = scratch.rect
+
+        textPaint.textSize = (minDim * 0.017f).coerceIn(9f, 22f)
+        pivotRing.strokeWidth = (minDim * 0.0022f).coerceAtLeast(1.2f)
+        val dotR = (minDim * 0.0055f).coerceIn(3f, 7f)
+        val cross = dotR * 1.9f
+        val selBorderW = (minDim * 0.0045f).coerceAtLeast(2.4f)
+        val normBorderW = (minDim * 0.0020f).coerceAtLeast(1.1f)
 
         for (slot in AtlasSchemaEngine.slotsForSchema(schema)) {
             val isSelected = slot == selectedSlot
             val isLoaded = slot in loadedSlots
             val color = ProceduralRigRenderer.parseColorSafe(slot.guideColorHex, 0xFF38BDF8.toInt())
             val box = AtlasSchemaEngine.boxForSlot(slot, schema, customBoxes)
-            val rect = RectF(box.u0 * width, box.v0 * height, box.u1 * width, box.v1 * height)
+            rect.set(box.u0 * width, box.v0 * height, box.u1 * width, box.v1 * height)
 
-            fillPaint.color = Color.argb(if (isSelected) 48 else if (isLoaded) 18 else 24, Color.red(color), Color.green(color), Color.blue(color))
+            val rC = Color.red(color)
+            val gC = Color.green(color)
+            val bC = Color.blue(color)
+            fillPaint.color = Color.argb(if (isSelected) 48 else if (isLoaded) 18 else 24, rC, gC, bC)
             canvas.drawRect(rect, fillPaint)
 
-            borderPaint.color = if (isSelected) Color.WHITE else Color.argb(215, Color.red(color), Color.green(color), Color.blue(color))
-            borderPaint.strokeWidth = if (isSelected) (minDim * 0.0045f).coerceAtLeast(2.4f) else (minDim * 0.0020f).coerceAtLeast(1.1f)
+            borderPaint.color = if (isSelected) Color.WHITE else Color.argb(215, rC, gC, bC)
+            borderPaint.strokeWidth = if (isSelected) selBorderW else normBorderW
             canvas.drawRect(rect, borderPaint)
 
             textPaint.color = if (isSelected) Color.WHITE else color
@@ -438,8 +470,6 @@ object SpriteAtlasEngine {
 
             val px = rect.left + rect.width() * slot.pivotU
             val py = rect.top + rect.height() * slot.pivotV
-            val dotR = (minDim * 0.0055f).coerceIn(3f, 7f)
-            val cross = dotR * 1.9f
             pivotPaint.color = if (isSelected) 0xFFFACC15.toInt() else color
             canvas.drawLine(px - cross, py, px + cross, py, pivotRing)
             canvas.drawLine(px, py - cross, px, py + cross, pivotRing)

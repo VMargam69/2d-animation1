@@ -116,10 +116,12 @@ fun CharacterMakerScreen(
     var previewFullFocus by remember { mutableStateOf(false) }
     var bodyPartsExpanded by remember { mutableStateOf(true) }
     var bottomDockMode by remember { mutableStateOf(MakerBottomDockMode.BODY_PARTS) }
-    var showJointDebugOverlay by remember { mutableStateOf(false) }
-    var poseTestOffsets by remember { mutableStateOf(PoseKeyframeOffsets()) }
-    var leftHandTestDeg by remember { mutableFloatStateOf(0f) }
-    var rightHandTestDeg by remember { mutableFloatStateOf(0f) }
+    val liveRigState = remember { LiveRigPreviewState(initialRigFit = config.rigFit) }
+    LaunchedEffect(config.rigFit) {
+        if (liveRigState.rigFitState.value != config.rigFit) {
+            liveRigState.rigFitState.value = config.rigFit
+        }
+    }
     var showCodeDialog by remember { mutableStateOf(false) }
     var showPngSlicer by remember { mutableStateOf(false) }
     var showAuditDialog by remember { mutableStateOf(false) }
@@ -473,7 +475,7 @@ fun CharacterMakerScreen(
                 val cleanConfig = config.copy(
                     resolutionPx = resPx,
                     textureName = config.textureName.trim().ifBlank { "CustomHero" },
-                    rigFit = config.rigFit.sanitized()
+                    rigFit = liveRigState.rigFitState.value.sanitized()
                 )
                 val hasRasterPartOverrides = cleanConfig.placements.values.any {
                     !it.partImagePath.isNullOrBlank() && !SvgAtlasRenderer.isSvgPath(it.partImagePath)
@@ -1049,7 +1051,7 @@ fun CharacterMakerScreen(
     if (showPngSlicer) {
         PngAtlasSlicerScreen(
             characterName = config.textureName,
-            initialRigFit = config.rigFit,
+            initialRigFit = liveRigState.rigFitState.value,
             assetStorage = assetStorage,
             onLoadedIntoRig = { atlasPath, meta, poseTemplate ->
                 val targetOrient = poseTemplate.defaultOrientation
@@ -1260,15 +1262,17 @@ fun CharacterMakerScreen(
                 val toggleRigFitDockAction = {
                     if (bottomDockMode == MakerBottomDockMode.RIG_FIT) {
                         bottomDockMode = MakerBottomDockMode.BODY_PARTS
-                        showJointDebugOverlay = false
-                        poseTestOffsets = PoseKeyframeOffsets()
-                        leftHandTestDeg = 0f
-                        rightHandTestDeg = 0f
+                        liveRigState.showJointGuidesState.value = false
+                        liveRigState.resetPoseTest()
+                        val latestFit = liveRigState.rigFitState.value.sanitized()
+                        if (config.rigFit != latestFit) {
+                            config = config.copy(rigFit = latestFit)
+                        }
                     } else {
                         bottomDockMode = MakerBottomDockMode.RIG_FIT
                         previewEnabled = true
                         bodyPartsExpanded = true
-                        showJointDebugOverlay = true
+                        liveRigState.showJointGuidesState.value = true
                     }
                 }
                 val toggleRecolorDockAction = {
@@ -1278,10 +1282,8 @@ fun CharacterMakerScreen(
                         bottomDockMode = MakerBottomDockMode.RECOLOR
                         previewEnabled = true
                         bodyPartsExpanded = true
-                        showJointDebugOverlay = false
-                        poseTestOffsets = PoseKeyframeOffsets()
-                        leftHandTestDeg = 0f
-                        rightHandTestDeg = 0f
+                        liveRigState.showJointGuidesState.value = false
+                        liveRigState.resetPoseTest()
                     }
                 }
 
@@ -1304,11 +1306,7 @@ fun CharacterMakerScreen(
                                     liveSlices = livePreviewSlices,
                                     orientation = activeAngle,
                                     skipFaceOverlays = config.faceBakedInHead,
-                                    rigFit = config.rigFit,
-                                    showJointDebugOverlay = showJointDebugOverlay,
-                                    poseTestOffsets = poseTestOffsets,
-                                    leftHandTestDeg = leftHandTestDeg,
-                                    rightHandTestDeg = rightHandTestDeg,
+                                    liveRigState = liveRigState,
                                     isFullFocus = previewFullFocus,
                                     onToggleFullFocus = { previewFullFocus = !previewFullFocus },
                                     modifier = Modifier
@@ -1365,31 +1363,26 @@ fun CharacterMakerScreen(
                             when (bottomDockMode) {
                                 MakerBottomDockMode.RIG_FIT -> {
                                     RigFitInlineDock(
-                                        rigFit = config.rigFit,
+                                        liveRigState = liveRigState,
                                         schemaType = config.resolvedSchema,
-                                        showJointGuides = showJointDebugOverlay,
-                                        onToggleJointGuides = { showJointDebugOverlay = it },
-                                        onUpdateRigFit = { nextFit ->
-                                            config = config.copy(rigFit = nextFit.sanitized())
+                                        onCommitRigFit = { nextFit ->
+                                            val clean = nextFit.sanitized()
+                                            if (config.rigFit != clean) {
+                                                config = config.copy(rigFit = clean)
+                                            }
                                         },
                                         onSelectSchema = { nextSchema ->
                                             config = config.copy(schemaType = nextSchema.id)
                                             statusBanner = "Schema: ${nextSchema.displayName}"
                                         },
-                                        poseTestOffsets = poseTestOffsets,
-                                        leftHandTestDeg = leftHandTestDeg,
-                                        rightHandTestDeg = rightHandTestDeg,
-                                        onUpdatePoseTest = { nextPose, lHand, rHand ->
-                                            poseTestOffsets = nextPose
-                                            leftHandTestDeg = lHand
-                                            rightHandTestDeg = rHand
-                                        },
                                         onClose = {
                                             bottomDockMode = MakerBottomDockMode.BODY_PARTS
-                                            showJointDebugOverlay = false
-                                            poseTestOffsets = PoseKeyframeOffsets()
-                                            leftHandTestDeg = 0f
-                                            rightHandTestDeg = 0f
+                                            liveRigState.showJointGuidesState.value = false
+                                            liveRigState.resetPoseTest()
+                                            val latestFit = liveRigState.rigFitState.value.sanitized()
+                                            if (config.rigFit != latestFit) {
+                                                config = config.copy(rigFit = latestFit)
+                                            }
                                         },
                                         modifier = Modifier
                                             .width(292.dp)
@@ -1544,11 +1537,7 @@ fun CharacterMakerScreen(
                                     liveSlices = livePreviewSlices,
                                     orientation = activeAngle,
                                     skipFaceOverlays = config.faceBakedInHead,
-                                    rigFit = config.rigFit,
-                                    showJointDebugOverlay = showJointDebugOverlay,
-                                    poseTestOffsets = poseTestOffsets,
-                                    leftHandTestDeg = leftHandTestDeg,
-                                    rightHandTestDeg = rightHandTestDeg,
+                                    liveRigState = liveRigState,
                                     isFullFocus = previewFullFocus,
                                     onToggleFullFocus = { previewFullFocus = !previewFullFocus },
                                     modifier = Modifier
@@ -1657,31 +1646,26 @@ fun CharacterMakerScreen(
                         when (bottomDockMode) {
                             MakerBottomDockMode.RIG_FIT -> {
                                 RigFitInlineDock(
-                                    rigFit = config.rigFit,
+                                    liveRigState = liveRigState,
                                     schemaType = config.resolvedSchema,
-                                    showJointGuides = showJointDebugOverlay,
-                                    onToggleJointGuides = { showJointDebugOverlay = it },
-                                    onUpdateRigFit = { nextFit ->
-                                        config = config.copy(rigFit = nextFit.sanitized())
+                                    onCommitRigFit = { nextFit ->
+                                        val clean = nextFit.sanitized()
+                                        if (config.rigFit != clean) {
+                                            config = config.copy(rigFit = clean)
+                                        }
                                     },
                                     onSelectSchema = { nextSchema ->
                                         config = config.copy(schemaType = nextSchema.id)
                                         statusBanner = "Schema: ${nextSchema.displayName}"
                                     },
-                                    poseTestOffsets = poseTestOffsets,
-                                    leftHandTestDeg = leftHandTestDeg,
-                                    rightHandTestDeg = rightHandTestDeg,
-                                    onUpdatePoseTest = { nextPose, lHand, rHand ->
-                                        poseTestOffsets = nextPose
-                                        leftHandTestDeg = lHand
-                                        rightHandTestDeg = rHand
-                                    },
                                     onClose = {
                                         bottomDockMode = MakerBottomDockMode.BODY_PARTS
-                                        showJointDebugOverlay = false
-                                        poseTestOffsets = PoseKeyframeOffsets()
-                                        leftHandTestDeg = 0f
-                                        rightHandTestDeg = 0f
+                                        liveRigState.showJointGuidesState.value = false
+                                        liveRigState.resetPoseTest()
+                                        val latestFit = liveRigState.rigFitState.value.sanitized()
+                                        if (config.rigFit != latestFit) {
+                                            config = config.copy(rigFit = latestFit)
+                                        }
                                     },
                                     modifier = Modifier
                                         .weight(0.46f)

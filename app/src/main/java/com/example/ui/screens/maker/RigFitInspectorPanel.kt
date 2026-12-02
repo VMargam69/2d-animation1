@@ -4,8 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -114,22 +114,17 @@ private fun layerAccentColor(layerId: String): Color = when (layerId) {
 }
 
 /**
- * Non-blocking inline dock for Rig Fit, Concentric Ball-Joints, Live Bone Pose Tester & 8-Layer Z-Order.
- * Sits cleanly below (portrait) or beside (tablet) the live-animating Preview so every slider,
- * bone rotation, preset, joint seam toggle, and layer reorder is immediately visible on the character.
+ * Non-blocking, zero-recomposition inline dock for Rig Fit, Concentric Ball-Joints,
+ * Live Bone Pose Tester & 8-Layer Z-Order.
+ * Mutates [liveRigState] directly on drag so dragging ANY slider never recomposes CharacterMakerScreen
+ * or redraws AtlasWorkspaceCanvas — locked 60fps butter-smooth editing!
  */
 @Composable
 fun RigFitInlineDock(
-    rigFit: RigFitConfig,
+    liveRigState: LiveRigPreviewState,
     schemaType: AtlasSchemaType,
-    showJointGuides: Boolean,
-    onToggleJointGuides: (Boolean) -> Unit,
-    onUpdateRigFit: (RigFitConfig) -> Unit,
+    onCommitRigFit: (RigFitConfig) -> Unit,
     onSelectSchema: (AtlasSchemaType) -> Unit,
-    poseTestOffsets: PoseKeyframeOffsets = PoseKeyframeOffsets(),
-    leftHandTestDeg: Float = 0f,
-    rightHandTestDeg: Float = 0f,
-    onUpdatePoseTest: (PoseKeyframeOffsets, Float, Float) -> Unit = { _, _, _ -> },
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -176,9 +171,9 @@ fun RigFitInlineDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    // Live Joint Guides overlay toggle on Preview
+                    val showJointGuides = liveRigState.showJointGuidesState.value
                     Surface(
-                        onClick = { onToggleJointGuides(!showJointGuides) },
+                        onClick = { liveRigState.showJointGuidesState.value = !showJointGuides },
                         color = if (showJointGuides) ElectricCyanDim else StudioPanel,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, if (showJointGuides) ElectricCyan else StudioBorderSubtle),
@@ -208,8 +203,10 @@ fun RigFitInlineDock(
 
                     Surface(
                         onClick = {
-                            onUpdateRigFit(RigFitConfig())
-                            onUpdatePoseTest(PoseKeyframeOffsets(), 0f, 0f)
+                            val reset = RigFitConfig()
+                            liveRigState.rigFitState.value = reset
+                            liveRigState.resetPoseTest()
+                            onCommitRigFit(reset)
                         },
                         color = CoralPlayhead.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(8.dp),
@@ -232,7 +229,10 @@ fun RigFitInlineDock(
                     }
 
                     Surface(
-                        onClick = onClose,
+                        onClick = {
+                            onCommitRigFit(liveRigState.rigFitState.value.sanitized())
+                            onClose()
+                        },
                         color = ElectricCyan,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
@@ -255,14 +255,10 @@ fun RigFitInlineDock(
             }
 
             RigFitInspectorBody(
-                rigFit = rigFit,
+                liveRigState = liveRigState,
                 schemaType = schemaType,
-                onUpdateRigFit = onUpdateRigFit,
+                onCommitRigFit = onCommitRigFit,
                 onSelectSchema = onSelectSchema,
-                poseTestOffsets = poseTestOffsets,
-                leftHandTestDeg = leftHandTestDeg,
-                rightHandTestDeg = rightHandTestDeg,
-                onUpdatePoseTest = onUpdatePoseTest,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -272,8 +268,7 @@ fun RigFitInlineDock(
 }
 
 /**
- * Legacy modal wrapper preserved for compatibility; CharacterMakerScreen uses [RigFitInlineDock]
- * so users can watch Live Preview update without any dialog covering the character.
+ * Legacy modal wrapper preserved for compatibility; CharacterMakerScreen uses [RigFitInlineDock].
  */
 @Composable
 fun RigFitInspectorDialog(
@@ -283,8 +278,14 @@ fun RigFitInspectorDialog(
     onSelectSchema: (AtlasSchemaType) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val dialogState = remember { LiveRigPreviewState(initialRigFit = rigFit) }
+    LaunchedEffect(rigFit) { dialogState.rigFitState.value = rigFit }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            onUpdateRigFit(dialogState.rigFitState.value.sanitized())
+            onDismiss()
+        },
         containerColor = StudioPanel,
         title = {
             Row(
@@ -306,7 +307,11 @@ fun RigFitInspectorDialog(
                     )
                 }
                 TextButton(
-                    onClick = { onUpdateRigFit(RigFitConfig()) },
+                    onClick = {
+                        val reset = RigFitConfig()
+                        dialogState.rigFitState.value = reset
+                        onUpdateRigFit(reset)
+                    },
                     modifier = Modifier.testTag("rig_fit_reset_btn")
                 ) {
                     Text("Reset", color = CoralPlayhead, fontWeight = FontWeight.SemiBold)
@@ -315,9 +320,9 @@ fun RigFitInspectorDialog(
         },
         text = {
             RigFitInspectorBody(
-                rigFit = rigFit,
+                liveRigState = dialogState,
                 schemaType = schemaType,
-                onUpdateRigFit = onUpdateRigFit,
+                onCommitRigFit = onUpdateRigFit,
                 onSelectSchema = onSelectSchema,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -326,7 +331,10 @@ fun RigFitInspectorDialog(
         },
         confirmButton = {
             Button(
-                onClick = onDismiss,
+                onClick = {
+                    onUpdateRigFit(dialogState.rigFitState.value.sanitized())
+                    onDismiss()
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
                 modifier = Modifier.testTag("rig_fit_done_btn")
             ) {
@@ -338,26 +346,19 @@ fun RigFitInspectorDialog(
 
 @Composable
 private fun RigFitInspectorBody(
-    rigFit: RigFitConfig,
+    liveRigState: LiveRigPreviewState,
     schemaType: AtlasSchemaType,
-    onUpdateRigFit: (RigFitConfig) -> Unit,
+    onCommitRigFit: (RigFitConfig) -> Unit,
     onSelectSchema: (AtlasSchemaType) -> Unit,
-    poseTestOffsets: PoseKeyframeOffsets = PoseKeyframeOffsets(),
-    leftHandTestDeg: Float = 0f,
-    rightHandTestDeg: Float = 0f,
-    onUpdatePoseTest: (PoseKeyframeOffsets, Float, Float) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    val fit = rigFit.sanitized()
-    val currentLayers = fit.layerOrder ?: RigFitConfig.CANONICAL_LAYERS
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Joints & Face, 1 = Pose Test, 2 = Layers (8)
-    val hasActivePoseTest = poseTestOffsets.hasCustomOffsets || leftHandTestDeg != 0f || rightHandTestDeg != 0f
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // Compact single-row Sub-Tabs + Schema Switcher
+        // Compact single-row Sub-Tabs + Schema Switcher (derivedStateOf isolates active dot)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -372,11 +373,9 @@ private fun RigFitInspectorBody(
                 testTag = "rig_fit_tab_sliders",
                 onClick = { selectedTab = 0 }
             )
-            CompactDockTabPill(
-                label = if (hasActivePoseTest) "Pose Test •" else "Pose Test",
+            PoseTestTabPill(
+                liveRigState = liveRigState,
                 selected = selectedTab == 1,
-                accent = AmberKeyframe,
-                testTag = "rig_fit_tab_pose_test",
                 onClick = { selectedTab = 1 }
             )
             CompactDockTabPill(
@@ -403,486 +402,649 @@ private fun RigFitInspectorBody(
         }
 
         when (selectedTab) {
-            0 -> {
-                Column(
+            0 -> JointsAndFaceSubTab(
+                liveRigState = liveRigState,
+                onCommitRigFit = onCommitRigFit,
+                modifier = Modifier
+                    .weight(1f, fill = true)
+                    .fillMaxWidth()
+            )
+
+            1 -> PoseTestSubTab(
+                liveRigState = liveRigState,
+                modifier = Modifier
+                    .weight(1f, fill = true)
+                    .fillMaxWidth()
+            )
+
+            else -> LayersOrderSubTab(
+                liveRigState = liveRigState,
+                onCommitRigFit = onCommitRigFit,
+                modifier = Modifier
+                    .weight(1f, fill = true)
+                    .fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun PoseTestTabPill(
+    liveRigState: LiveRigPreviewState,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val hasActive by remember(liveRigState) { derivedStateOf { liveRigState.hasActivePoseTest } }
+    CompactDockTabPill(
+        label = if (hasActive) "Pose Test •" else "Pose Test",
+        selected = selected,
+        accent = AmberKeyframe,
+        testTag = "rig_fit_tab_pose_test",
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun JointsAndFaceSubTab(
+    liveRigState: LiveRigPreviewState,
+    onCommitRigFit: (RigFitConfig) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    fun updateFitLive(transform: (RigFitConfig) -> RigFitConfig) {
+        liveRigState.rigFitState.value = transform(liveRigState.rigFitState.value)
+    }
+
+    fun commitNow() {
+        onCommitRigFit(liveRigState.rigFitState.value.sanitized())
+    }
+
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // 1-Tap Presets
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            STUDIO_FIT_PRESETS.forEach { preset ->
+                Surface(
+                    onClick = {
+                        val next = preset.config.copy(layerOrder = liveRigState.rigFitState.value.layerOrder)
+                        liveRigState.rigFitState.value = next
+                        onCommitRigFit(next)
+                    },
+                    color = StudioPanel,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.48f)),
                     modifier = Modifier
-                        .weight(1f, fill = true)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .height(26.dp)
+                        .testTag("rig_fit_preset_${preset.id}")
                 ) {
-                    // 1-Tap Presets
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     ) {
-                        STUDIO_FIT_PRESETS.forEach { preset ->
-                            Surface(
-                                onClick = {
-                                    onUpdateRigFit(preset.config.copy(layerOrder = fit.layerOrder))
-                                },
-                                color = StudioPanel,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, EmeraldLayer.copy(alpha = 0.48f)),
-                                modifier = Modifier
-                                    .height(26.dp)
-                                    .testTag("rig_fit_preset_${preset.id}")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                ) {
-                                    Text(
-                                        text = preset.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = EmeraldLayer,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Compact Concentric Seam Toggle Pills
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RigFitCompactTogglePill(
-                            label = "Tuck Behind",
-                            checked = fit.tuckBehind,
-                            accent = ElectricCyan,
-                            testTag = "rig_fit_tuck_behind",
-                            onToggle = { onUpdateRigFit(fit.copy(tuckBehind = !fit.tuckBehind)) }
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldLayer,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
-                        RigFitCompactTogglePill(
-                            label = "Auto-Patch",
-                            checked = fit.autoPatch,
-                            accent = EmeraldLayer,
-                            testTag = "rig_fit_auto_patch",
-                            onToggle = { onUpdateRigFit(fit.copy(autoPatch = !fit.autoPatch)) }
-                        )
-                        RigFitCompactTogglePill(
-                            label = "Arms Over Torso",
-                            checked = fit.armsOverTorso,
-                            accent = AmberKeyframe,
-                            testTag = "rig_fit_arms_over_torso",
-                            onToggle = { onUpdateRigFit(fit.copy(armsOverTorso = !fit.armsOverTorso)) }
-                        )
-                    }
-
-                    // Body & Socket Alignment Card
-                    PoseGroupCard(
-                        title = "TORSO & CONCENTRIC SOCKETS",
-                        dotColor = ElectricCyan
-                    ) {
-                        RigFitSlimSliderRow("Joint Overlap", fit.overlap, -30f..35f, 0f, "px", ElectricCyan) {
-                            onUpdateRigFit(fit.copy(overlap = it))
-                        }
-                        RigFitSlimSliderRow("Neck Y", fit.neckY, -45f..45f, 0f, "px", ElectricCyan) {
-                            onUpdateRigFit(fit.copy(neckY = it))
-                        }
-                        RigFitSlimSliderRow("Shoulder X", fit.shoulderX, -35f..35f, 0f, "px", ElectricCyan) {
-                            onUpdateRigFit(fit.copy(shoulderX = it))
-                        }
-                        RigFitSlimSliderRow("Shoulder Y", fit.shoulderY, -35f..35f, 0f, "px", ElectricCyan) {
-                            onUpdateRigFit(fit.copy(shoulderY = it))
-                        }
-                        RigFitSlimSliderRow("Hip X", fit.hipX, -30f..30f, 0f, "px", ElectricCyan) {
-                            onUpdateRigFit(fit.copy(hipX = it))
-                        }
-                        RigFitSlimSliderRow("Hip Y", fit.hipY, -35f..35f, 0f, "px", ElectricCyan) {
-                            onUpdateRigFit(fit.copy(hipY = it))
-                        }
-                    }
-
-                    // Face Alignment Card
-                    PoseGroupCard(
-                        title = "FACE ALIGNMENT",
-                        dotColor = PinkLayer
-                    ) {
-                        RigFitSlimSliderRow("Eye Y", fit.eyeY, -45f..45f, 0f, "px", PinkLayer) {
-                            onUpdateRigFit(fit.copy(eyeY = it))
-                        }
-                        RigFitSlimSliderRow("Eye Gap", fit.eyeGap, -25f..25f, 0f, "px", PinkLayer) {
-                            onUpdateRigFit(fit.copy(eyeGap = it))
-                        }
-                        RigFitSlimSliderRow("Mouth Y", fit.mouthY, -45f..45f, 0f, "px", PinkLayer) {
-                            onUpdateRigFit(fit.copy(mouthY = it))
-                        }
-                        RigFitSlimSliderRow("Face Scale", fit.faceSc, 55f..165f, 100f, "%", PinkLayer) {
-                            onUpdateRigFit(fit.copy(faceSc = it))
-                        }
                     }
                 }
             }
+        }
 
-            1 -> {
-                // Live Bone Pose Tester — matches studio dark cards with green dots, slim tracks, amber thumbs & 0° boxes
-                Column(
+        // Compact Concentric Seam Toggle Pills (isolated reader so dragging sliders below doesn't recompose these!)
+        SeamTogglePillsRow(
+            liveRigState = liveRigState,
+            onCommitRigFit = onCommitRigFit
+        )
+
+        // Body & Socket Alignment Card
+        PoseGroupCard(
+            title = "TORSO & CONCENTRIC SOCKETS",
+            dotColor = ElectricCyan
+        ) {
+            RigFitSlimSliderRow(
+                label = "Joint Overlap",
+                valueProvider = { liveRigState.rigFitState.value.overlap },
+                range = -30f..35f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = ElectricCyan,
+                onValueChange = { v -> updateFitLive { it.copy(overlap = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Neck Y",
+                valueProvider = { liveRigState.rigFitState.value.neckY },
+                range = -45f..45f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = ElectricCyan,
+                onValueChange = { v -> updateFitLive { it.copy(neckY = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Shoulder X",
+                valueProvider = { liveRigState.rigFitState.value.shoulderX },
+                range = -35f..35f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = ElectricCyan,
+                onValueChange = { v -> updateFitLive { it.copy(shoulderX = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Shoulder Y",
+                valueProvider = { liveRigState.rigFitState.value.shoulderY },
+                range = -35f..35f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = ElectricCyan,
+                onValueChange = { v -> updateFitLive { it.copy(shoulderY = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Hip X",
+                valueProvider = { liveRigState.rigFitState.value.hipX },
+                range = -30f..30f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = ElectricCyan,
+                onValueChange = { v -> updateFitLive { it.copy(hipX = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Hip Y",
+                valueProvider = { liveRigState.rigFitState.value.hipY },
+                range = -35f..35f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = ElectricCyan,
+                onValueChange = { v -> updateFitLive { it.copy(hipY = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+        }
+
+        // Face Alignment Card
+        PoseGroupCard(
+            title = "FACE ALIGNMENT",
+            dotColor = PinkLayer
+        ) {
+            RigFitSlimSliderRow(
+                label = "Eye Y",
+                valueProvider = { liveRigState.rigFitState.value.eyeY },
+                range = -45f..45f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = PinkLayer,
+                onValueChange = { v -> updateFitLive { it.copy(eyeY = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Eye Gap",
+                valueProvider = { liveRigState.rigFitState.value.eyeGap },
+                range = -25f..25f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = PinkLayer,
+                onValueChange = { v -> updateFitLive { it.copy(eyeGap = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Mouth Y",
+                valueProvider = { liveRigState.rigFitState.value.mouthY },
+                range = -45f..45f,
+                defaultValue = 0f,
+                unit = "px",
+                accent = PinkLayer,
+                onValueChange = { v -> updateFitLive { it.copy(mouthY = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+            RigFitSlimSliderRow(
+                label = "Face Scale",
+                valueProvider = { liveRigState.rigFitState.value.faceSc },
+                range = 55f..165f,
+                defaultValue = 100f,
+                unit = "%",
+                accent = PinkLayer,
+                onValueChange = { v -> updateFitLive { it.copy(faceSc = v) } },
+                onValueChangeFinished = ::commitNow
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeamTogglePillsRow(
+    liveRigState: LiveRigPreviewState,
+    onCommitRigFit: (RigFitConfig) -> Unit
+) {
+    val tuckBehind by remember(liveRigState) { derivedStateOf { liveRigState.rigFitState.value.tuckBehind } }
+    val autoPatch by remember(liveRigState) { derivedStateOf { liveRigState.rigFitState.value.autoPatch } }
+    val armsOverTorso by remember(liveRigState) { derivedStateOf { liveRigState.rigFitState.value.armsOverTorso } }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RigFitCompactTogglePill(
+            label = "Tuck Behind",
+            checked = tuckBehind,
+            accent = ElectricCyan,
+            testTag = "rig_fit_tuck_behind",
+            onToggle = {
+                val next = liveRigState.rigFitState.value.copy(tuckBehind = !tuckBehind)
+                liveRigState.rigFitState.value = next
+                onCommitRigFit(next)
+            }
+        )
+        RigFitCompactTogglePill(
+            label = "Auto-Patch",
+            checked = autoPatch,
+            accent = EmeraldLayer,
+            testTag = "rig_fit_auto_patch",
+            onToggle = {
+                val next = liveRigState.rigFitState.value.copy(autoPatch = !autoPatch)
+                liveRigState.rigFitState.value = next
+                onCommitRigFit(next)
+            }
+        )
+        RigFitCompactTogglePill(
+            label = "Arms Over Torso",
+            checked = armsOverTorso,
+            accent = AmberKeyframe,
+            testTag = "rig_fit_arms_over_torso",
+            onToggle = {
+                val next = liveRigState.rigFitState.value.copy(armsOverTorso = !armsOverTorso)
+                liveRigState.rigFitState.value = next
+                onCommitRigFit(next)
+            }
+        )
+    }
+}
+
+@Composable
+private fun PoseTestSubTab(
+    liveRigState: LiveRigPreviewState,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        PoseTestHeaderBar(liveRigState = liveRigState)
+
+        // 1. HEAD & SPINE
+        PoseGroupCard(title = "HEAD & SPINE", dotColor = EmeraldLayer) {
+            BonePoseSliderBlock(
+                label = "Head",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.headNodOffset },
+                range = -45f..45f,
+                testTag = "pose_bone_head"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(headNodOffset = deg)
+            }
+            BonePoseSliderBlock(
+                label = "Torso",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.torsoTiltOffset },
+                range = -35f..35f,
+                testTag = "pose_bone_torso"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(torsoTiltOffset = deg)
+            }
+        }
+
+        // 2. RIGHT ARM CHAIN (PARENT -> CHILD)
+        PoseGroupCard(title = "RIGHT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
+            BonePoseSliderBlock(
+                label = "R_UpperArm",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.rightArmOffset },
+                range = -165f..165f,
+                testTag = "pose_bone_r_upper_arm"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightArmOffset = deg)
+            }
+            BonePoseSliderBlock(
+                label = "R_LowerArm",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.rightForearmOffset },
+                range = -150f..150f,
+                testTag = "pose_bone_r_lower_arm"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightForearmOffset = deg)
+            }
+            BonePoseSliderBlock(
+                label = "R_Hand",
+                valueProvider = { liveRigState.rightHandDegState.floatValue },
+                range = -90f..90f,
+                testTag = "pose_bone_r_hand"
+            ) { deg ->
+                liveRigState.rightHandDegState.floatValue = deg
+            }
+        }
+
+        // 3. LEFT ARM CHAIN (PARENT -> CHILD)
+        PoseGroupCard(title = "LEFT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
+            BonePoseSliderBlock(
+                label = "L_UpperArm",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.leftArmOffset },
+                range = -165f..165f,
+                testTag = "pose_bone_l_upper_arm"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftArmOffset = deg)
+            }
+            BonePoseSliderBlock(
+                label = "L_LowerArm",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.leftForearmOffset },
+                range = -150f..150f,
+                testTag = "pose_bone_l_lower_arm"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftForearmOffset = deg)
+            }
+            BonePoseSliderBlock(
+                label = "L_Hand",
+                valueProvider = { liveRigState.leftHandDegState.floatValue },
+                range = -90f..90f,
+                testTag = "pose_bone_l_hand"
+            ) { deg ->
+                liveRigState.leftHandDegState.floatValue = deg
+            }
+        }
+
+        // 4. RIGHT LEG CHAIN
+        PoseGroupCard(title = "RIGHT LEG CHAIN", dotColor = EmeraldLayer) {
+            BonePoseSliderBlock(
+                label = "R_UpperLeg",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.rightLegOffset },
+                range = -120f..120f,
+                testTag = "pose_bone_r_upper_leg"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightLegOffset = deg)
+            }
+            BonePoseSliderBlock(
+                label = "R_LowerLeg",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.rightKneeOffset },
+                range = -135f..135f,
+                testTag = "pose_bone_r_lower_leg"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightKneeOffset = deg)
+            }
+        }
+
+        // 5. LEFT LEG CHAIN
+        PoseGroupCard(title = "LEFT LEG CHAIN", dotColor = EmeraldLayer) {
+            BonePoseSliderBlock(
+                label = "L_UpperLeg",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.leftLegOffset },
+                range = -120f..120f,
+                testTag = "pose_bone_l_upper_leg"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftLegOffset = deg)
+            }
+            BonePoseSliderBlock(
+                label = "L_LowerLeg",
+                valueProvider = { liveRigState.poseTestOffsetsState.value.leftKneeOffset },
+                range = -135f..135f,
+                testTag = "pose_bone_l_lower_leg"
+            ) { deg ->
+                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftKneeOffset = deg)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PoseTestHeaderBar(liveRigState: LiveRigPreviewState) {
+    val hasActivePoseTest by remember(liveRigState) { derivedStateOf { liveRigState.hasActivePoseTest } }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Drag any bone • Tap ° badge to reset",
+            style = MaterialTheme.typography.labelSmall,
+            color = StudioTextSecondary
+        )
+        Surface(
+            onClick = { liveRigState.resetPoseTest() },
+            color = if (hasActivePoseTest) AmberKeyframe.copy(alpha = 0.20f) else StudioPanel,
+            shape = RoundedCornerShape(7.dp),
+            border = BorderStroke(1.dp, if (hasActivePoseTest) AmberKeyframe else StudioBorderSubtle),
+            modifier = Modifier
+                .height(25.dp)
+                .testTag("pose_test_zero_all_btn")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = "Zero all bone angles",
+                    tint = if (hasActivePoseTest) AmberKeyframe else StudioTextMuted,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "Zero All",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasActivePoseTest) AmberKeyframe else StudioTextSecondary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayersOrderSubTab(
+    liveRigState: LiveRigPreviewState,
+    onCommitRigFit: (RigFitConfig) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fit = liveRigState.rigFitState.value.sanitized()
+    val currentLayers = fit.layerOrder ?: RigFitConfig.CANONICAL_LAYERS
+
+    fun applyLayerOrder(nextOrder: List<String>?) {
+        val next = fit.copy(layerOrder = nextOrder)
+        liveRigState.rigFitState.value = next
+        onCommitRigFit(next)
+    }
+
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        // 1-Tap Layer Order Presets
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LAYER_ORDER_PRESETS.forEach { preset ->
+                val isSelected = if (preset.order == null) {
+                    fit.layerOrder == null
+                } else {
+                    fit.layerOrder == preset.order
+                }
+                Surface(
+                    onClick = { applyLayerOrder(preset.order) },
+                    color = if (isSelected) ElectricCyanDim else StudioPanel,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (isSelected) ElectricCyan else StudioBorderSubtle),
                     modifier = Modifier
-                        .weight(1f, fill = true)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                        .height(26.dp)
+                        .testTag(if (preset.id == "auto") "rig_fit_layer_auto_btn" else "rig_fit_layer_preset_${preset.id}")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     ) {
                         Text(
-                            text = "Drag any bone • Tap ° badge to reset",
+                            text = preset.label,
+                            color = if (isSelected) ElectricCyan else StudioTextSecondary,
                             style = MaterialTheme.typography.labelSmall,
-                            color = StudioTextSecondary
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
-                        Surface(
-                            onClick = { onUpdatePoseTest(PoseKeyframeOffsets(), 0f, 0f) },
-                            color = if (hasActivePoseTest) AmberKeyframe.copy(alpha = 0.20f) else StudioPanel,
-                            shape = RoundedCornerShape(7.dp),
-                            border = BorderStroke(1.dp, if (hasActivePoseTest) AmberKeyframe else StudioBorderSubtle),
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (fit.layerOrder == null) "Mode: Auto 5-Angle Depth (tap arrows to customize)" else "Custom Z-Order: #1 Back → #8 Front",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (fit.layerOrder == null) EmeraldLayer else VioletLayer
+            )
+        }
+
+        currentLayers.forEachIndexed { idx, layerName ->
+            val accent = layerAccentColor(layerName)
+            val rankTag = when (idx) {
+                0 -> "BACK"
+                currentLayers.lastIndex -> "FRONT"
+                else -> "#${idx + 1}"
+            }
+            Surface(
+                color = Color(0xFF111827),
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                    Surface(
+                        color = accent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(5.dp)
+                    ) {
+                        Text(
+                            text = rankTag,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = accent,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = layerFriendlyName(layerName),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StudioTextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(
+                            enabled = idx > 0,
+                            onClick = {
+                                val reordered = currentLayers.toMutableList().apply {
+                                    removeAt(idx)
+                                    add(0, layerName)
+                                }
+                                applyLayerOrder(reordered)
+                            },
                             modifier = Modifier
-                                .height(25.dp)
-                                .testTag("pose_test_zero_all_btn")
+                                .size(28.dp)
+                                .testTag("layer_to_back_$layerName")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.RestartAlt,
-                                    contentDescription = "Zero all bone angles",
-                                    tint = if (hasActivePoseTest) AmberKeyframe else StudioTextMuted,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "Zero All",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (hasActivePoseTest) AmberKeyframe else StudioTextSecondary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            Icon(
+                                Icons.Rounded.VerticalAlignTop,
+                                contentDescription = "Send $layerName to back",
+                                tint = if (idx > 0) StudioTextSecondary else StudioTextMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
-                    }
-
-                    // 1. HEAD & SPINE
-                    PoseGroupCard(title = "HEAD & SPINE", dotColor = EmeraldLayer) {
-                        BonePoseSliderBlock(
-                            label = "Head",
-                            valueDeg = poseTestOffsets.headNodOffset,
-                            range = -45f..45f,
-                            testTag = "pose_bone_head"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(headNodOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                        BonePoseSliderBlock(
-                            label = "Torso",
-                            valueDeg = poseTestOffsets.torsoTiltOffset,
-                            range = -35f..35f,
-                            testTag = "pose_bone_torso"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(torsoTiltOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                    }
-
-                    // 2. RIGHT ARM CHAIN (PARENT -> CHILD)
-                    PoseGroupCard(title = "RIGHT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
-                        BonePoseSliderBlock(
-                            label = "R_UpperArm",
-                            valueDeg = poseTestOffsets.rightArmOffset,
-                            range = -165f..165f,
-                            testTag = "pose_bone_r_upper_arm"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(rightArmOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                        BonePoseSliderBlock(
-                            label = "R_LowerArm",
-                            valueDeg = poseTestOffsets.rightForearmOffset,
-                            range = -150f..150f,
-                            testTag = "pose_bone_r_lower_arm"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(rightForearmOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                        BonePoseSliderBlock(
-                            label = "R_Hand",
-                            valueDeg = rightHandTestDeg,
-                            range = -90f..90f,
-                            testTag = "pose_bone_r_hand"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets, leftHandTestDeg, deg)
-                        }
-                    }
-
-                    // 3. LEFT ARM CHAIN (PARENT -> CHILD)
-                    PoseGroupCard(title = "LEFT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
-                        BonePoseSliderBlock(
-                            label = "L_UpperArm",
-                            valueDeg = poseTestOffsets.leftArmOffset,
-                            range = -165f..165f,
-                            testTag = "pose_bone_l_upper_arm"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(leftArmOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                        BonePoseSliderBlock(
-                            label = "L_LowerArm",
-                            valueDeg = poseTestOffsets.leftForearmOffset,
-                            range = -150f..150f,
-                            testTag = "pose_bone_l_lower_arm"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(leftForearmOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                        BonePoseSliderBlock(
-                            label = "L_Hand",
-                            valueDeg = leftHandTestDeg,
-                            range = -90f..90f,
-                            testTag = "pose_bone_l_hand"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets, deg, rightHandTestDeg)
-                        }
-                    }
-
-                    // 4. RIGHT LEG CHAIN
-                    PoseGroupCard(title = "RIGHT LEG CHAIN", dotColor = EmeraldLayer) {
-                        BonePoseSliderBlock(
-                            label = "R_UpperLeg",
-                            valueDeg = poseTestOffsets.rightLegOffset,
-                            range = -120f..120f,
-                            testTag = "pose_bone_r_upper_leg"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(rightLegOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                        BonePoseSliderBlock(
-                            label = "R_LowerLeg",
-                            valueDeg = poseTestOffsets.rightKneeOffset,
-                            range = -135f..135f,
-                            testTag = "pose_bone_r_lower_leg"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(rightKneeOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                    }
-
-                    // 5. LEFT LEG CHAIN
-                    PoseGroupCard(title = "LEFT LEG CHAIN", dotColor = EmeraldLayer) {
-                        BonePoseSliderBlock(
-                            label = "L_UpperLeg",
-                            valueDeg = poseTestOffsets.leftLegOffset,
-                            range = -120f..120f,
-                            testTag = "pose_bone_l_upper_leg"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(leftLegOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                        BonePoseSliderBlock(
-                            label = "L_LowerLeg",
-                            valueDeg = poseTestOffsets.leftKneeOffset,
-                            range = -135f..135f,
-                            testTag = "pose_bone_l_lower_leg"
-                        ) { deg ->
-                            onUpdatePoseTest(poseTestOffsets.copy(leftKneeOffset = deg), leftHandTestDeg, rightHandTestDeg)
-                        }
-                    }
-                }
-            }
-
-            else -> {
-                // Improved 8-Layer Depth Stack with 1-tap presets, color-coded badges, and Top/Up/Down/Bottom controls
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = true)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    // 1-Tap Layer Order Presets
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LAYER_ORDER_PRESETS.forEach { preset ->
-                            val isSelected = if (preset.order == null) {
-                                fit.layerOrder == null
-                            } else {
-                                fit.layerOrder == preset.order
-                            }
-                            Surface(
-                                onClick = { onUpdateRigFit(fit.copy(layerOrder = preset.order)) },
-                                color = if (isSelected) ElectricCyanDim else StudioPanel,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, if (isSelected) ElectricCyan else StudioBorderSubtle),
-                                modifier = Modifier
-                                    .height(26.dp)
-                                    .testTag(if (preset.id == "auto") "rig_fit_layer_auto_btn" else "rig_fit_layer_preset_${preset.id}")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                ) {
-                                    Text(
-                                        text = preset.label,
-                                        color = if (isSelected) ElectricCyan else StudioTextSecondary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1
+                        IconButton(
+                            enabled = idx > 0,
+                            onClick = {
+                                applyLayerOrder(
+                                    ConcentricBallJointMath.reorderLayer(
+                                        currentLayers, layerName, moveForward = false
                                     )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (fit.layerOrder == null) "Mode: Auto 5-Angle Depth (tap arrows to customize)" else "Custom Z-Order: #1 Back → #8 Front",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (fit.layerOrder == null) EmeraldLayer else VioletLayer
-                        )
-                    }
-
-                    currentLayers.forEachIndexed { idx, layerName ->
-                        val accent = layerAccentColor(layerName)
-                        val rankTag = when (idx) {
-                            0 -> "BACK"
-                            currentLayers.lastIndex -> "FRONT"
-                            else -> "#${idx + 1}"
-                        }
-                        Surface(
-                            color = Color(0xFF111827),
-                            shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
-                            modifier = Modifier.fillMaxWidth()
+                                )
+                            },
+                            modifier = Modifier
+                                .size(28.dp)
+                                .testTag("layer_back_$layerName")
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(accent)
+                            Icon(
+                                Icons.Rounded.ArrowUpward,
+                                contentDescription = "Move $layerName back",
+                                tint = if (idx > 0) ElectricCyan else StudioTextMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(
+                            enabled = idx < currentLayers.lastIndex,
+                            onClick = {
+                                applyLayerOrder(
+                                    ConcentricBallJointMath.reorderLayer(
+                                        currentLayers, layerName, moveForward = true
+                                    )
                                 )
-                                Surface(
-                                    color = accent.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(5.dp)
-                                ) {
-                                    Text(
-                                        text = rankTag,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = accent,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
+                            },
+                            modifier = Modifier
+                                .size(28.dp)
+                                .testTag("layer_front_$layerName")
+                        ) {
+                            Icon(
+                                Icons.Rounded.ArrowDownward,
+                                contentDescription = "Move $layerName front",
+                                tint = if (idx < currentLayers.lastIndex) EmeraldLayer else StudioTextMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(
+                            enabled = idx < currentLayers.lastIndex,
+                            onClick = {
+                                val reordered = currentLayers.toMutableList().apply {
+                                    removeAt(idx)
+                                    add(layerName)
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = layerFriendlyName(layerName),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = StudioTextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    IconButton(
-                                        enabled = idx > 0,
-                                        onClick = {
-                                            val reordered = currentLayers.toMutableList().apply {
-                                                removeAt(idx)
-                                                add(0, layerName)
-                                            }
-                                            onUpdateRigFit(fit.copy(layerOrder = reordered))
-                                        },
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .testTag("layer_to_back_$layerName")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.VerticalAlignTop,
-                                            contentDescription = "Send $layerName to back",
-                                            tint = if (idx > 0) StudioTextSecondary else StudioTextMuted.copy(alpha = 0.35f),
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        enabled = idx > 0,
-                                        onClick = {
-                                            onUpdateRigFit(
-                                                fit.copy(
-                                                    layerOrder = ConcentricBallJointMath.reorderLayer(
-                                                        currentLayers, layerName, moveForward = false
-                                                    )
-                                                )
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .testTag("layer_back_$layerName")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.ArrowUpward,
-                                            contentDescription = "Move $layerName back",
-                                            tint = if (idx > 0) ElectricCyan else StudioTextMuted.copy(alpha = 0.35f),
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        enabled = idx < currentLayers.lastIndex,
-                                        onClick = {
-                                            onUpdateRigFit(
-                                                fit.copy(
-                                                    layerOrder = ConcentricBallJointMath.reorderLayer(
-                                                        currentLayers, layerName, moveForward = true
-                                                    )
-                                                )
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .testTag("layer_front_$layerName")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.ArrowDownward,
-                                            contentDescription = "Move $layerName front",
-                                            tint = if (idx < currentLayers.lastIndex) EmeraldLayer else StudioTextMuted.copy(alpha = 0.35f),
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        enabled = idx < currentLayers.lastIndex,
-                                        onClick = {
-                                            val reordered = currentLayers.toMutableList().apply {
-                                                removeAt(idx)
-                                                add(layerName)
-                                            }
-                                            onUpdateRigFit(fit.copy(layerOrder = reordered))
-                                        },
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .testTag("layer_to_front_$layerName")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.VerticalAlignBottom,
-                                            contentDescription = "Bring $layerName to front",
-                                            tint = if (idx < currentLayers.lastIndex) AmberKeyframe else StudioTextMuted.copy(alpha = 0.35f),
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                            }
+                                applyLayerOrder(reordered)
+                            },
+                            modifier = Modifier
+                                .size(28.dp)
+                                .testTag("layer_to_front_$layerName")
+                        ) {
+                            Icon(
+                                Icons.Rounded.VerticalAlignBottom,
+                                contentDescription = "Bring $layerName to front",
+                                tint = if (idx < currentLayers.lastIndex) AmberKeyframe else StudioTextMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
                     }
                 }
@@ -938,12 +1100,11 @@ private fun PoseGroupCard(
 @Composable
 private fun BonePoseSliderBlock(
     label: String,
-    valueDeg: Float,
+    valueProvider: () -> Float,
     range: ClosedFloatingPointRange<Float>,
     testTag: String,
     onValueChange: (Float) -> Unit
 ) {
-    val isNonZero = abs(valueDeg) >= 0.5f
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -962,31 +1123,18 @@ private fun BonePoseSliderBlock(
                 fontWeight = FontWeight.Medium,
                 maxLines = 1
             )
-            Surface(
-                color = Color(0xFF0A0F18),
-                shape = RoundedCornerShape(5.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (isNonZero) AmberKeyframe.copy(alpha = 0.65f) else Color(0xFF1E293B)
-                ),
-                modifier = Modifier
-                    .clickable { onValueChange(0f) }
-                    .testTag("${testTag}_reset")
-            ) {
-                Text(
-                    text = "${valueDeg.roundToInt()}°",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AmberKeyframe,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier
-                        .widthIn(min = 38.dp)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
+            IsolatedValueBadge(
+                valueProvider = valueProvider,
+                defaultValue = 0f,
+                unit = "°",
+                accent = AmberKeyframe,
+                minWidthDp = 38,
+                testTag = "${testTag}_reset",
+                onReset = { onValueChange(0f) }
+            )
         }
         StudioSlimSlider(
-            value = valueDeg,
+            valueProvider = valueProvider,
             range = range,
             defaultValue = 0f,
             accentColor = AmberKeyframe,
@@ -999,14 +1147,14 @@ private fun BonePoseSliderBlock(
 @Composable
 private fun RigFitSlimSliderRow(
     label: String,
-    value: Float,
+    valueProvider: () -> Float,
     range: ClosedFloatingPointRange<Float>,
     defaultValue: Float,
     unit: String,
     accent: Color,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
 ) {
-    val isModified = abs(value - defaultValue) >= 0.5f
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1020,101 +1168,166 @@ private fun RigFitSlimSliderRow(
             modifier = Modifier.width(74.dp)
         )
         StudioSlimSlider(
-            value = value,
+            valueProvider = valueProvider,
             range = range,
             defaultValue = defaultValue,
             accentColor = accent,
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             modifier = Modifier.weight(1f)
         )
-        Surface(
-            color = Color(0xFF0A0F18),
-            shape = RoundedCornerShape(5.dp),
-            border = BorderStroke(
-                1.dp,
-                if (isModified) accent.copy(alpha = 0.65f) else Color(0xFF1E293B)
-            ),
-            modifier = Modifier.clickable { onValueChange(defaultValue) }
-        ) {
-            Text(
-                text = "${value.roundToInt()}$unit",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isModified) accent else StudioTextSecondary,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier
-                    .width(42.dp)
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            )
-        }
+        IsolatedValueBadge(
+            valueProvider = valueProvider,
+            defaultValue = defaultValue,
+            unit = unit,
+            accent = accent,
+            minWidthDp = 42,
+            onReset = {
+                onValueChange(defaultValue)
+                onValueChangeFinished()
+            }
+        )
     }
 }
 
 /**
- * Custom sleek zero-bloat studio slider:
- * - Thin 4.dp dark slate rail with subtle center-anchored active highlight
- * - Glowing circular 14.dp thumb (matching Screenshot 1 aesthetic)
- * - Instant tap-to-seek + buttery horizontal drag with zero M3 chunky track overhang
+ * Isolated value pill badge: reads ONLY the single slider's rounded integer so dragging a slider
+ * never recomposes sibling sliders, parent cards, or the main screen!
+ */
+@Composable
+private fun IsolatedValueBadge(
+    valueProvider: () -> Float,
+    defaultValue: Float,
+    unit: String,
+    accent: Color,
+    minWidthDp: Int,
+    testTag: String? = null,
+    onReset: () -> Unit
+) {
+    val intVal by remember(valueProvider) { derivedStateOf { valueProvider().roundToInt() } }
+    val isModified = abs(intVal - defaultValue.roundToInt()) >= 1
+    Surface(
+        color = Color(0xFF0A0F18),
+        shape = RoundedCornerShape(5.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isModified) accent.copy(alpha = 0.65f) else Color(0xFF1E293B)
+        ),
+        modifier = Modifier
+            .clickable(onClick = onReset)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Text(
+            text = "$intVal$unit",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isModified || unit == "°") accent else StudioTextSecondary,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier
+                .widthIn(min = minWidthDp.dp)
+                .padding(horizontal = 5.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/**
+ * Hardware-smooth zero-recomposition studio slider:
+ * - Reads [valueProvider] strictly inside Canvas DrawScope -> ZERO recompositions on drag!
+ * - Single unified `awaitEachGesture` with smart horizontal/vertical axis lock:
+ *   * Direct 1:1 finger-to-thumb tracking (no stale value capture, no jump-backs!)
+ *   * Vertical swipes pass cleanly through to parent `verticalScroll`
+ *   * Instant tap-to-seek when tapped cleanly
  */
 @Composable
 private fun StudioSlimSlider(
-    value: Float,
+    valueProvider: () -> Float,
     range: ClosedFloatingPointRange<Float>,
     defaultValue: Float,
     accentColor: Color,
     onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val span = (range.endInclusive - range.start).coerceAtLeast(0.001f)
-    val clamped = value.coerceIn(range.start, range.endInclusive)
-    val frac = ((clamped - range.start) / span).coerceIn(0f, 1f)
-    val zeroFrac = ((defaultValue.coerceIn(range.start, range.endInclusive) - range.start) / span).coerceIn(0f, 1f)
-
     var widthPx by remember { mutableIntStateOf(1) }
     val currentOnChange by rememberUpdatedState(onValueChange)
+    val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
     val currentRange by rememberUpdatedState(range)
-    var dragValue by remember { mutableFloatStateOf(clamped) }
-    var isDragging by remember { mutableStateOf(false) }
-
-    LaunchedEffect(clamped, isDragging) {
-        if (!isDragging) dragValue = clamped
-    }
+    val currentValueProvider by rememberUpdatedState(valueProvider)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .height(24.dp)
+            .height(26.dp)
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .pointerInput(range) {
-                detectTapGestures { offset ->
-                    val padPx = 8.dp.toPx()
+                val touchSlop = viewConfiguration.touchSlop
+                val padPx = 8.dp.toPx()
+
+                fun xToQuantizedValue(xPx: Float): Float {
                     val usable = (widthPx.toFloat() - padPx * 2f).coerceAtLeast(1f)
-                    val f = ((offset.x - padPx) / usable).coerceIn(0f, 1f)
-                    val next = currentRange.start + f * (currentRange.endInclusive - currentRange.start)
-                    currentOnChange(next.roundToInt().toFloat().coerceIn(currentRange.start, currentRange.endInclusive))
+                    val f = ((xPx - padPx) / usable).coerceIn(0f, 1f)
+                    val raw = currentRange.start + f * (currentRange.endInclusive - currentRange.start)
+                    return raw.roundToInt().toFloat().coerceIn(currentRange.start, currentRange.endInclusive)
                 }
-            }
-            .pointerInput(range) {
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        isDragging = true
-                        dragValue = clamped
-                    },
-                    onDragEnd = { isDragging = false },
-                    onDragCancel = { isDragging = false },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        val padPx = 8.dp.toPx()
-                        val usable = (widthPx.toFloat() - padPx * 2f).coerceAtLeast(1f)
-                        val deltaVal = (dragAmount / usable) * (currentRange.endInclusive - currentRange.start)
-                        dragValue = (dragValue + deltaVal).coerceIn(currentRange.start, currentRange.endInclusive)
-                        currentOnChange(dragValue.roundToInt().toFloat().coerceIn(currentRange.start, currentRange.endInclusive))
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downX = down.position.x
+                    val downY = down.position.y
+                    var lockedHorizontal = false
+                    var cancelledForVerticalScroll = false
+                    var lastEmitted = currentValueProvider()
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                        if (change == null || !change.pressed) {
+                            // Clean tap without drag -> instant seek to tapped position
+                            if (!lockedHorizontal && !cancelledForVerticalScroll) {
+                                val tapVal = xToQuantizedValue(downX)
+                                if (tapVal != lastEmitted) {
+                                    currentOnChange(tapVal)
+                                }
+                                currentOnFinished?.invoke()
+                            } else if (lockedHorizontal) {
+                                currentOnFinished?.invoke()
+                            }
+                            break
+                        }
+
+                        val dx = change.position.x - downX
+                        val dy = change.position.y - downY
+
+                        if (!lockedHorizontal) {
+                            if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                                // User is scrolling vertically through bone cards — yield cleanly!
+                                cancelledForVerticalScroll = true
+                                break
+                            }
+                            if (abs(dx) >= touchSlop * 0.35f) {
+                                lockedHorizontal = true
+                            }
+                        }
+
+                        if (lockedHorizontal) {
+                            change.consume()
+                            val nextVal = xToQuantizedValue(change.position.x)
+                            if (nextVal != lastEmitted) {
+                                lastEmitted = nextVal
+                                currentOnChange(nextVal)
+                            }
+                        }
                     }
-                )
+                }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val span = (range.endInclusive - range.start).coerceAtLeast(0.001f)
+            val clamped = valueProvider().coerceIn(range.start, range.endInclusive)
+            val frac = ((clamped - range.start) / span).coerceIn(0f, 1f)
+            val zeroFrac = ((defaultValue.coerceIn(range.start, range.endInclusive) - range.start) / span).coerceIn(0f, 1f)
+
             val pad = 8.dp.toPx()
             val trackH = 4.dp.toPx()
             val trackTop = (size.height - trackH) * 0.5f
@@ -1136,7 +1349,7 @@ private fun StudioSlimSlider(
             val segW = abs(thumbX - zeroX)
             if (segW > 1f) {
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.72f),
+                    color = accentColor.copy(alpha = 0.75f),
                     topLeft = Offset(segLeft, trackTop),
                     size = Size(segW, trackH),
                     cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
