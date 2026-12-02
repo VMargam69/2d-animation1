@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.ConcentricBallJointMath
@@ -741,12 +742,12 @@ private fun PoseTestSubTab(
 
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         PoseTestHeaderBar(liveRigState = liveRigState)
 
         // 1. HEAD & SPINE
-        PoseGroupCard(title = "HEAD & SPINE", dotColor = EmeraldLayer) {
+        PoseGroupCard(title = "HEAD & SPINE", dotColor = EmeraldLayer, compact = true) {
             BonePoseSliderBlock(
                 label = "Head",
                 valueState = liveRigState.headNodState,
@@ -768,7 +769,7 @@ private fun PoseTestSubTab(
         }
 
         // 2. RIGHT ARM CHAIN (PARENT -> CHILD)
-        PoseGroupCard(title = "RIGHT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
+        PoseGroupCard(title = "RIGHT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer, compact = true) {
             BonePoseSliderBlock(
                 label = "R_UpperArm",
                 valueState = liveRigState.rightArmState,
@@ -799,7 +800,7 @@ private fun PoseTestSubTab(
         }
 
         // 3. LEFT ARM CHAIN (PARENT -> CHILD)
-        PoseGroupCard(title = "LEFT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
+        PoseGroupCard(title = "LEFT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer, compact = true) {
             BonePoseSliderBlock(
                 label = "L_UpperArm",
                 valueState = liveRigState.leftArmState,
@@ -830,7 +831,7 @@ private fun PoseTestSubTab(
         }
 
         // 4. RIGHT LEG CHAIN
-        PoseGroupCard(title = "RIGHT LEG CHAIN", dotColor = EmeraldLayer) {
+        PoseGroupCard(title = "RIGHT LEG CHAIN", dotColor = EmeraldLayer, compact = true) {
             BonePoseSliderBlock(
                 label = "R_UpperLeg",
                 valueState = liveRigState.rightLegState,
@@ -852,7 +853,7 @@ private fun PoseTestSubTab(
         }
 
         // 5. LEFT LEG CHAIN
-        PoseGroupCard(title = "LEFT LEG CHAIN", dotColor = EmeraldLayer) {
+        PoseGroupCard(title = "LEFT LEG CHAIN", dotColor = EmeraldLayer, compact = true) {
             BonePoseSliderBlock(
                 label = "L_UpperLeg",
                 valueState = liveRigState.leftLegState,
@@ -1129,17 +1130,21 @@ private fun LayersOrderSubTab(
 private fun PoseGroupCard(
     title: String,
     dotColor: Color,
+    compact: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
         color = Color(0xFF111827),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(if (compact) 9.dp else 10.dp),
         border = BorderStroke(1.dp, Color(0xFF222E42)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = if (compact) 5.dp else 8.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1149,7 +1154,7 @@ private fun PoseGroupCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
+                        fontSize = if (compact) 9.5.sp else 10.sp,
                         letterSpacing = 0.6.sp
                     ),
                     color = Color(0xFF8B99B0),
@@ -1159,7 +1164,7 @@ private fun PoseGroupCard(
                 )
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(if (compact) 5.5.dp else 6.dp)
                         .clip(CircleShape)
                         .background(dotColor)
                 )
@@ -1179,46 +1184,45 @@ private fun BonePoseSliderBlock(
     onScrubbingChanged: (Boolean) -> Unit,
     onAfterReset: () -> Unit
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = StudioTextPrimary,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
-            IsolatedValueBadge(
-                valueState = valueState,
-                defaultValue = 0f,
-                unit = "°",
-                accent = AmberKeyframe,
-                fixedWidthDp = 46,
-                testTag = "${testTag}_reset",
-                onReset = {
-                    valueState.floatValue = 0f
-                    onAfterReset()
-                }
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = StudioTextPrimary,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(78.dp)
+        )
         StudioSlimSlider(
             valueState = valueState,
             minValue = minValue,
             maxValue = maxValue,
             defaultValue = 0f,
             accentColor = AmberKeyframe,
+            sliderHeight = 30.dp,
+            compactVisuals = true,
             onScrubbingChanged = onScrubbingChanged,
             onValueChangeFinished = onAfterReset,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.weight(1f)
+        )
+        IsolatedValueBadge(
+            valueState = valueState,
+            defaultValue = 0f,
+            unit = "°",
+            accent = AmberKeyframe,
+            fixedWidthDp = 46,
+            testTag = "${testTag}_reset",
+            onReset = {
+                valueState.floatValue = 0f
+                onAfterReset()
+            }
         )
     }
 }
@@ -1351,6 +1355,8 @@ private fun StudioSlimSlider(
     maxValue: Float,
     defaultValue: Float,
     accentColor: Color,
+    sliderHeight: Dp = 36.dp,
+    compactVisuals: Boolean = false,
     onScrubbingChanged: ((Boolean) -> Unit)? = null,
     onValueChangeFinished: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -1359,15 +1365,16 @@ private fun StudioSlimSlider(
     val currentOnScrub by rememberUpdatedState(onScrubbingChanged)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
     val span = (maxValue - minValue).coerceAtLeast(0.001f)
+    val padDp = if (compactVisuals) 8.dp else 9.dp
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .height(36.dp)
+            .height(sliderHeight)
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(valueState, minValue, maxValue) {
+            .pointerInput(valueState, minValue, maxValue, compactVisuals) {
                 val touchSlop = viewConfiguration.touchSlop
-                val padPx = 9.dp.toPx()
+                val padPx = padDp.toPx()
                 val thumbHitRadiusPx = 30.dp.toPx()
 
                 fun xToSmoothValue(xPx: Float): Float {
@@ -1459,8 +1466,8 @@ private fun StudioSlimSlider(
             val frac = ((clamped - minValue) / span).coerceIn(0f, 1f)
             val zeroFrac = ((defaultValue.coerceIn(minValue, maxValue) - minValue) / span).coerceIn(0f, 1f)
 
-            val pad = 9.dp.toPx()
-            val trackH = 4.dp.toPx()
+            val pad = padDp.toPx()
+            val trackH = (if (compactVisuals) 3.5.dp else 4.dp).toPx()
             val trackTop = (size.height - trackH) * 0.5f
             val usableW = (size.width - pad * 2f).coerceAtLeast(1f)
             val thumbX = pad + frac * usableW
@@ -1491,7 +1498,7 @@ private fun StudioSlimSlider(
             if (zeroFrac in 0.05f..0.95f) {
                 drawCircle(
                     color = Color(0xFF475569),
-                    radius = 2.dp.toPx(),
+                    radius = (if (compactVisuals) 1.8.dp else 2.dp).toPx(),
                     center = Offset(zeroX, centerY)
                 )
             }
@@ -1499,19 +1506,19 @@ private fun StudioSlimSlider(
             // Soft thumb glow halo
             drawCircle(
                 color = accentColor.copy(alpha = 0.24f),
-                radius = 10.5.dp.toPx(),
+                radius = (if (compactVisuals) 9.dp else 10.5.dp).toPx(),
                 center = Offset(thumbX, centerY)
             )
             // Outer crisp dark border
             drawCircle(
                 color = Color(0xFF0A0F18),
-                radius = 7.8.dp.toPx(),
+                radius = (if (compactVisuals) 6.8.dp else 7.8.dp).toPx(),
                 center = Offset(thumbX, centerY)
             )
             // Vibrant thumb core
             drawCircle(
                 color = accentColor,
-                radius = 6.5.dp.toPx(),
+                radius = (if (compactVisuals) 5.6.dp else 6.5.dp).toPx(),
                 center = Offset(thumbX, centerY)
             )
         }
