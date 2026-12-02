@@ -1114,6 +1114,203 @@ object Pseudo3DRigEngine {
         )
     }
 
+    /**
+     * Zero-allocation mutable slot transform holder reused inside per-thread renderer scratch buffers.
+     */
+    class MutableSlotTransform {
+        var dx: Float = 0f
+        var dy: Float = 0f
+        var scaleX: Float = 1f
+        var scaleY: Float = 1f
+        var rotationDeltaDeg: Float = 0f
+        var brightness: Float = 1f
+
+        fun reset() {
+            dx = 0f
+            dy = 0f
+            scaleX = 1f
+            scaleY = 1f
+            rotationDeltaDeg = 0f
+            brightness = 1f
+        }
+    }
+
+    /**
+     * Reusable zero-allocation batch output for all 10 sprite-atlas rig slots + breathing wave.
+     * Eliminates 10 Pseudo3DConfig copies, 30 String allocations, 30 redundant trig calls,
+     * and 11 data-class allocations per frame.
+     */
+    class MutableRigSlotTransforms {
+        var breathChestScaleY: Float = 1f
+        var breathVerticalLiftNorm: Float = 0f
+        var breathShoulderLiftNorm: Float = 0f
+
+        val head = MutableSlotTransform()
+        val torso = MutableSlotTransform()
+        val hairBack = MutableSlotTransform()
+        val hairFront = MutableSlotTransform()
+        val acc = MutableSlotTransform()
+        val eyeWhite = MutableSlotTransform()
+        val eyeball = MutableSlotTransform()
+        val eyelid = MutableSlotTransform()
+        val brow = MutableSlotTransform()
+        val lip = MutableSlotTransform()
+
+        fun reset() {
+            breathChestScaleY = 1f
+            breathVerticalLiftNorm = 0f
+            breathShoulderLiftNorm = 0f
+            head.reset()
+            torso.reset()
+            hairBack.reset()
+            hairFront.reset()
+            acc.reset()
+            eyeWhite.reset()
+            eyeball.reset()
+            eyelid.reset()
+            brow.reset()
+            lip.reset()
+        }
+    }
+
+    /**
+     * Single-pass, zero-allocation computation of breathing wave and all 10 sprite-atlas slot transforms.
+     * Mathematically identical to calling [computeBreathingWave] + 10x [computeSlotTransform].
+     */
+    fun fillAllRigSlotTransforms(
+        angle: CharacterOrientation,
+        state: Pseudo3DConfig,
+        timeSec: Float,
+        out: MutableRigSlotTransforms
+    ) {
+        if (!state.enabled) {
+            out.reset()
+            return
+        }
+        val t = if (timeSec.isFinite()) timeSec else 0f
+        val headYawDeg = safeClamp(state.headYawDeg, -45f, 45f)
+        val headPitchDeg = safeClamp(state.headPitchDeg, -30f, 30f)
+        val bodyTurnDeg = safeClamp(state.bodyTurnDeg, -35f, 35f)
+        val bodyLeanDeg = safeClamp(state.bodyLeanDeg, -20f, 20f)
+        val strength = safeClamp(state.depthParallaxStrength, 0f, 1f)
+        val breathAmt = safeClamp(state.breathingAmount, 0f, 1f)
+        val swayAmt = safeClamp(state.secondarySwayAmount, 0f, 1f)
+
+        // 1. Breathing wave (1 cosine call total)
+        if (breathAmt > 0.001f) {
+            val wave = -cos(t * TWO_PI / BREATH_PERIOD_SEC)
+            out.breathChestScaleY = 1f + 0.015f * breathAmt * wave
+            out.breathVerticalLiftNorm = 0.012f * breathAmt * wave
+            out.breathShoulderLiftNorm = 0.010f * breathAmt * wave
+        } else {
+            out.breathChestScaleY = 1f
+            out.breathVerticalLiftNorm = 0f
+            out.breathShoulderLiftNorm = 0f
+        }
+
+        val normYaw = headYawDeg / 45f
+        val absNormYaw = abs(normYaw)
+        val normPitch = headPitchDeg / 30f
+        val normBody = bodyTurnDeg / 35f
+        val absNormBody = abs(normBody)
+
+        val angleDepthScale = when (angle) {
+            CharacterOrientation.FRONT -> 1.0f
+            CharacterOrientation.THREE_QUARTER_FRONT -> 0.85f
+            CharacterOrientation.SIDE -> 0.55f
+            CharacterOrientation.THREE_QUARTER_BACK -> 0.75f
+            CharacterOrientation.BACK -> 0.65f
+        }
+
+        val frontSway = sin((t - 0.08f) * 3.1f) * swayAmt
+        val backSway = sin((t - 0.14f) * 2.7f) * swayAmt
+        val maxShiftX = 0.24f * strength * angleDepthScale
+        val maxShiftY = 0.14f * strength * angleDepthScale
+        val yawShiftX = normYaw * maxShiftX
+        val pitchShiftY = normPitch * maxShiftY
+
+        // Head
+        out.head.dx = normBody * 0.03f * strength
+        out.head.dy = normPitch * 0.025f * strength - out.breathVerticalLiftNorm * 0.4f
+        out.head.scaleX = (1f - 0.12f * absNormYaw * strength).coerceIn(0.75f, 1.0f)
+        out.head.scaleY = 1f
+        out.head.rotationDeltaDeg = 0f
+        out.head.brightness = 1f
+
+        // Torso
+        out.torso.dx = normBody * 0.025f * strength
+        out.torso.dy = -out.breathVerticalLiftNorm * 0.35f
+        out.torso.scaleX = (1f - 0.09f * absNormBody * strength).coerceIn(0.80f, 1.0f)
+        out.torso.scaleY = out.breathChestScaleY
+        out.torso.rotationDeltaDeg = bodyLeanDeg * 0.35f
+        out.torso.brightness = 1f
+
+        // Back Hair (-0.45 Z)
+        out.hairBack.dx = yawShiftX * -0.45f + backSway * 0.026f
+        out.hairBack.dy = pitchShiftY * -0.45f
+        out.hairBack.scaleX = (1f - 0.06f * absNormYaw * strength).coerceIn(0.82f, 1.0f)
+        out.hairBack.scaleY = 1f
+        out.hairBack.rotationDeltaDeg = backSway * 3.8f + (-normYaw * 2.5f * swayAmt)
+        out.hairBack.brightness = 1f
+
+        // Front Hair (+0.42 Z) & Accessory (+0.50 Z)
+        val frontSwayDx = (frontSway * 0.018f) + (normYaw * 0.015f * swayAmt)
+        val frontSwayRot = frontSway * 2.4f + (-normYaw * 1.8f * swayAmt)
+        val frontScaleX = (1f - 0.08f * absNormYaw * strength).coerceIn(0.80f, 1.0f)
+
+        out.hairFront.dx = yawShiftX * 0.42f + frontSwayDx
+        out.hairFront.dy = pitchShiftY * 0.42f
+        out.hairFront.scaleX = frontScaleX
+        out.hairFront.scaleY = 1f
+        out.hairFront.rotationDeltaDeg = frontSwayRot
+        out.hairFront.brightness = 1f
+
+        out.acc.dx = yawShiftX * 0.50f + frontSwayDx
+        out.acc.dy = pitchShiftY * 0.50f
+        out.acc.scaleX = frontScaleX
+        out.acc.scaleY = 1f
+        out.acc.rotationDeltaDeg = frontSwayRot
+        out.acc.brightness = 1f
+
+        // Eyes & Brows
+        val featScaleX = (1f - 0.10f * absNormYaw * strength).coerceIn(0.78f, 1.0f)
+        out.eyeWhite.dx = yawShiftX * 0.45f
+        out.eyeWhite.dy = pitchShiftY * 0.45f
+        out.eyeWhite.scaleX = featScaleX
+        out.eyeWhite.scaleY = 1f
+        out.eyeWhite.rotationDeltaDeg = 0f
+        out.eyeWhite.brightness = 1f
+
+        out.eyelid.dx = out.eyeWhite.dx
+        out.eyelid.dy = out.eyeWhite.dy
+        out.eyelid.scaleX = featScaleX
+        out.eyelid.scaleY = 1f
+        out.eyelid.rotationDeltaDeg = 0f
+        out.eyelid.brightness = 1f
+
+        out.eyeball.dx = yawShiftX * 0.52f
+        out.eyeball.dy = pitchShiftY * 0.52f
+        out.eyeball.scaleX = featScaleX
+        out.eyeball.scaleY = 1f
+        out.eyeball.rotationDeltaDeg = 0f
+        out.eyeball.brightness = 1f
+
+        out.brow.dx = yawShiftX * 0.48f
+        out.brow.dy = pitchShiftY * 0.48f
+        out.brow.scaleX = featScaleX
+        out.brow.scaleY = 1f
+        out.brow.rotationDeltaDeg = 0f
+        out.brow.brightness = 1f
+
+        // Lip (+0.58 Z)
+        out.lip.dx = yawShiftX * 0.58f
+        out.lip.dy = pitchShiftY * 0.58f
+        out.lip.scaleX = (1f - 0.11f * absNormYaw * strength).coerceIn(0.76f, 1.0f)
+        out.lip.scaleY = 1f
+        out.lip.rotationDeltaDeg = 0f
+        out.lip.brightness = 1f
+    }
+
     private fun safeClamp(value: Float, minVal: Float, maxVal: Float): Float {
         if (!value.isFinite()) return 0f.coerceIn(minVal, maxVal)
         return value.coerceIn(minVal, maxVal)

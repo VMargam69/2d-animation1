@@ -118,9 +118,7 @@ fun CharacterMakerScreen(
     var bottomDockMode by remember { mutableStateOf(MakerBottomDockMode.BODY_PARTS) }
     val liveRigState = remember { LiveRigPreviewState(initialRigFit = config.rigFit) }
     LaunchedEffect(config.rigFit) {
-        if (liveRigState.rigFitState.value != config.rigFit) {
-            liveRigState.rigFitState.value = config.rigFit
-        }
+        liveRigState.applyRigFit(config.rigFit)
     }
     var showCodeDialog by remember { mutableStateOf(false) }
     var showPngSlicer by remember { mutableStateOf(false) }
@@ -475,7 +473,7 @@ fun CharacterMakerScreen(
                 val cleanConfig = config.copy(
                     resolutionPx = resPx,
                     textureName = config.textureName.trim().ifBlank { "CustomHero" },
-                    rigFit = liveRigState.rigFitState.value.sanitized()
+                    rigFit = liveRigState.snapshotRigFit()
                 )
                 val hasRasterPartOverrides = cleanConfig.placements.values.any {
                     !it.partImagePath.isNullOrBlank() && !SvgAtlasRenderer.isSvgPath(it.partImagePath)
@@ -1051,7 +1049,7 @@ fun CharacterMakerScreen(
     if (showPngSlicer) {
         PngAtlasSlicerScreen(
             characterName = config.textureName,
-            initialRigFit = liveRigState.rigFitState.value,
+            initialRigFit = liveRigState.snapshotRigFit(),
             assetStorage = assetStorage,
             onLoadedIntoRig = { atlasPath, meta, poseTemplate ->
                 val targetOrient = poseTemplate.defaultOrientation
@@ -1264,7 +1262,7 @@ fun CharacterMakerScreen(
                         bottomDockMode = MakerBottomDockMode.BODY_PARTS
                         liveRigState.showJointGuidesState.value = false
                         liveRigState.resetPoseTest()
-                        val latestFit = liveRigState.rigFitState.value.sanitized()
+                        val latestFit = liveRigState.snapshotRigFit()
                         if (config.rigFit != latestFit) {
                             config = config.copy(rigFit = latestFit)
                         }
@@ -1379,7 +1377,7 @@ fun CharacterMakerScreen(
                                             bottomDockMode = MakerBottomDockMode.BODY_PARTS
                                             liveRigState.showJointGuidesState.value = false
                                             liveRigState.resetPoseTest()
-                                            val latestFit = liveRigState.rigFitState.value.sanitized()
+                                            val latestFit = liveRigState.snapshotRigFit()
                                             if (config.rigFit != latestFit) {
                                                 config = config.copy(rigFit = latestFit)
                                             }
@@ -1662,7 +1660,7 @@ fun CharacterMakerScreen(
                                         bottomDockMode = MakerBottomDockMode.BODY_PARTS
                                         liveRigState.showJointGuidesState.value = false
                                         liveRigState.resetPoseTest()
-                                        val latestFit = liveRigState.rigFitState.value.sanitized()
+                                        val latestFit = liveRigState.snapshotRigFit()
                                         if (config.rigFit != latestFit) {
                                             config = config.copy(rigFit = latestFit)
                                         }

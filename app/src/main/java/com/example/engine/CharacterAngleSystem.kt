@@ -96,6 +96,12 @@ object CharacterAngleSystem {
         CharacterOrientation.BACK -> "Back"
     }
 
+    private val standardProfiles: Array<CharacterAngleProfile> by lazy {
+        Array(CharacterOrientation.entries.size) { idx ->
+            buildProfile(CharacterOrientation.entries[idx], HumanBuildType.STANDARD)
+        }
+    }
+
     /**
      * Computes exact unscaled (unit `s = 1f`) biomechanical coordinates for [orientation] and [buildType].
      * Multiply horizontal coordinates by `rigScale` when drawing or computing stage IK anchors.
@@ -103,6 +109,16 @@ object CharacterAngleSystem {
     fun profileFor(
         orientation: CharacterOrientation,
         buildType: HumanBuildType = HumanBuildType.STANDARD
+    ): CharacterAngleProfile {
+        if (buildType == HumanBuildType.STANDARD) {
+            return standardProfiles[orientation.ordinal]
+        }
+        return buildProfile(orientation, buildType)
+    }
+
+    private fun buildProfile(
+        orientation: CharacterOrientation,
+        buildType: HumanBuildType
     ): CharacterAngleProfile {
         val sh = buildType.shoulderScale
         val to = buildType.torsoScale

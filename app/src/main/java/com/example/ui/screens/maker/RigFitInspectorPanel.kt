@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -204,7 +205,7 @@ fun RigFitInlineDock(
                     Surface(
                         onClick = {
                             val reset = RigFitConfig()
-                            liveRigState.rigFitState.value = reset
+                            liveRigState.applyRigFit(reset)
                             liveRigState.resetPoseTest()
                             onCommitRigFit(reset)
                         },
@@ -230,7 +231,7 @@ fun RigFitInlineDock(
 
                     Surface(
                         onClick = {
-                            onCommitRigFit(liveRigState.rigFitState.value.sanitized())
+                            onCommitRigFit(liveRigState.snapshotRigFit())
                             onClose()
                         },
                         color = ElectricCyan,
@@ -279,11 +280,11 @@ fun RigFitInspectorDialog(
     onDismiss: () -> Unit
 ) {
     val dialogState = remember { LiveRigPreviewState(initialRigFit = rigFit) }
-    LaunchedEffect(rigFit) { dialogState.rigFitState.value = rigFit }
+    LaunchedEffect(rigFit) { dialogState.applyRigFit(rigFit) }
 
     AlertDialog(
         onDismissRequest = {
-            onUpdateRigFit(dialogState.rigFitState.value.sanitized())
+            onUpdateRigFit(dialogState.snapshotRigFit())
             onDismiss()
         },
         containerColor = StudioPanel,
@@ -309,7 +310,7 @@ fun RigFitInspectorDialog(
                 TextButton(
                     onClick = {
                         val reset = RigFitConfig()
-                        dialogState.rigFitState.value = reset
+                        dialogState.applyRigFit(reset)
                         onUpdateRigFit(reset)
                     },
                     modifier = Modifier.testTag("rig_fit_reset_btn")
@@ -332,7 +333,7 @@ fun RigFitInspectorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onUpdateRigFit(dialogState.rigFitState.value.sanitized())
+                    onUpdateRigFit(dialogState.snapshotRigFit())
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
@@ -450,12 +451,11 @@ private fun JointsAndFaceSubTab(
     onCommitRigFit: (RigFitConfig) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    fun updateFitLive(transform: (RigFitConfig) -> RigFitConfig) {
-        liveRigState.rigFitState.value = transform(liveRigState.rigFitState.value)
+    val commitNow = remember(liveRigState, onCommitRigFit) {
+        { onCommitRigFit(liveRigState.snapshotRigFit()) }
     }
-
-    fun commitNow() {
-        onCommitRigFit(liveRigState.rigFitState.value.sanitized())
+    val onScrubChanged = remember(liveRigState) {
+        { active: Boolean -> liveRigState.isScrubbingState.value = active }
     }
 
     Column(
@@ -473,8 +473,8 @@ private fun JointsAndFaceSubTab(
             STUDIO_FIT_PRESETS.forEach { preset ->
                 Surface(
                     onClick = {
-                        val next = preset.config.copy(layerOrder = liveRigState.rigFitState.value.layerOrder)
-                        liveRigState.rigFitState.value = next
+                        val next = preset.config.copy(layerOrder = liveRigState.layerOrderState.value)
+                        liveRigState.applyRigFit(next)
                         onCommitRigFit(next)
                     },
                     color = StudioPanel,
@@ -513,63 +513,69 @@ private fun JointsAndFaceSubTab(
         ) {
             RigFitSlimSliderRow(
                 label = "Joint Overlap",
-                valueProvider = { liveRigState.rigFitState.value.overlap },
-                range = -30f..35f,
+                valueState = liveRigState.overlapState,
+                minValue = -30f,
+                maxValue = 35f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = ElectricCyan,
-                onValueChange = { v -> updateFitLive { it.copy(overlap = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Neck Y",
-                valueProvider = { liveRigState.rigFitState.value.neckY },
-                range = -45f..45f,
+                valueState = liveRigState.neckYState,
+                minValue = -45f,
+                maxValue = 45f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = ElectricCyan,
-                onValueChange = { v -> updateFitLive { it.copy(neckY = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Shoulder X",
-                valueProvider = { liveRigState.rigFitState.value.shoulderX },
-                range = -35f..35f,
+                valueState = liveRigState.shoulderXState,
+                minValue = -35f,
+                maxValue = 35f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = ElectricCyan,
-                onValueChange = { v -> updateFitLive { it.copy(shoulderX = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Shoulder Y",
-                valueProvider = { liveRigState.rigFitState.value.shoulderY },
-                range = -35f..35f,
+                valueState = liveRigState.shoulderYState,
+                minValue = -35f,
+                maxValue = 35f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = ElectricCyan,
-                onValueChange = { v -> updateFitLive { it.copy(shoulderY = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Hip X",
-                valueProvider = { liveRigState.rigFitState.value.hipX },
-                range = -30f..30f,
+                valueState = liveRigState.hipXState,
+                minValue = -30f,
+                maxValue = 30f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = ElectricCyan,
-                onValueChange = { v -> updateFitLive { it.copy(hipX = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Hip Y",
-                valueProvider = { liveRigState.rigFitState.value.hipY },
-                range = -35f..35f,
+                valueState = liveRigState.hipYState,
+                minValue = -35f,
+                maxValue = 35f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = ElectricCyan,
-                onValueChange = { v -> updateFitLive { it.copy(hipY = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
         }
 
@@ -580,43 +586,47 @@ private fun JointsAndFaceSubTab(
         ) {
             RigFitSlimSliderRow(
                 label = "Eye Y",
-                valueProvider = { liveRigState.rigFitState.value.eyeY },
-                range = -45f..45f,
+                valueState = liveRigState.eyeYState,
+                minValue = -45f,
+                maxValue = 45f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = PinkLayer,
-                onValueChange = { v -> updateFitLive { it.copy(eyeY = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Eye Gap",
-                valueProvider = { liveRigState.rigFitState.value.eyeGap },
-                range = -25f..25f,
+                valueState = liveRigState.eyeGapState,
+                minValue = -25f,
+                maxValue = 25f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = PinkLayer,
-                onValueChange = { v -> updateFitLive { it.copy(eyeGap = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Mouth Y",
-                valueProvider = { liveRigState.rigFitState.value.mouthY },
-                range = -45f..45f,
+                valueState = liveRigState.mouthYState,
+                minValue = -45f,
+                maxValue = 45f,
                 defaultValue = 0f,
                 unit = "px",
                 accent = PinkLayer,
-                onValueChange = { v -> updateFitLive { it.copy(mouthY = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
             RigFitSlimSliderRow(
                 label = "Face Scale",
-                valueProvider = { liveRigState.rigFitState.value.faceSc },
-                range = 55f..165f,
+                valueState = liveRigState.faceScState,
+                minValue = 55f,
+                maxValue = 165f,
                 defaultValue = 100f,
                 unit = "%",
                 accent = PinkLayer,
-                onValueChange = { v -> updateFitLive { it.copy(faceSc = v) } },
-                onValueChangeFinished = ::commitNow
+                onScrubbingChanged = onScrubChanged,
+                onValueChangeFinished = commitNow
             )
         }
     }
@@ -627,9 +637,9 @@ private fun SeamTogglePillsRow(
     liveRigState: LiveRigPreviewState,
     onCommitRigFit: (RigFitConfig) -> Unit
 ) {
-    val tuckBehind by remember(liveRigState) { derivedStateOf { liveRigState.rigFitState.value.tuckBehind } }
-    val autoPatch by remember(liveRigState) { derivedStateOf { liveRigState.rigFitState.value.autoPatch } }
-    val armsOverTorso by remember(liveRigState) { derivedStateOf { liveRigState.rigFitState.value.armsOverTorso } }
+    val tuckBehind = liveRigState.tuckBehindState.value
+    val autoPatch = liveRigState.autoPatchState.value
+    val armsOverTorso = liveRigState.armsOverTorsoState.value
 
     Row(
         modifier = Modifier
@@ -644,9 +654,8 @@ private fun SeamTogglePillsRow(
             accent = ElectricCyan,
             testTag = "rig_fit_tuck_behind",
             onToggle = {
-                val next = liveRigState.rigFitState.value.copy(tuckBehind = !tuckBehind)
-                liveRigState.rigFitState.value = next
-                onCommitRigFit(next)
+                liveRigState.tuckBehindState.value = !tuckBehind
+                onCommitRigFit(liveRigState.snapshotRigFit())
             }
         )
         RigFitCompactTogglePill(
@@ -655,9 +664,8 @@ private fun SeamTogglePillsRow(
             accent = EmeraldLayer,
             testTag = "rig_fit_auto_patch",
             onToggle = {
-                val next = liveRigState.rigFitState.value.copy(autoPatch = !autoPatch)
-                liveRigState.rigFitState.value = next
-                onCommitRigFit(next)
+                liveRigState.autoPatchState.value = !autoPatch
+                onCommitRigFit(liveRigState.snapshotRigFit())
             }
         )
         RigFitCompactTogglePill(
@@ -666,9 +674,8 @@ private fun SeamTogglePillsRow(
             accent = AmberKeyframe,
             testTag = "rig_fit_arms_over_torso",
             onToggle = {
-                val next = liveRigState.rigFitState.value.copy(armsOverTorso = !armsOverTorso)
-                liveRigState.rigFitState.value = next
-                onCommitRigFit(next)
+                liveRigState.armsOverTorsoState.value = !armsOverTorso
+                onCommitRigFit(liveRigState.snapshotRigFit())
             }
         )
     }
@@ -679,6 +686,10 @@ private fun PoseTestSubTab(
     liveRigState: LiveRigPreviewState,
     modifier: Modifier = Modifier
 ) {
+    val onScrubChanged = remember(liveRigState) {
+        { active: Boolean -> liveRigState.isScrubbingState.value = active }
+    }
+
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -689,116 +700,116 @@ private fun PoseTestSubTab(
         PoseGroupCard(title = "HEAD & SPINE", dotColor = EmeraldLayer) {
             BonePoseSliderBlock(
                 label = "Head",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.headNodOffset },
-                range = -45f..45f,
-                testTag = "pose_bone_head"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(headNodOffset = deg)
-            }
+                valueState = liveRigState.headNodState,
+                minValue = -45f,
+                maxValue = 45f,
+                testTag = "pose_bone_head",
+                onScrubbingChanged = onScrubChanged
+            )
             BonePoseSliderBlock(
                 label = "Torso",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.torsoTiltOffset },
-                range = -35f..35f,
-                testTag = "pose_bone_torso"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(torsoTiltOffset = deg)
-            }
+                valueState = liveRigState.torsoTiltState,
+                minValue = -35f,
+                maxValue = 35f,
+                testTag = "pose_bone_torso",
+                onScrubbingChanged = onScrubChanged
+            )
         }
 
         // 2. RIGHT ARM CHAIN (PARENT -> CHILD)
         PoseGroupCard(title = "RIGHT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
             BonePoseSliderBlock(
                 label = "R_UpperArm",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.rightArmOffset },
-                range = -165f..165f,
-                testTag = "pose_bone_r_upper_arm"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightArmOffset = deg)
-            }
+                valueState = liveRigState.rightArmState,
+                minValue = -165f,
+                maxValue = 165f,
+                testTag = "pose_bone_r_upper_arm",
+                onScrubbingChanged = onScrubChanged
+            )
             BonePoseSliderBlock(
                 label = "R_LowerArm",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.rightForearmOffset },
-                range = -150f..150f,
-                testTag = "pose_bone_r_lower_arm"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightForearmOffset = deg)
-            }
+                valueState = liveRigState.rightForearmState,
+                minValue = -150f,
+                maxValue = 150f,
+                testTag = "pose_bone_r_lower_arm",
+                onScrubbingChanged = onScrubChanged
+            )
             BonePoseSliderBlock(
                 label = "R_Hand",
-                valueProvider = { liveRigState.rightHandDegState.floatValue },
-                range = -90f..90f,
-                testTag = "pose_bone_r_hand"
-            ) { deg ->
-                liveRigState.rightHandDegState.floatValue = deg
-            }
+                valueState = liveRigState.rightHandDegState,
+                minValue = -90f,
+                maxValue = 90f,
+                testTag = "pose_bone_r_hand",
+                onScrubbingChanged = onScrubChanged
+            )
         }
 
         // 3. LEFT ARM CHAIN (PARENT -> CHILD)
         PoseGroupCard(title = "LEFT ARM CHAIN (PARENT → CHILD)", dotColor = EmeraldLayer) {
             BonePoseSliderBlock(
                 label = "L_UpperArm",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.leftArmOffset },
-                range = -165f..165f,
-                testTag = "pose_bone_l_upper_arm"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftArmOffset = deg)
-            }
+                valueState = liveRigState.leftArmState,
+                minValue = -165f,
+                maxValue = 165f,
+                testTag = "pose_bone_l_upper_arm",
+                onScrubbingChanged = onScrubChanged
+            )
             BonePoseSliderBlock(
                 label = "L_LowerArm",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.leftForearmOffset },
-                range = -150f..150f,
-                testTag = "pose_bone_l_lower_arm"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftForearmOffset = deg)
-            }
+                valueState = liveRigState.leftForearmState,
+                minValue = -150f,
+                maxValue = 150f,
+                testTag = "pose_bone_l_lower_arm",
+                onScrubbingChanged = onScrubChanged
+            )
             BonePoseSliderBlock(
                 label = "L_Hand",
-                valueProvider = { liveRigState.leftHandDegState.floatValue },
-                range = -90f..90f,
-                testTag = "pose_bone_l_hand"
-            ) { deg ->
-                liveRigState.leftHandDegState.floatValue = deg
-            }
+                valueState = liveRigState.leftHandDegState,
+                minValue = -90f,
+                maxValue = 90f,
+                testTag = "pose_bone_l_hand",
+                onScrubbingChanged = onScrubChanged
+            )
         }
 
         // 4. RIGHT LEG CHAIN
         PoseGroupCard(title = "RIGHT LEG CHAIN", dotColor = EmeraldLayer) {
             BonePoseSliderBlock(
                 label = "R_UpperLeg",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.rightLegOffset },
-                range = -120f..120f,
-                testTag = "pose_bone_r_upper_leg"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightLegOffset = deg)
-            }
+                valueState = liveRigState.rightLegState,
+                minValue = -120f,
+                maxValue = 120f,
+                testTag = "pose_bone_r_upper_leg",
+                onScrubbingChanged = onScrubChanged
+            )
             BonePoseSliderBlock(
                 label = "R_LowerLeg",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.rightKneeOffset },
-                range = -135f..135f,
-                testTag = "pose_bone_r_lower_leg"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(rightKneeOffset = deg)
-            }
+                valueState = liveRigState.rightKneeState,
+                minValue = -135f,
+                maxValue = 135f,
+                testTag = "pose_bone_r_lower_leg",
+                onScrubbingChanged = onScrubChanged
+            )
         }
 
         // 5. LEFT LEG CHAIN
         PoseGroupCard(title = "LEFT LEG CHAIN", dotColor = EmeraldLayer) {
             BonePoseSliderBlock(
                 label = "L_UpperLeg",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.leftLegOffset },
-                range = -120f..120f,
-                testTag = "pose_bone_l_upper_leg"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftLegOffset = deg)
-            }
+                valueState = liveRigState.leftLegState,
+                minValue = -120f,
+                maxValue = 120f,
+                testTag = "pose_bone_l_upper_leg",
+                onScrubbingChanged = onScrubChanged
+            )
             BonePoseSliderBlock(
                 label = "L_LowerLeg",
-                valueProvider = { liveRigState.poseTestOffsetsState.value.leftKneeOffset },
-                range = -135f..135f,
-                testTag = "pose_bone_l_lower_leg"
-            ) { deg ->
-                liveRigState.poseTestOffsetsState.value = liveRigState.poseTestOffsetsState.value.copy(leftKneeOffset = deg)
-            }
+                valueState = liveRigState.leftKneeState,
+                minValue = -135f,
+                maxValue = 135f,
+                testTag = "pose_bone_l_lower_leg",
+                onScrubbingChanged = onScrubChanged
+            )
         }
     }
 }
@@ -853,13 +864,13 @@ private fun LayersOrderSubTab(
     onCommitRigFit: (RigFitConfig) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val fit = liveRigState.rigFitState.value.sanitized()
-    val currentLayers = fit.layerOrder ?: RigFitConfig.CANONICAL_LAYERS
+    val customOrder = liveRigState.layerOrderState.value
+    val currentLayers = customOrder?.takeIf { it.size == RigFitConfig.CANONICAL_LAYERS.size }
+        ?: RigFitConfig.CANONICAL_LAYERS
 
     fun applyLayerOrder(nextOrder: List<String>?) {
-        val next = fit.copy(layerOrder = nextOrder)
-        liveRigState.rigFitState.value = next
-        onCommitRigFit(next)
+        liveRigState.layerOrderState.value = nextOrder
+        onCommitRigFit(liveRigState.snapshotRigFit())
     }
 
     Column(
@@ -876,9 +887,9 @@ private fun LayersOrderSubTab(
         ) {
             LAYER_ORDER_PRESETS.forEach { preset ->
                 val isSelected = if (preset.order == null) {
-                    fit.layerOrder == null
+                    customOrder == null
                 } else {
-                    fit.layerOrder == preset.order
+                    customOrder == preset.order
                 }
                 Surface(
                     onClick = { applyLayerOrder(preset.order) },
@@ -911,9 +922,9 @@ private fun LayersOrderSubTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (fit.layerOrder == null) "Mode: Auto 5-Angle Depth (tap arrows to customize)" else "Custom Z-Order: #1 Back → #8 Front",
+                text = if (customOrder == null) "Mode: Auto 5-Angle Depth (tap arrows to customize)" else "Custom Z-Order: #1 Back → #8 Front",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (fit.layerOrder == null) EmeraldLayer else VioletLayer
+                color = if (customOrder == null) EmeraldLayer else VioletLayer
             )
         }
 
@@ -1100,16 +1111,17 @@ private fun PoseGroupCard(
 @Composable
 private fun BonePoseSliderBlock(
     label: String,
-    valueProvider: () -> Float,
-    range: ClosedFloatingPointRange<Float>,
+    valueState: MutableFloatState,
+    minValue: Float,
+    maxValue: Float,
     testTag: String,
-    onValueChange: (Float) -> Unit
+    onScrubbingChanged: (Boolean) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1124,21 +1136,22 @@ private fun BonePoseSliderBlock(
                 maxLines = 1
             )
             IsolatedValueBadge(
-                valueProvider = valueProvider,
+                valueState = valueState,
                 defaultValue = 0f,
                 unit = "°",
                 accent = AmberKeyframe,
                 minWidthDp = 38,
                 testTag = "${testTag}_reset",
-                onReset = { onValueChange(0f) }
+                onReset = { valueState.floatValue = 0f }
             )
         }
         StudioSlimSlider(
-            valueProvider = valueProvider,
-            range = range,
+            valueState = valueState,
+            minValue = minValue,
+            maxValue = maxValue,
             defaultValue = 0f,
             accentColor = AmberKeyframe,
-            onValueChange = onValueChange,
+            onScrubbingChanged = onScrubbingChanged,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -1147,12 +1160,13 @@ private fun BonePoseSliderBlock(
 @Composable
 private fun RigFitSlimSliderRow(
     label: String,
-    valueProvider: () -> Float,
-    range: ClosedFloatingPointRange<Float>,
+    valueState: MutableFloatState,
+    minValue: Float,
+    maxValue: Float,
     defaultValue: Float,
     unit: String,
     accent: Color,
-    onValueChange: (Float) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
     onValueChangeFinished: () -> Unit
 ) {
     Row(
@@ -1168,22 +1182,23 @@ private fun RigFitSlimSliderRow(
             modifier = Modifier.width(74.dp)
         )
         StudioSlimSlider(
-            valueProvider = valueProvider,
-            range = range,
+            valueState = valueState,
+            minValue = minValue,
+            maxValue = maxValue,
             defaultValue = defaultValue,
             accentColor = accent,
-            onValueChange = onValueChange,
+            onScrubbingChanged = onScrubbingChanged,
             onValueChangeFinished = onValueChangeFinished,
             modifier = Modifier.weight(1f)
         )
         IsolatedValueBadge(
-            valueProvider = valueProvider,
+            valueState = valueState,
             defaultValue = defaultValue,
             unit = unit,
             accent = accent,
             minWidthDp = 42,
             onReset = {
-                onValueChange(defaultValue)
+                valueState.floatValue = defaultValue
                 onValueChangeFinished()
             }
         )
@@ -1191,12 +1206,12 @@ private fun RigFitSlimSliderRow(
 }
 
 /**
- * Isolated value pill badge: reads ONLY the single slider's rounded integer so dragging a slider
- * never recomposes sibling sliders, parent cards, or the main screen!
+ * Isolated value pill badge: subscribes ONLY to its own single [FloatState]'s rounded integer so dragging
+ * one slider never recomposes sibling sliders, cards, or the parent screen!
  */
 @Composable
 private fun IsolatedValueBadge(
-    valueProvider: () -> Float,
+    valueState: FloatState,
     defaultValue: Float,
     unit: String,
     accent: Color,
@@ -1204,7 +1219,7 @@ private fun IsolatedValueBadge(
     testTag: String? = null,
     onReset: () -> Unit
 ) {
-    val intVal by remember(valueProvider) { derivedStateOf { valueProvider().roundToInt() } }
+    val intVal by remember(valueState) { derivedStateOf { valueState.floatValue.roundToInt() } }
     val isModified = abs(intVal - defaultValue.roundToInt()) >= 1
     Surface(
         color = Color(0xFF0A0F18),
@@ -1232,103 +1247,133 @@ private fun IsolatedValueBadge(
 }
 
 /**
- * Hardware-smooth zero-recomposition studio slider:
- * - Reads [valueProvider] strictly inside Canvas DrawScope -> ZERO recompositions on drag!
- * - Single unified `awaitEachGesture` with smart horizontal/vertical axis lock:
- *   * Direct 1:1 finger-to-thumb tracking (no stale value capture, no jump-backs!)
- *   * Vertical swipes pass cleanly through to parent `verticalScroll`
- *   * Instant tap-to-seek when tapped cleanly
+ * Hardware-isolated 120Hz zero-recomposition studio slider:
+ * - Reads [valueState] strictly inside an isolated `graphicsLayer()` Canvas DrawScope ->
+ *   ZERO recompositions and ZERO parent RenderNode dirtying!
+ * - Instant Thumb-Grab Detection: touching on or near the thumb locks horizontal IMMEDIATELY on DOWN
+ *   with zero touchSlop deadzone, zero thumb jump, and zero verticalScroll hijacking!
+ * - Touching away from the thumb on the track still allows effortless vertical scrolling through bone cards,
+ *   or instant tap-to-seek on clean taps!
+ * - Fluid continuous float motion (no chunky integer stair-stepping).
  */
 @Composable
 private fun StudioSlimSlider(
-    valueProvider: () -> Float,
-    range: ClosedFloatingPointRange<Float>,
+    valueState: MutableFloatState,
+    minValue: Float,
+    maxValue: Float,
     defaultValue: Float,
     accentColor: Color,
-    onValueChange: (Float) -> Unit,
+    onScrubbingChanged: ((Boolean) -> Unit)? = null,
     onValueChangeFinished: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var widthPx by remember { mutableIntStateOf(1) }
-    val currentOnChange by rememberUpdatedState(onValueChange)
+    val currentOnScrub by rememberUpdatedState(onScrubbingChanged)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
-    val currentRange by rememberUpdatedState(range)
-    val currentValueProvider by rememberUpdatedState(valueProvider)
+    val span = (maxValue - minValue).coerceAtLeast(0.001f)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .height(26.dp)
+            .height(36.dp)
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(range) {
+            .pointerInput(valueState, minValue, maxValue) {
                 val touchSlop = viewConfiguration.touchSlop
-                val padPx = 8.dp.toPx()
+                val padPx = 9.dp.toPx()
+                val thumbHitRadiusPx = 28.dp.toPx()
 
-                fun xToQuantizedValue(xPx: Float): Float {
+                fun xToSmoothValue(xPx: Float): Float {
                     val usable = (widthPx.toFloat() - padPx * 2f).coerceAtLeast(1f)
                     val f = ((xPx - padPx) / usable).coerceIn(0f, 1f)
-                    val raw = currentRange.start + f * (currentRange.endInclusive - currentRange.start)
-                    return raw.roundToInt().toFloat().coerceIn(currentRange.start, currentRange.endInclusive)
+                    val raw = minValue + f * span
+                    // Smooth 0.1-unit fluid precision (zero stair-stepping, cleanly snaps near exact zero)
+                    val snapped = if (abs(raw - defaultValue) < span * 0.006f) defaultValue else (raw * 10f).roundToInt() * 0.1f
+                    return snapped.coerceIn(minValue, maxValue)
+                }
+
+                fun valueToX(v: Float): Float {
+                    val usable = (widthPx.toFloat() - padPx * 2f).coerceAtLeast(1f)
+                    val f = ((v - minValue) / span).coerceIn(0f, 1f)
+                    return padPx + f * usable
                 }
 
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downX = down.position.x
                     val downY = down.position.y
-                    var lockedHorizontal = false
+                    val thumbXAtDown = valueToX(valueState.floatValue)
+                    val touchedThumb = abs(downX - thumbXAtDown) <= thumbHitRadiusPx
+
+                    var lockedHorizontal = touchedThumb
+                    var grabOffsetPx = if (touchedThumb) (downX - thumbXAtDown) else 0f
                     var cancelledForVerticalScroll = false
-                    var lastEmitted = currentValueProvider()
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                        if (change == null || !change.pressed) {
-                            // Clean tap without drag -> instant seek to tapped position
-                            if (!lockedHorizontal && !cancelledForVerticalScroll) {
-                                val tapVal = xToQuantizedValue(downX)
-                                if (tapVal != lastEmitted) {
-                                    currentOnChange(tapVal)
+                    if (touchedThumb) {
+                        // Instant thumb lock: zero deadzone, zero jump, parent verticalScroll cannot steal it!
+                        down.consume()
+                        currentOnScrub?.invoke(true)
+                    }
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed) {
+                                if (!lockedHorizontal && !cancelledForVerticalScroll) {
+                                    // Clean tap on track -> instant seek
+                                    val tapVal = xToSmoothValue(downX)
+                                    if (tapVal != valueState.floatValue) {
+                                        valueState.floatValue = tapVal
+                                    }
+                                    currentOnFinished?.invoke()
+                                } else if (lockedHorizontal) {
+                                    currentOnFinished?.invoke()
                                 }
-                                currentOnFinished?.invoke()
-                            } else if (lockedHorizontal) {
-                                currentOnFinished?.invoke()
-                            }
-                            break
-                        }
-
-                        val dx = change.position.x - downX
-                        val dy = change.position.y - downY
-
-                        if (!lockedHorizontal) {
-                            if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
-                                // User is scrolling vertically through bone cards — yield cleanly!
-                                cancelledForVerticalScroll = true
                                 break
                             }
-                            if (abs(dx) >= touchSlop * 0.35f) {
-                                lockedHorizontal = true
+
+                            val dx = change.position.x - downX
+                            val dy = change.position.y - downY
+
+                            if (!lockedHorizontal) {
+                                if (abs(dy) > touchSlop * 0.7f && abs(dy) > abs(dx) * 1.15f) {
+                                    cancelledForVerticalScroll = true
+                                    break
+                                }
+                                if (abs(dx) >= touchSlop * 0.35f) {
+                                    lockedHorizontal = true
+                                    grabOffsetPx = 0f
+                                    currentOnScrub?.invoke(true)
+                                }
+                            }
+
+                            if (lockedHorizontal) {
+                                change.consume()
+                                val targetX = change.position.x - grabOffsetPx
+                                val nextVal = xToSmoothValue(targetX)
+                                if (nextVal != valueState.floatValue) {
+                                    valueState.floatValue = nextVal
+                                }
                             }
                         }
-
+                    } finally {
                         if (lockedHorizontal) {
-                            change.consume()
-                            val nextVal = xToQuantizedValue(change.position.x)
-                            if (nextVal != lastEmitted) {
-                                lastEmitted = nextVal
-                                currentOnChange(nextVal)
-                            }
+                            currentOnScrub?.invoke(false)
                         }
                     }
                 }
             }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val span = (range.endInclusive - range.start).coerceAtLeast(0.001f)
-            val clamped = valueProvider().coerceIn(range.start, range.endInclusive)
-            val frac = ((clamped - range.start) / span).coerceIn(0f, 1f)
-            val zeroFrac = ((defaultValue.coerceIn(range.start, range.endInclusive) - range.start) / span).coerceIn(0f, 1f)
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer()
+        ) {
+            val clamped = valueState.floatValue.coerceIn(minValue, maxValue)
+            val frac = ((clamped - minValue) / span).coerceIn(0f, 1f)
+            val zeroFrac = ((defaultValue.coerceIn(minValue, maxValue) - minValue) / span).coerceIn(0f, 1f)
 
-            val pad = 8.dp.toPx()
+            val pad = 9.dp.toPx()
             val trackH = 4.dp.toPx()
             val trackTop = (size.height - trackH) * 0.5f
             val usableW = (size.width - pad * 2f).coerceAtLeast(1f)
@@ -1349,7 +1394,7 @@ private fun StudioSlimSlider(
             val segW = abs(thumbX - zeroX)
             if (segW > 1f) {
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.75f),
+                    color = accentColor.copy(alpha = 0.78f),
                     topLeft = Offset(segLeft, trackTop),
                     size = Size(segW, trackH),
                     cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
@@ -1367,20 +1412,20 @@ private fun StudioSlimSlider(
 
             // Soft thumb glow halo
             drawCircle(
-                color = accentColor.copy(alpha = 0.22f),
-                radius = 9.5.dp.toPx(),
+                color = accentColor.copy(alpha = 0.24f),
+                radius = 10.5.dp.toPx(),
                 center = Offset(thumbX, centerY)
             )
             // Outer crisp dark border
             drawCircle(
                 color = Color(0xFF0A0F18),
-                radius = 7.2.dp.toPx(),
+                radius = 7.8.dp.toPx(),
                 center = Offset(thumbX, centerY)
             )
             // Vibrant thumb core
             drawCircle(
                 color = accentColor,
-                radius = 6.dp.toPx(),
+                radius = 6.5.dp.toPx(),
                 center = Offset(thumbX, centerY)
             )
         }

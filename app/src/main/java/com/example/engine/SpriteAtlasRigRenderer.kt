@@ -46,11 +46,81 @@ object SpriteAtlasRigRenderer {
         )
         val eyeClipPath = Path()
         val headMeshVerts = FloatArray(32)
+        val rigSlots = Pseudo3DRigEngine.MutableRigSlotTransforms()
         // Quantized brightness ColorMatrixColorFilter pool (0.60f..1.40f in 0.02f steps -> 41 slots, zero per-frame alloc)
         val brightnessFilters = arrayOfNulls<ColorMatrixColorFilter>(41)
         val brightnessMatrix = ColorMatrix()
         var lastTintColor: Int? = null
         var cachedTintFilter: PorterDuffColorFilter? = null
+
+        // 32-entry primitive ring cache for Auto-Patch joint color sampling (eliminates 40 JNI getPixel() calls/frame!)
+        private val patchCacheSize = 32
+        private val patchBmpIdentity = IntArray(patchCacheSize)
+        private val patchBmpGen = IntArray(patchCacheSize)
+        private val patchYBucket = IntArray(patchCacheSize)
+        private val patchSampledArgb = IntArray(patchCacheSize)
+        private var patchWriteCursor = 0
+
+        fun getCachedAutoPatchArgb(bmp: Bitmap, sampleYFrac: Float): Int {
+            val id = System.identityHashCode(bmp)
+            val gen = bmp.generationId
+            val yBucket = (sampleYFrac * 100f).toInt()
+            for (i in 0 until patchCacheSize) {
+                if (patchBmpIdentity[i] == id && patchBmpGen[i] == gen && patchYBucket[i] == yBucket) {
+                    return patchSampledArgb[i]
+                }
+            }
+            val sampled = sampleInteriorPatchArgb(bmp, sampleYFrac)
+            val slot = patchWriteCursor
+            patchBmpIdentity[slot] = id
+            patchBmpGen[slot] = gen
+            patchYBucket[slot] = yBucket
+            patchSampledArgb[slot] = sampled
+            patchWriteCursor = (slot + 1) and (patchCacheSize - 1)
+            return sampled
+        }
+
+        private fun sampleInteriorPatchArgb(sampleBmp: Bitmap, sampleYFrac: Float): Int {
+            val w = sampleBmp.width
+            val h = sampleBmp.height
+            if (w <= 2 || h <= 2) return 0
+            val baseX = (w * 0.50f).toInt().coerceIn(1, w - 2)
+            val baseY = (h * sampleYFrac).toInt().coerceIn(1, h - 2)
+            val dx = (w * 0.12f).toInt().coerceAtLeast(1)
+            val dy = (h * 0.06f).toInt().coerceAtLeast(1)
+            var rSum = 0
+            var gSum = 0
+            var bSum = 0
+            var aSum = 0
+            var count = 0
+            for (i in 0 until 5) {
+                val sx = when (i) {
+                    1 -> (baseX - dx).coerceIn(0, w - 1)
+                    2 -> (baseX + dx).coerceIn(0, w - 1)
+                    else -> baseX
+                }
+                val sy = when (i) {
+                    3 -> (baseY - dy).coerceIn(0, h - 1)
+                    4 -> (baseY + dy).coerceIn(0, h - 1)
+                    else -> baseY
+                }
+                val px = sampleBmp.getPixel(sx, sy)
+                val a = (px ushr 24) and 0xFF
+                if (a < 140) continue
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val lum = (299 * r + 587 * g + 114 * b) / 1000
+                if (lum < 28 && count > 0) continue
+                rSum += r
+                gSum += g
+                bSum += b
+                aSum += a
+                count++
+            }
+            if (count == 0) return 0
+            return Color.argb(aSum / count, rSum / count, gSum / count, bSum / count)
+        }
 
         fun tintFilter(tintColor: Int?): PorterDuffColorFilter? {
             if (tintColor == null) return null
@@ -170,19 +240,22 @@ object SpriteAtlasRigRenderer {
             restArmDeg = 0f,
             isMoving = isMoving
         )
-        val breath = Pseudo3DRigEngine.computeBreathingWave(timeSec, pseudo3D.breathingAmount, p3dActive)
+        val slots3D = scratch.rigSlots
+        Pseudo3DRigEngine.fillAllRigSlotTransforms(effectiveOrientation, pseudo3D, timeSec, slots3D)
+        val breathVerticalLiftNorm = slots3D.breathVerticalLiftNorm
+        val breathShoulderLiftNorm = slots3D.breathShoulderLiftNorm
         val headBoxW = 56f * s
         val headBoxH = 65f * s
-        val headTx = Pseudo3DRigEngine.computeSlotTransform("head", effectiveOrientation, pseudo3D, timeSec)
-        val torsoTx = Pseudo3DRigEngine.computeSlotTransform("chest_body", effectiveOrientation, pseudo3D, timeSec)
-        val hairBackTx = Pseudo3DRigEngine.computeSlotTransform("hair_back", effectiveOrientation, pseudo3D, timeSec)
-        val hairFrontTx = Pseudo3DRigEngine.computeSlotTransform("hair_front", effectiveOrientation, pseudo3D, timeSec)
-        val accTx = Pseudo3DRigEngine.computeSlotTransform("accessory", effectiveOrientation, pseudo3D, timeSec)
-        val eyeWhiteTx = Pseudo3DRigEngine.computeSlotTransform("eye_white", effectiveOrientation, pseudo3D, timeSec)
-        val eyeballTx = Pseudo3DRigEngine.computeSlotTransform("eyeball", effectiveOrientation, pseudo3D, timeSec)
-        val eyelidTx = Pseudo3DRigEngine.computeSlotTransform("eyelid", effectiveOrientation, pseudo3D, timeSec)
-        val browTx = Pseudo3DRigEngine.computeSlotTransform("brow_idle", effectiveOrientation, pseudo3D, timeSec)
-        val lipTx = Pseudo3DRigEngine.computeSlotTransform("lip_idle", effectiveOrientation, pseudo3D, timeSec)
+        val headTx = slots3D.head
+        val torsoTx = slots3D.torso
+        val hairBackTx = slots3D.hairBack
+        val hairFrontTx = slots3D.hairFront
+        val accTx = slots3D.acc
+        val eyeWhiteTx = slots3D.eyeWhite
+        val eyeballTx = slots3D.eyeball
+        val eyelidTx = slots3D.eyelid
+        val browTx = slots3D.brow
+        val lipTx = slots3D.lip
 
         fun applyPartBrightness(brightness: Float) {
             paint.colorFilter = baseTintFilter ?: if (p3dActive) scratch.brightnessFilter(brightness) else null
@@ -254,7 +327,7 @@ object SpriteAtlasRigRenderer {
                 canvas.save()
                 canvas.translate(
                     (headTx.dx + hairBackTx.dx) * headBoxW,
-                    headPivotY + (headTx.dy + hairBackTx.dy) * headBoxH - breath.verticalLiftNorm * 14f * s
+                    headPivotY + (headTx.dy + hairBackTx.dy) * headBoxH - breathVerticalLiftNorm * 14f * s
                 )
                 canvas.rotate(headNodTotal + hairBackTx.rotationDeltaDeg)
                 canvas.scale(hairBackTx.scaleX, hairBackTx.scaleY)
@@ -289,7 +362,7 @@ object SpriteAtlasRigRenderer {
             drawArmChain(
                 canvas = canvas,
                 originX = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breathShoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
                 handDeg = leftHandDeg,
@@ -336,7 +409,7 @@ object SpriteAtlasRigRenderer {
             drawArmChain(
                 canvas = canvas,
                 originX = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
+                originY = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breathShoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
                 handDeg = rightHandDeg,
@@ -438,7 +511,7 @@ object SpriteAtlasRigRenderer {
             val neckBmp = slices[AtlasPartSlot.NECK] ?: return
             if (neckBmp.isRecycled) return
             canvas.save()
-            canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.45f - breath.verticalLiftNorm * 10f * s)
+            canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.45f - breathVerticalLiftNorm * 10f * s)
             drawBitmapAnchored(canvas, neckBmp, 16.5f * s, 22f * s, 0.50f, 0.72f, paint, scratch.dst)
             canvas.restore()
         }
@@ -449,7 +522,7 @@ object SpriteAtlasRigRenderer {
             canvas.save()
             canvas.translate(
                 torsoTx.dx * 42f * s,
-                -33.5f * s + neckOffsetY * 0.25f + torsoTx.dy * 42f * s - breath.verticalLiftNorm * 10f * s
+                -33.5f * s + neckOffsetY * 0.25f + torsoTx.dy * 42f * s - breathVerticalLiftNorm * 10f * s
             )
             if (p3dActive) {
                 canvas.rotate(torsoTx.rotationDeltaDeg + pose.accessoryFlutterDeg * 0.20f)
@@ -484,7 +557,7 @@ object SpriteAtlasRigRenderer {
             canvas.save()
             canvas.translate(
                 headTx.dx * headBoxW,
-                headPivotY + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
+                headPivotY + headTx.dy * headBoxH - breathVerticalLiftNorm * 14f * s
             )
             canvas.rotate(headNodTotal)
 
@@ -630,8 +703,14 @@ object SpriteAtlasRigRenderer {
                                 val lookY = (organicFace?.eyeLookY ?: 0f) * 1.5f * s + extraP3dLookY
                                 val pScale = (organicFace?.pupilScale ?: 1f).coerceIn(0.72f, 1.24f)
                                 canvas.save()
-                                // Clip eyeball cleanly inside eye_white oval
-                                if (eyeWhite != null) {
+                                // Only invoke expensive GPU stencil clipPath when extreme gaze or squint approaches the sclera edge
+                                val needsOvalClip = eyeWhite != null && (
+                                    eyeOpenScaleY < 0.86f ||
+                                        kotlin.math.abs(lookX) > eyeW * 0.14f ||
+                                        kotlin.math.abs(lookY) > eyeH * 0.10f ||
+                                        pScale > 1.08f
+                                    )
+                                if (needsOvalClip) {
                                     scratch.dst.set(-eyeW * 0.46f, -eyeH * 0.45f * eyeOpenScaleY, eyeW * 0.46f, eyeH * 0.45f * eyeOpenScaleY)
                                     scratch.eyeClipPath.reset()
                                     scratch.eyeClipPath.addOval(scratch.dst, Path.Direction.CW)
@@ -829,11 +908,11 @@ object SpriteAtlasRigRenderer {
 
         if (showJointDebugOverlay) {
             val shL_x = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s
-            val shL_y = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s
+            val shL_y = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breathShoulderLiftNorm * 18f * s
             val shR_x = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s
-            val shR_y = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s
+            val shR_y = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breathShoulderLiftNorm * 18f * s
             val neckX = headTx.dx * headBoxW
-            val neckY = headPivotY + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
+            val neckY = headPivotY + headTx.dy * headBoxH - breathVerticalLiftNorm * 14f * s
             val hipY = 23f * s + hipOffsetY
 
             // Skeletal alignment bars: Shoulder bar, Hip bar, and Spine connector
@@ -902,13 +981,15 @@ object SpriteAtlasRigRenderer {
         val upperBoxH = 34f * s
         val lowerBoxW = 17.5f * s
         val lowerBoxH = 31f * s
-        val upperGeo = ConcentricBallJointMath.computeLimbJointGeometry(upperBoxW, upperBoxH, rigFit, s)
-        val lowerGeo = ConcentricBallJointMath.computeLimbJointGeometry(lowerBoxW, lowerBoxH, rigFit, s)
+        val upperAnchorY = ConcentricBallJointMath.computeBallAnchorY(upperBoxW, upperBoxH)
+        val lowerAnchorY = ConcentricBallJointMath.computeBallAnchorY(lowerBoxW, lowerBoxH)
+        val upperPatchRx = (upperBoxW * 0.36f).coerceAtLeast(1.5f)
+        val upperPatchRy = (upperBoxW * 0.30f).coerceAtLeast(1.2f)
         val overlapDelta = rigFit.overlap * 0.28f * s
         val upperLen = (27.5f * s - overlapDelta).coerceIn(upperBoxH * 0.34f, upperBoxH * 0.94f)
         val lowerLen = (24.5f * s - overlapDelta * 0.85f).coerceIn(lowerBoxH * 0.34f, lowerBoxH * 0.94f)
-        val upperPivotV = ((0.14f + (upperGeo.anchorYNorm - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
-        val lowerPivotV = ((0.14f + (lowerGeo.anchorYNorm - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
+        val upperPivotV = ((0.14f + (upperAnchorY - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
+        val lowerPivotV = ((0.14f + (lowerAnchorY - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
 
         canvas.save()
         canvas.translate(originX, originY)
@@ -976,17 +1057,17 @@ object SpriteAtlasRigRenderer {
         }
 
         if (rigFit.autoPatch && upperBmp != null && !upperBmp.isRecycled) {
-            // Concentric ball-joint seam cap at shoulder socket & elbow hinge (inherits 2.5D depth shade!)
-            drawAutoJointPatch(canvas, upperBmp, 0f, 0f, upperGeo.patchRadiusX * 0.82f, upperGeo.patchRadiusY * 0.78f, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.32f)
-            drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperGeo.patchRadiusX, upperGeo.patchRadiusY, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.68f)
+            // Concentric ball-joint seam cap at shoulder socket & elbow hinge (O(1) cached color, zero JNI getPixel!)
+            drawAutoJointPatch(canvas, upperBmp, 0f, 0f, upperPatchRx * 0.82f, upperPatchRy * 0.78f, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.32f)
+            drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperPatchRx, upperPatchRy, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.68f)
         }
         if (showJointDebugOverlay) {
             // Upper arm bone spine line + concentric shoulder & elbow ball-joint sockets
             scratch.guideStroke.color = guideAccentColor
             scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.4f)
             canvas.drawLine(0f, 0f, 0f, upperLen, scratch.guideStroke)
-            drawConcentricJointRing(canvas, 0f, 0f, upperGeo.patchRadiusX, guideAccentColor, 1.5f * s, scratch)
-            drawConcentricJointRing(canvas, 0f, upperLen, upperGeo.patchRadiusX * 0.90f, guideAccentColor, 1.4f * s, scratch)
+            drawConcentricJointRing(canvas, 0f, 0f, upperPatchRx, guideAccentColor, 1.5f * s, scratch)
+            drawConcentricJointRing(canvas, 0f, upperLen, upperPatchRx * 0.90f, guideAccentColor, 1.4f * s, scratch)
         }
 
         canvas.restore()
@@ -1020,14 +1101,16 @@ object SpriteAtlasRigRenderer {
         val upperBoxH = 39f * s
         val lowerBoxW = 20f * s
         val lowerBoxH = if (hasFoot) 37.5f * s else 41f * s
-        val upperGeo = ConcentricBallJointMath.computeLimbJointGeometry(upperBoxW, upperBoxH, rigFit, s)
-        val lowerGeo = ConcentricBallJointMath.computeLimbJointGeometry(lowerBoxW, lowerBoxH, rigFit, s)
+        val upperAnchorY = ConcentricBallJointMath.computeBallAnchorY(upperBoxW, upperBoxH)
+        val lowerAnchorY = ConcentricBallJointMath.computeBallAnchorY(lowerBoxW, lowerBoxH)
+        val upperPatchRx = (upperBoxW * 0.36f).coerceAtLeast(1.5f)
+        val upperPatchRy = (upperBoxW * 0.30f).coerceAtLeast(1.2f)
         val overlapDelta = rigFit.overlap * 0.28f * s
         val upperLen = (31.0f * s - overlapDelta).coerceIn(upperBoxH * 0.34f, upperBoxH * 0.94f)
         val baseLowerLen = if (hasFoot) 30.0f * s else 33.0f * s
         val lowerLen = (baseLowerLen - overlapDelta * 0.85f).coerceIn(lowerBoxH * 0.34f, lowerBoxH * 0.94f)
-        val upperPivotV = ((0.14f + (upperGeo.anchorYNorm - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
-        val lowerPivotV = ((0.14f + (lowerGeo.anchorYNorm - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
+        val upperPivotV = ((0.14f + (upperAnchorY - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
+        val lowerPivotV = ((0.14f + (lowerAnchorY - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
 
         canvas.save()
         canvas.translate(originX, originY)
@@ -1077,16 +1160,16 @@ object SpriteAtlasRigRenderer {
         }
 
         if (rigFit.autoPatch && upperBmp != null && !upperBmp.isRecycled) {
-            // Concentric ball-joint seam cap at hip socket & knee hinge (inherits 2.5D depth shade!)
-            drawAutoJointPatch(canvas, upperBmp, 0f, 0f, upperGeo.patchRadiusX * 0.80f, upperGeo.patchRadiusY * 0.76f, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.28f)
-            drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperGeo.patchRadiusX, upperGeo.patchRadiusY, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.68f)
+            // Concentric ball-joint seam cap at hip socket & knee hinge (O(1) cached color, zero JNI getPixel!)
+            drawAutoJointPatch(canvas, upperBmp, 0f, 0f, upperPatchRx * 0.80f, upperPatchRy * 0.76f, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.28f)
+            drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperPatchRx, upperPatchRy, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.68f)
         }
         if (showJointDebugOverlay) {
             scratch.guideStroke.color = guideAccentColor
             scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.4f)
             canvas.drawLine(0f, 0f, 0f, upperLen, scratch.guideStroke)
-            drawConcentricJointRing(canvas, 0f, 0f, upperGeo.patchRadiusX * 0.95f, guideAccentColor, 1.5f * s, scratch)
-            drawConcentricJointRing(canvas, 0f, upperLen, upperGeo.patchRadiusX * 0.88f, guideAccentColor, 1.4f * s, scratch)
+            drawConcentricJointRing(canvas, 0f, 0f, upperPatchRx * 0.95f, guideAccentColor, 1.5f * s, scratch)
+            drawConcentricJointRing(canvas, 0f, upperLen, upperPatchRx * 0.88f, guideAccentColor, 1.4f * s, scratch)
         }
 
         canvas.restore()
@@ -1123,7 +1206,7 @@ object SpriteAtlasRigRenderer {
 
     /**
      * Draws a seamless concentric joint-cap Auto-Patch ellipse ON the parent upper bone at `(cx, cy)`
-     * using a 5-point interior median sample (skips transparent edges and dark outline strokes — zero allocations).
+     * using an O(1) cached interior median sample (ZERO per-frame JNI Bitmap.getPixel() calls!).
      */
     private fun drawAutoJointPatch(
         canvas: Canvas,
@@ -1137,48 +1220,11 @@ object SpriteAtlasRigRenderer {
         scratch: DrawScratch,
         sampleYFrac: Float = 0.65f
     ) {
-        val w = sampleBmp.width
-        val h = sampleBmp.height
-        if (w <= 2 || h <= 2) return
-        val baseX = (w * 0.50f).toInt().coerceIn(1, w - 2)
-        val baseY = (h * sampleYFrac).toInt().coerceIn(1, h - 2)
-        val dx = (w * 0.12f).toInt().coerceAtLeast(1)
-        val dy = (h * 0.06f).toInt().coerceAtLeast(1)
-
-        var rSum = 0
-        var gSum = 0
-        var bSum = 0
-        var aSum = 0
-        var count = 0
-        for (i in 0 until 5) {
-            val sx = when (i) {
-                1 -> (baseX - dx).coerceIn(0, w - 1)
-                2 -> (baseX + dx).coerceIn(0, w - 1)
-                else -> baseX
-            }
-            val sy = when (i) {
-                3 -> (baseY - dy).coerceIn(0, h - 1)
-                4 -> (baseY + dy).coerceIn(0, h - 1)
-                else -> baseY
-            }
-            val px = sampleBmp.getPixel(sx, sy)
-            val a = (px ushr 24) and 0xFF
-            if (a < 140) continue
-            val r = (px ushr 16) and 0xFF
-            val g = (px ushr 8) and 0xFF
-            val b = px and 0xFF
-            val lum = (299 * r + 587 * g + 114 * b) / 1000
-            if (lum < 28 && count > 0) continue // avoid ink stroke contamination if interior fill already found
-            rSum += r
-            gSum += g
-            bSum += b
-            aSum += a
-            count++
-        }
-        if (count == 0) return
-        val avgA = aSum / count
+        val sampledArgb = scratch.getCachedAutoPatchArgb(sampleBmp, sampleYFrac)
+        val avgA = (sampledArgb ushr 24) and 0xFF
+        if (avgA == 0) return
         val combinedAlpha = ((avgA * alphaInt) / 255).coerceIn(0, 255)
-        scratch.autoPatchPaint.color = Color.argb(combinedAlpha, rSum / count, gSum / count, bSum / count)
+        scratch.autoPatchPaint.color = (sampledArgb and 0x00FFFFFF) or (combinedAlpha shl 24)
         scratch.autoPatchPaint.colorFilter = colorFilter
         scratch.patchRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
         canvas.drawOval(scratch.patchRect, scratch.autoPatchPaint)

@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -47,37 +48,125 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Isolated, zero-recomposition live rig preview state holder.
- * Slider drags in Rig Fit & Pose Test mutate these state holders directly so ONLY the active slider
- * and the LiveRigPreviewPanel Canvas draw phase invalidate — NEVER recomposing CharacterMakerScreen
- * or redrawing AtlasWorkspaceCanvas!
+ * Isolated, per-slider zero-recomposition live rig preview state holder.
+ * Every bone angle and Rig Fit parameter has its own [MutableFloatState] so dragging ONE slider
+ * NEVER invalidates sibling sliders, cards, badges, CharacterMakerScreen, or AtlasWorkspaceCanvas!
  */
 @Stable
 class LiveRigPreviewState(
     initialRigFit: RigFitConfig = RigFitConfig(),
     initialShowJointGuides: Boolean = false
 ) {
-    val rigFitState = mutableStateOf(initialRigFit)
     val showJointGuidesState = mutableStateOf(initialShowJointGuides)
-    val poseTestOffsetsState = mutableStateOf(PoseKeyframeOffsets())
-    val leftHandDegState = mutableFloatStateOf(0f)
+    val isScrubbingState = mutableStateOf(false)
+
+    // Individual Rig Fit primitive states (zero RigFitConfig.copy() churn during slider drags)
+    val overlapState = mutableFloatStateOf(initialRigFit.overlap)
+    val neckYState = mutableFloatStateOf(initialRigFit.neckY)
+    val shoulderXState = mutableFloatStateOf(initialRigFit.shoulderX)
+    val shoulderYState = mutableFloatStateOf(initialRigFit.shoulderY)
+    val hipXState = mutableFloatStateOf(initialRigFit.hipX)
+    val hipYState = mutableFloatStateOf(initialRigFit.hipY)
+    val eyeYState = mutableFloatStateOf(initialRigFit.eyeY)
+    val eyeGapState = mutableFloatStateOf(initialRigFit.eyeGap)
+    val mouthYState = mutableFloatStateOf(initialRigFit.mouthY)
+    val faceScState = mutableFloatStateOf(initialRigFit.faceSc)
+    val tuckBehindState = mutableStateOf(initialRigFit.tuckBehind)
+    val autoPatchState = mutableStateOf(initialRigFit.autoPatch)
+    val armsOverTorsoState = mutableStateOf(initialRigFit.armsOverTorso)
+    val layerOrderState = mutableStateOf(initialRigFit.layerOrder)
+
+    // Individual Pose Test bone primitive states (zero PoseKeyframeOffsets.copy() churn or sibling redraws!)
+    val headNodState = mutableFloatStateOf(0f)
+    val torsoTiltState = mutableFloatStateOf(0f)
+    val rightArmState = mutableFloatStateOf(0f)
+    val rightForearmState = mutableFloatStateOf(0f)
     val rightHandDegState = mutableFloatStateOf(0f)
+    val leftArmState = mutableFloatStateOf(0f)
+    val leftForearmState = mutableFloatStateOf(0f)
+    val leftHandDegState = mutableFloatStateOf(0f)
+    val rightLegState = mutableFloatStateOf(0f)
+    val rightKneeState = mutableFloatStateOf(0f)
+    val leftLegState = mutableFloatStateOf(0f)
+    val leftKneeState = mutableFloatStateOf(0f)
+
+    fun snapshotRigFitFast(): RigFitConfig = RigFitConfig(
+        neckY = neckYState.floatValue,
+        overlap = overlapState.floatValue,
+        shoulderX = shoulderXState.floatValue,
+        shoulderY = shoulderYState.floatValue,
+        hipX = hipXState.floatValue,
+        hipY = hipYState.floatValue,
+        eyeY = eyeYState.floatValue,
+        eyeGap = eyeGapState.floatValue,
+        mouthY = mouthYState.floatValue,
+        faceSc = faceScState.floatValue,
+        tuckBehind = tuckBehindState.value,
+        autoPatch = autoPatchState.value,
+        armsOverTorso = armsOverTorsoState.value,
+        layerOrder = layerOrderState.value
+    )
+
+    fun snapshotRigFit(): RigFitConfig = snapshotRigFitFast().sanitized()
+
+    fun applyRigFit(fit: RigFitConfig) {
+        val clean = fit.sanitized()
+        if (overlapState.floatValue != clean.overlap) overlapState.floatValue = clean.overlap
+        if (neckYState.floatValue != clean.neckY) neckYState.floatValue = clean.neckY
+        if (shoulderXState.floatValue != clean.shoulderX) shoulderXState.floatValue = clean.shoulderX
+        if (shoulderYState.floatValue != clean.shoulderY) shoulderYState.floatValue = clean.shoulderY
+        if (hipXState.floatValue != clean.hipX) hipXState.floatValue = clean.hipX
+        if (hipYState.floatValue != clean.hipY) hipYState.floatValue = clean.hipY
+        if (eyeYState.floatValue != clean.eyeY) eyeYState.floatValue = clean.eyeY
+        if (eyeGapState.floatValue != clean.eyeGap) eyeGapState.floatValue = clean.eyeGap
+        if (mouthYState.floatValue != clean.mouthY) mouthYState.floatValue = clean.mouthY
+        if (faceScState.floatValue != clean.faceSc) faceScState.floatValue = clean.faceSc
+        if (tuckBehindState.value != clean.tuckBehind) tuckBehindState.value = clean.tuckBehind
+        if (autoPatchState.value != clean.autoPatch) autoPatchState.value = clean.autoPatch
+        if (armsOverTorsoState.value != clean.armsOverTorso) armsOverTorsoState.value = clean.armsOverTorso
+        if (layerOrderState.value != clean.layerOrder) layerOrderState.value = clean.layerOrder
+    }
+
+    fun snapshotPoseOffsets(): PoseKeyframeOffsets = PoseKeyframeOffsets(
+        headNodOffset = headNodState.floatValue,
+        torsoTiltOffset = torsoTiltState.floatValue,
+        rightArmOffset = rightArmState.floatValue,
+        rightForearmOffset = rightForearmState.floatValue,
+        leftArmOffset = leftArmState.floatValue,
+        leftForearmOffset = leftForearmState.floatValue,
+        rightLegOffset = rightLegState.floatValue,
+        rightKneeOffset = rightKneeState.floatValue,
+        leftLegOffset = leftLegState.floatValue,
+        leftKneeOffset = leftKneeState.floatValue
+    )
 
     val hasActivePoseTest: Boolean
-        get() = poseTestOffsetsState.value.hasCustomOffsets ||
-            leftHandDegState.floatValue != 0f ||
-            rightHandDegState.floatValue != 0f
+        get() = kotlin.math.abs(headNodState.floatValue) > 0.01f ||
+            kotlin.math.abs(torsoTiltState.floatValue) > 0.01f ||
+            kotlin.math.abs(rightArmState.floatValue) > 0.01f ||
+            kotlin.math.abs(rightForearmState.floatValue) > 0.01f ||
+            kotlin.math.abs(rightHandDegState.floatValue) > 0.01f ||
+            kotlin.math.abs(leftArmState.floatValue) > 0.01f ||
+            kotlin.math.abs(leftForearmState.floatValue) > 0.01f ||
+            kotlin.math.abs(leftHandDegState.floatValue) > 0.01f ||
+            kotlin.math.abs(rightLegState.floatValue) > 0.01f ||
+            kotlin.math.abs(rightKneeState.floatValue) > 0.01f ||
+            kotlin.math.abs(leftLegState.floatValue) > 0.01f ||
+            kotlin.math.abs(leftKneeState.floatValue) > 0.01f
 
     fun resetPoseTest() {
-        if (poseTestOffsetsState.value.hasCustomOffsets) {
-            poseTestOffsetsState.value = PoseKeyframeOffsets()
-        }
-        if (leftHandDegState.floatValue != 0f) {
-            leftHandDegState.floatValue = 0f
-        }
-        if (rightHandDegState.floatValue != 0f) {
-            rightHandDegState.floatValue = 0f
-        }
+        headNodState.floatValue = 0f
+        torsoTiltState.floatValue = 0f
+        rightArmState.floatValue = 0f
+        rightForearmState.floatValue = 0f
+        rightHandDegState.floatValue = 0f
+        leftArmState.floatValue = 0f
+        leftForearmState.floatValue = 0f
+        leftHandDegState.floatValue = 0f
+        rightLegState.floatValue = 0f
+        rightKneeState.floatValue = 0f
+        leftLegState.floatValue = 0f
+        leftKneeState.floatValue = 0f
     }
 }
 
@@ -341,6 +430,7 @@ fun AtlasWorkspaceCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer()
                 .pointerInput(Unit) {
                     detectTapGestures { tap ->
                         val insetY = currentTopInsetPx
@@ -618,22 +708,26 @@ fun LiveRigPreviewPanel(
     var isPlaying by remember { mutableStateOf(true) }
     val elapsedSecState = remember { mutableFloatStateOf(0f) }
 
-    val currentPlaying by rememberUpdatedState(isPlaying)
     val currentTestAnim by rememberUpdatedState(testAnimation)
-    LaunchedEffect(Unit) {
+    // Suspends cleanly with 0 Choreographer wakeups when paused; yields 100% frame budget during slider scrub!
+    LaunchedEffect(isPlaying, liveRigState) {
+        if (!isPlaying) return@LaunchedEffect
         var lastFrameNs = 0L
         var accumDtNs = 0L
         while (true) {
             withFrameNanos { frameNs ->
-                if (lastFrameNs != 0L && currentPlaying) {
-                    val deltaNs = (frameNs - lastFrameNs).coerceIn(0L, 50_000_000L)
-                    // Smart frame pacing: 30fps on subtle Idle to leave maximum CPU/GPU headroom for touch drags,
-                    // full 60fps on active locomotion/action animations!
-                    val minStepNs = if (currentTestAnim == MakerTestAnimation.IDLE) 33_000_000L else 15_000_000L
-                    accumDtNs += deltaNs
-                    if (accumDtNs >= minStepNs) {
-                        elapsedSecState.floatValue += accumDtNs / 1_000_000_000f
+                if (lastFrameNs != 0L) {
+                    if (liveRigState?.isScrubbingState?.value == true) {
                         accumDtNs = 0L
+                    } else {
+                        val deltaNs = (frameNs - lastFrameNs).coerceIn(0L, 50_000_000L)
+                        // Smart frame pacing: 30fps on subtle Idle, full 60fps on active locomotion/actions
+                        val minStepNs = if (currentTestAnim == MakerTestAnimation.IDLE) 33_000_000L else 15_000_000L
+                        accumDtNs += deltaNs
+                        if (accumDtNs >= minStepNs) {
+                            elapsedSecState.floatValue += accumDtNs / 1_000_000_000f
+                            accumDtNs = 0L
+                        }
                     }
                 }
                 lastFrameNs = frameNs
@@ -654,6 +748,7 @@ fun LiveRigPreviewPanel(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer()
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         previewZoom = (previewZoom * zoom).coerceIn(0.55f, 3.6f)
@@ -669,14 +764,16 @@ fun LiveRigPreviewPanel(
             // Read clock + Rig Fit + Pose Test strictly inside DrawScope -> ZERO Compose recompositions!
             val timeSec = elapsedSecState.floatValue
             val phase = ((timeSec / cycleSec) % 1f + 1f) % 1f
-            val activeRigFit = liveRigState?.rigFitState?.value ?: rigFit
+            val activeRigFit = liveRigState?.snapshotRigFitFast() ?: rigFit
             val activeShowGuides = liveRigState?.showJointGuidesState?.value ?: showJointDebugOverlay
-            val activePoseOffsets = liveRigState?.poseTestOffsetsState?.value ?: poseTestOffsets
+            val activePoseOffsets = liveRigState?.snapshotPoseOffsets() ?: poseTestOffsets
             val activeLeftHandDeg = liveRigState?.leftHandDegState?.floatValue ?: leftHandTestDeg
             val activeRightHandDeg = liveRigState?.rightHandDegState?.floatValue ?: rightHandTestDeg
-            val hasPoseTest = activePoseOffsets.hasCustomOffsets ||
-                activeLeftHandDeg != 0f ||
-                activeRightHandDeg != 0f
+            val hasPoseTest = liveRigState?.hasActivePoseTest ?: (
+                activePoseOffsets.hasCustomOffsets ||
+                    activeLeftHandDeg != 0f ||
+                    activeRightHandDeg != 0f
+                )
 
             val isRun = testAnimation.preset == AnimationPresetType.RUNNING ||
                 testAnimation.preset == AnimationPresetType.JOGGING
