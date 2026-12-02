@@ -59,6 +59,8 @@ class LiveRigPreviewState(
 ) {
     val showJointGuidesState = mutableStateOf(initialShowJointGuides)
     val isScrubbingState = mutableStateOf(false)
+    val isPoseTestTabActiveState = mutableStateOf(false)
+    val hasActivePoseTestState = mutableStateOf(false)
 
     // Individual Rig Fit primitive states (zero RigFitConfig.copy() churn during slider drags)
     val overlapState = mutableFloatStateOf(initialRigFit.overlap)
@@ -140,8 +142,8 @@ class LiveRigPreviewState(
         leftKneeOffset = leftKneeState.floatValue
     )
 
-    val hasActivePoseTest: Boolean
-        get() = kotlin.math.abs(headNodState.floatValue) > 0.01f ||
+    private fun computeAnyBoneNonZero(): Boolean =
+        kotlin.math.abs(headNodState.floatValue) > 0.01f ||
             kotlin.math.abs(torsoTiltState.floatValue) > 0.01f ||
             kotlin.math.abs(rightArmState.floatValue) > 0.01f ||
             kotlin.math.abs(rightForearmState.floatValue) > 0.01f ||
@@ -153,6 +155,24 @@ class LiveRigPreviewState(
             kotlin.math.abs(rightKneeState.floatValue) > 0.01f ||
             kotlin.math.abs(leftLegState.floatValue) > 0.01f ||
             kotlin.math.abs(leftKneeState.floatValue) > 0.01f
+
+    val hasActivePoseTest: Boolean
+        get() = hasActivePoseTestState.value
+
+    /** O(1) flag latch on bone grab so sweeping across 0° NEVER flips UI/HUD/layout mid-drag. */
+    fun markBoneEdited() {
+        if (!hasActivePoseTestState.value) {
+            hasActivePoseTestState.value = true
+        }
+    }
+
+    /** Reconciles the badge flag cleanly ONLY after finger lift or single-bone reset. */
+    fun refreshActivePoseTestFlag() {
+        val active = computeAnyBoneNonZero()
+        if (hasActivePoseTestState.value != active) {
+            hasActivePoseTestState.value = active
+        }
+    }
 
     fun resetPoseTest() {
         headNodState.floatValue = 0f
@@ -167,6 +187,9 @@ class LiveRigPreviewState(
         rightKneeState.floatValue = 0f
         leftLegState.floatValue = 0f
         leftKneeState.floatValue = 0f
+        if (hasActivePoseTestState.value) {
+            hasActivePoseTestState.value = false
+        }
     }
 }
 
@@ -769,7 +792,9 @@ fun LiveRigPreviewPanel(
             val activePoseOffsets = liveRigState?.snapshotPoseOffsets() ?: poseTestOffsets
             val activeLeftHandDeg = liveRigState?.leftHandDegState?.floatValue ?: leftHandTestDeg
             val activeRightHandDeg = liveRigState?.rightHandDegState?.floatValue ?: rightHandTestDeg
-            val hasPoseTest = liveRigState?.hasActivePoseTest ?: (
+            val hasPoseTest = liveRigState?.let {
+                it.hasActivePoseTestState.value || it.isPoseTestTabActiveState.value
+            } ?: (
                 activePoseOffsets.hasCustomOffsets ||
                     activeLeftHandDeg != 0f ||
                     activeRightHandDeg != 0f
@@ -882,9 +907,9 @@ private fun LivePreviewTopHud(
     onToggleFullFocus: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val hasPoseTest by remember(liveRigState, fallbackHasPoseTest) {
-        derivedStateOf { liveRigState?.hasActivePoseTest ?: fallbackHasPoseTest }
-    }
+    val hasPoseTest = liveRigState?.let {
+        it.hasActivePoseTestState.value || it.isPoseTestTabActiveState.value
+    } ?: fallbackHasPoseTest
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.SpaceBetween,

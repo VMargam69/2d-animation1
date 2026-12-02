@@ -355,6 +355,13 @@ private fun RigFitInspectorBody(
 ) {
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Joints & Face, 1 = Pose Test, 2 = Layers (8)
 
+    DisposableEffect(liveRigState, selectedTab) {
+        liveRigState.isPoseTestTabActiveState.value = (selectedTab == 1)
+        onDispose {
+            liveRigState.isPoseTestTabActiveState.value = false
+        }
+    }
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -435,14 +442,45 @@ private fun PoseTestTabPill(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val hasActive by remember(liveRigState) { derivedStateOf { liveRigState.hasActivePoseTest } }
-    CompactDockTabPill(
-        label = if (hasActive) "Pose Test •" else "Pose Test",
-        selected = selected,
-        accent = AmberKeyframe,
-        testTag = "rig_fit_tab_pose_test",
-        onClick = onClick
-    )
+    // O(1) cached boolean read — NEVER re-evaluates on every bone slider move & NEVER changes pill width!
+    val hasActive = liveRigState.hasActivePoseTestState.value
+    Surface(
+        onClick = onClick,
+        color = if (selected) AmberKeyframe.copy(alpha = 0.22f) else StudioPanel,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            1.dp,
+            when {
+                selected -> AmberKeyframe
+                hasActive -> AmberKeyframe.copy(alpha = 0.65f)
+                else -> StudioBorderSubtle
+            }
+        ),
+        modifier = Modifier
+            .height(26.dp)
+            .testTag("rig_fit_tab_pose_test")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp)
+        ) {
+            Text(
+                text = "Pose Test",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected || hasActive) AmberKeyframe else StudioTextSecondary,
+                fontWeight = if (selected || hasActive) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .graphicsLayer { alpha = if (hasActive) 1f else 0f }
+                    .clip(CircleShape)
+                    .background(AmberKeyframe)
+            )
+        }
+    }
 }
 
 @Composable
@@ -687,7 +725,17 @@ private fun PoseTestSubTab(
     modifier: Modifier = Modifier
 ) {
     val onScrubChanged = remember(liveRigState) {
-        { active: Boolean -> liveRigState.isScrubbingState.value = active }
+        { active: Boolean ->
+            liveRigState.isScrubbingState.value = active
+            if (active) {
+                liveRigState.markBoneEdited()
+            } else {
+                liveRigState.refreshActivePoseTestFlag()
+            }
+        }
+    }
+    val onBoneReset = remember(liveRigState) {
+        { liveRigState.refreshActivePoseTestFlag() }
     }
 
     Column(
@@ -704,7 +752,8 @@ private fun PoseTestSubTab(
                 minValue = -45f,
                 maxValue = 45f,
                 testTag = "pose_bone_head",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
             BonePoseSliderBlock(
                 label = "Torso",
@@ -712,7 +761,8 @@ private fun PoseTestSubTab(
                 minValue = -35f,
                 maxValue = 35f,
                 testTag = "pose_bone_torso",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
         }
 
@@ -724,7 +774,8 @@ private fun PoseTestSubTab(
                 minValue = -165f,
                 maxValue = 165f,
                 testTag = "pose_bone_r_upper_arm",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
             BonePoseSliderBlock(
                 label = "R_LowerArm",
@@ -732,7 +783,8 @@ private fun PoseTestSubTab(
                 minValue = -150f,
                 maxValue = 150f,
                 testTag = "pose_bone_r_lower_arm",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
             BonePoseSliderBlock(
                 label = "R_Hand",
@@ -740,7 +792,8 @@ private fun PoseTestSubTab(
                 minValue = -90f,
                 maxValue = 90f,
                 testTag = "pose_bone_r_hand",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
         }
 
@@ -752,7 +805,8 @@ private fun PoseTestSubTab(
                 minValue = -165f,
                 maxValue = 165f,
                 testTag = "pose_bone_l_upper_arm",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
             BonePoseSliderBlock(
                 label = "L_LowerArm",
@@ -760,7 +814,8 @@ private fun PoseTestSubTab(
                 minValue = -150f,
                 maxValue = 150f,
                 testTag = "pose_bone_l_lower_arm",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
             BonePoseSliderBlock(
                 label = "L_Hand",
@@ -768,7 +823,8 @@ private fun PoseTestSubTab(
                 minValue = -90f,
                 maxValue = 90f,
                 testTag = "pose_bone_l_hand",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
         }
 
@@ -780,7 +836,8 @@ private fun PoseTestSubTab(
                 minValue = -120f,
                 maxValue = 120f,
                 testTag = "pose_bone_r_upper_leg",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
             BonePoseSliderBlock(
                 label = "R_LowerLeg",
@@ -788,7 +845,8 @@ private fun PoseTestSubTab(
                 minValue = -135f,
                 maxValue = 135f,
                 testTag = "pose_bone_r_lower_leg",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
         }
 
@@ -800,7 +858,8 @@ private fun PoseTestSubTab(
                 minValue = -120f,
                 maxValue = 120f,
                 testTag = "pose_bone_l_upper_leg",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
             BonePoseSliderBlock(
                 label = "L_LowerLeg",
@@ -808,7 +867,8 @@ private fun PoseTestSubTab(
                 minValue = -135f,
                 maxValue = 135f,
                 testTag = "pose_bone_l_lower_leg",
-                onScrubbingChanged = onScrubChanged
+                onScrubbingChanged = onScrubChanged,
+                onAfterReset = onBoneReset
             )
         }
     }
@@ -816,7 +876,7 @@ private fun PoseTestSubTab(
 
 @Composable
 private fun PoseTestHeaderBar(liveRigState: LiveRigPreviewState) {
-    val hasActivePoseTest by remember(liveRigState) { derivedStateOf { liveRigState.hasActivePoseTest } }
+    val hasActivePoseTest = liveRigState.hasActivePoseTestState.value
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1115,7 +1175,8 @@ private fun BonePoseSliderBlock(
     minValue: Float,
     maxValue: Float,
     testTag: String,
-    onScrubbingChanged: (Boolean) -> Unit
+    onScrubbingChanged: (Boolean) -> Unit,
+    onAfterReset: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1140,9 +1201,12 @@ private fun BonePoseSliderBlock(
                 defaultValue = 0f,
                 unit = "°",
                 accent = AmberKeyframe,
-                minWidthDp = 38,
+                fixedWidthDp = 46,
                 testTag = "${testTag}_reset",
-                onReset = { valueState.floatValue = 0f }
+                onReset = {
+                    valueState.floatValue = 0f
+                    onAfterReset()
+                }
             )
         }
         StudioSlimSlider(
@@ -1152,6 +1216,7 @@ private fun BonePoseSliderBlock(
             defaultValue = 0f,
             accentColor = AmberKeyframe,
             onScrubbingChanged = onScrubbingChanged,
+            onValueChangeFinished = onAfterReset,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -1196,7 +1261,7 @@ private fun RigFitSlimSliderRow(
             defaultValue = defaultValue,
             unit = unit,
             accent = accent,
-            minWidthDp = 42,
+            fixedWidthDp = 48,
             onReset = {
                 valueState.floatValue = defaultValue
                 onValueChangeFinished()
@@ -1206,8 +1271,10 @@ private fun RigFitSlimSliderRow(
 }
 
 /**
- * Isolated value pill badge: subscribes ONLY to its own single [FloatState]'s rounded integer so dragging
- * one slider never recomposes sibling sliders, cards, or the parent screen!
+ * Fixed-width isolated value pill badge:
+ * - Outer pill has a strictly FIXED width so digit changes (`0°` -> `-18°` -> `165°`) NEVER re-measure parent Rows!
+ * - Inner numeric [IsolatedIntText] is its own recomposition scope using tabular numerals (`tnum`),
+ *   so dragging NEVER recomposes the outer Surface or allocates BorderStroke objects!
  */
 @Composable
 private fun IsolatedValueBadge(
@@ -1215,12 +1282,14 @@ private fun IsolatedValueBadge(
     defaultValue: Float,
     unit: String,
     accent: Color,
-    minWidthDp: Int,
+    fixedWidthDp: Int,
     testTag: String? = null,
     onReset: () -> Unit
 ) {
-    val intVal by remember(valueState) { derivedStateOf { valueState.floatValue.roundToInt() } }
-    val isModified = abs(intVal - defaultValue.roundToInt()) >= 1
+    val defaultRounded = defaultValue.roundToInt()
+    val isModified by remember(valueState, defaultRounded) {
+        derivedStateOf { abs(valueState.floatValue.roundToInt() - defaultRounded) >= 1 }
+    }
     Surface(
         color = Color(0xFF0A0F18),
         shape = RoundedCornerShape(5.dp),
@@ -1229,21 +1298,38 @@ private fun IsolatedValueBadge(
             if (isModified) accent.copy(alpha = 0.65f) else Color(0xFF1E293B)
         ),
         modifier = Modifier
+            .width(fixedWidthDp.dp)
+            .graphicsLayer()
             .clickable(onClick = onReset)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     ) {
-        Text(
-            text = "$intVal$unit",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isModified || unit == "°") accent else StudioTextSecondary,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            modifier = Modifier
-                .widthIn(min = minWidthDp.dp)
-                .padding(horizontal = 5.dp, vertical = 2.dp)
+        IsolatedIntText(
+            valueState = valueState,
+            unit = unit,
+            textColor = if (isModified || unit == "°") accent else StudioTextSecondary
         )
     }
+}
+
+@Composable
+private fun IsolatedIntText(
+    valueState: FloatState,
+    unit: String,
+    textColor: Color
+) {
+    val intVal by remember(valueState) { derivedStateOf { valueState.floatValue.roundToInt() } }
+    Text(
+        text = "$intVal$unit",
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        color = textColor,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.End,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 5.dp, vertical = 2.dp)
+    )
 }
 
 /**
@@ -1254,7 +1340,7 @@ private fun IsolatedValueBadge(
  *   with zero touchSlop deadzone, zero thumb jump, and zero verticalScroll hijacking!
  * - Touching away from the thumb on the track still allows effortless vertical scrolling through bone cards,
  *   or instant tap-to-seek on clean taps!
- * - Fluid continuous float motion (no chunky integer stair-stepping).
+ * - Fluid continuous float motion with ZERO magnetic zero-crossing hitch.
  */
 @Composable
 private fun StudioSlimSlider(
@@ -1280,15 +1366,13 @@ private fun StudioSlimSlider(
             .pointerInput(valueState, minValue, maxValue) {
                 val touchSlop = viewConfiguration.touchSlop
                 val padPx = 9.dp.toPx()
-                val thumbHitRadiusPx = 28.dp.toPx()
+                val thumbHitRadiusPx = 30.dp.toPx()
 
                 fun xToSmoothValue(xPx: Float): Float {
                     val usable = (widthPx.toFloat() - padPx * 2f).coerceAtLeast(1f)
                     val f = ((xPx - padPx) / usable).coerceIn(0f, 1f)
                     val raw = minValue + f * span
-                    // Smooth 0.1-unit fluid precision (zero stair-stepping, cleanly snaps near exact zero)
-                    val snapped = if (abs(raw - defaultValue) < span * 0.006f) defaultValue else (raw * 10f).roundToInt() * 0.1f
-                    return snapped.coerceIn(minValue, maxValue)
+                    return ((raw * 10f).roundToInt() * 0.1f).coerceIn(minValue, maxValue)
                 }
 
                 fun valueToX(v: Float): Float {
