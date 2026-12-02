@@ -264,7 +264,7 @@ data class AtlasSlotBox(
  */
 data class RigFitConfig(
     val neckY: Float = 0f,           // -45..45
-    val overlap: Float = 0f,         // -30..35
+    val overlap: Float = 0f,         // -35..35
     val shoulderX: Float = 0f,       // -35..35
     val shoulderY: Float = 0f,       // -35..35
     val hipX: Float = 0f,            // -30..30
@@ -272,7 +272,7 @@ data class RigFitConfig(
     val eyeY: Float = 0f,            // -45..45
     val eyeGap: Float = 0f,          // -25..25
     val mouthY: Float = 0f,          // -45..45
-    val faceSc: Float = 100f,        // 55..165 (%)
+    val faceSc: Float = 100f,        // 40..160 (%)
     val tuckBehind: Boolean = true,
     val autoPatch: Boolean = false,
     val armsOverTorso: Boolean = false,
@@ -280,7 +280,7 @@ data class RigFitConfig(
 ) {
     fun sanitized(): RigFitConfig = copy(
         neckY = clampFinite(neckY, -45f, 45f, 0f),
-        overlap = clampFinite(overlap, -30f, 35f, 0f),
+        overlap = clampFinite(overlap, -35f, 35f, 0f),
         shoulderX = clampFinite(shoulderX, -35f, 35f, 0f),
         shoulderY = clampFinite(shoulderY, -35f, 35f, 0f),
         hipX = clampFinite(hipX, -30f, 30f, 0f),
@@ -288,7 +288,7 @@ data class RigFitConfig(
         eyeY = clampFinite(eyeY, -45f, 45f, 0f),
         eyeGap = clampFinite(eyeGap, -25f, 25f, 0f),
         mouthY = clampFinite(mouthY, -45f, 45f, 0f),
-        faceSc = clampFinite(faceSc, 55f, 165f, 100f),
+        faceSc = clampFinite(faceSc, 40f, 160f, 100f),
         layerOrder = layerOrder?.filter { it in CANONICAL_LAYERS }?.distinct()
             ?.takeIf { it.size == CANONICAL_LAYERS.size }
     )

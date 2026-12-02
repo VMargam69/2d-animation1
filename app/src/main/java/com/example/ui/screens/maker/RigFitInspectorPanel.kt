@@ -460,9 +460,8 @@ private fun PoseTestTabPill(
             .height(26.dp)
             .testTag("rig_fit_tab_pose_test")
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier.padding(horizontal = 8.dp)
         ) {
             Text(
@@ -474,7 +473,9 @@ private fun PoseTestTabPill(
             )
             Box(
                 modifier = Modifier
-                    .size(5.dp)
+                    .align(Alignment.TopEnd)
+                    .offset(x = 5.dp, y = 2.dp)
+                    .size(4.5.dp)
                     .graphicsLayer { alpha = if (hasActive) 1f else 0f }
                     .clip(CircleShape)
                     .background(AmberKeyframe)
@@ -552,7 +553,7 @@ private fun JointsAndFaceSubTab(
             RigFitSlimSliderRow(
                 label = "Joint Overlap",
                 valueState = liveRigState.overlapState,
-                minValue = -30f,
+                minValue = -35f,
                 maxValue = 35f,
                 defaultValue = 0f,
                 unit = "px",
@@ -658,8 +659,8 @@ private fun JointsAndFaceSubTab(
             RigFitSlimSliderRow(
                 label = "Face Scale",
                 valueState = liveRigState.faceScState,
-                minValue = 55f,
-                maxValue = 165f,
+                minValue = 40f,
+                maxValue = 160f,
                 defaultValue = 100f,
                 unit = "%",
                 accent = PinkLayer,
@@ -1244,7 +1245,8 @@ private fun RigFitSlimSliderRow(
             style = MaterialTheme.typography.labelSmall,
             color = StudioTextSecondary,
             maxLines = 1,
-            modifier = Modifier.width(74.dp)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(82.dp)
         )
         StudioSlimSlider(
             valueState = valueState,

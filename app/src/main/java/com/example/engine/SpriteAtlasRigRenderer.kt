@@ -218,7 +218,7 @@ object SpriteAtlasRigRenderer {
         val shoulderOffsetY = fit.shoulderY * 0.35f * s
         val hipOffsetY = fit.hipY * 0.35f * s
         val neckOffsetY = fit.neckY * 0.35f * s
-        val faceScaleMul = (fit.faceSc / 100f).coerceIn(0.55f, 1.65f)
+        val faceScaleMul = (fit.faceSc / 100f).coerceIn(0.40f, 1.60f)
         val eyeOffsetYFit = fit.eyeY * 0.25f * s
         val eyeGapFit = fit.eyeGap * 0.28f * s
         val mouthOffsetYFit = fit.mouthY * 0.25f * s
