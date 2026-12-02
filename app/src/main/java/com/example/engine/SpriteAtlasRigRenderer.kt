@@ -96,7 +96,10 @@ object SpriteAtlasRigRenderer {
         timeSec: Float = 0f,
         drawGroundShadow: Boolean = true,
         rigFit: RigFitConfig = RigFitConfig(),
-        showJointDebugOverlay: Boolean = false
+        showJointDebugOverlay: Boolean = false,
+        leftHandDeg: Float = 0f,
+        rightHandDeg: Float = 0f,
+        bypassFrontBackArmClamp: Boolean = false
     ) {
         val s = rigScale
         val fit = rigFit.sanitized()
@@ -258,12 +261,12 @@ object SpriteAtlasRigRenderer {
 
         fun drawLeftAtlasArm() {
             val fx = limbFX.leftArm
-            val effUpper = if (limbFX.frontBackArmFxApplied) {
+            val effUpper = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.leftArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
             } else {
-                pose.leftArmDeg + limbFX.armRestCompensationDeg * 0.25f
+                pose.leftArmDeg + if (bypassFrontBackArmClamp) 0f else limbFX.armRestCompensationDeg * 0.25f
             }
-            val effLower = if (limbFX.frontBackArmFxApplied) {
+            val effLower = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.leftForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
             } else {
                 pose.leftForearmDeg
@@ -282,6 +285,7 @@ object SpriteAtlasRigRenderer {
                 originY = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
+                handDeg = leftHandDeg,
                 upperBmp = upperBmp,
                 lowerBmp = lowerBmp,
                 handBmp = handBmp,
@@ -302,19 +306,20 @@ object SpriteAtlasRigRenderer {
                 upperMirrorX = upperMirror,
                 lowerMirrorX = lowerMirror,
                 handMirrorX = handMirror,
-                showJointDebugOverlay = showJointDebugOverlay
+                showJointDebugOverlay = showJointDebugOverlay,
+                guideAccentColor = 0xFF38BDF8.toInt()
             )
             paint.colorFilter = baseTintFilter
         }
 
         fun drawRightAtlasArm() {
             val fx = limbFX.rightArm
-            val effUpper = if (limbFX.frontBackArmFxApplied) {
+            val effUpper = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.rightArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
             } else {
-                pose.rightArmDeg + limbFX.armRestCompensationDeg * 0.25f
+                pose.rightArmDeg + if (bypassFrontBackArmClamp) 0f else limbFX.armRestCompensationDeg * 0.25f
             }
-            val effLower = if (limbFX.frontBackArmFxApplied) {
+            val effLower = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.rightForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
             } else {
                 pose.rightForearmDeg
@@ -327,6 +332,7 @@ object SpriteAtlasRigRenderer {
                 originY = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
+                handDeg = rightHandDeg,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],
                 lowerBmp = slices[AtlasPartSlot.R_LOWER_ARM],
                 handBmp = handBmp,
@@ -345,7 +351,8 @@ object SpriteAtlasRigRenderer {
                 limbScaleY = fx.scaleY,
                 rigFit = fit,
                 handMirrorX = handMirror,
-                showJointDebugOverlay = showJointDebugOverlay
+                showJointDebugOverlay = showJointDebugOverlay,
+                guideAccentColor = 0xFFF59E0B.toInt()
             )
             paint.colorFilter = baseTintFilter
         }
@@ -385,7 +392,8 @@ object SpriteAtlasRigRenderer {
                 lowerMirrorX = if (lowerMirror) -footMirror else footMirror,
                 footMirrorX = effectiveFootMirror,
                 rigFit = fit,
-                showJointDebugOverlay = showJointDebugOverlay
+                showJointDebugOverlay = showJointDebugOverlay,
+                guideAccentColor = 0xFFA78BFA.toInt()
             )
             paint.colorFilter = baseTintFilter
         }
@@ -413,7 +421,8 @@ object SpriteAtlasRigRenderer {
                 lowerMirrorX = footMirror,
                 footMirrorX = footMirror,
                 rigFit = fit,
-                showJointDebugOverlay = showJointDebugOverlay
+                showJointDebugOverlay = showJointDebugOverlay,
+                guideAccentColor = 0xFF34D399.toInt()
             )
             paint.colorFilter = baseTintFilter
         }
@@ -811,13 +820,38 @@ object SpriteAtlasRigRenderer {
         }
 
         if (showJointDebugOverlay) {
-            // Neck/head pivot indicator ring
+            val shL_x = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s
+            val shL_y = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breath.shoulderLiftNorm * 18f * s
+            val shR_x = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s
+            val shR_y = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breath.shoulderLiftNorm * 18f * s
+            val neckX = headTx.dx * headBoxW
+            val neckY = headPivotY + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s
+            val hipY = 23f * s + hipOffsetY
+
+            // Skeletal alignment bars: Shoulder bar, Hip bar, and Spine connector
+            scratch.guideStroke.color = 0xAA38BDF8.toInt()
+            scratch.guideStroke.strokeWidth = (1.3f * s).coerceAtLeast(1.2f)
+            canvas.drawLine(shL_x, shL_y, shR_x, shR_y, scratch.guideStroke)
+            canvas.drawLine(-hipSpread, hipY, hipSpread, hipY, scratch.guideStroke)
+            scratch.guideStroke.color = 0xCCF472B6.toInt()
+            canvas.drawLine(0f, hipY, neckX, neckY, scratch.guideStroke)
+
+            // Spine pelvis anchor & Neck/head pivot indicator ring
             drawConcentricJointRing(
                 canvas = canvas,
-                cx = headTx.dx * headBoxW,
-                cy = headPivotY + headTx.dy * headBoxH - breath.verticalLiftNorm * 14f * s,
-                radius = 5.5f * s,
-                color = 0xE6F472B6.toInt(),
+                cx = 0f,
+                cy = hipY,
+                radius = 4.2f * s,
+                color = 0xE638BDF8.toInt(),
+                strokeWidth = 1.4f * s,
+                scratch = scratch
+            )
+            drawConcentricJointRing(
+                canvas = canvas,
+                cx = neckX,
+                cy = neckY,
+                radius = 5.6f * s,
+                color = 0xFFF472B6.toInt(),
                 strokeWidth = 1.6f * s,
                 scratch = scratch
             )
@@ -832,6 +866,7 @@ object SpriteAtlasRigRenderer {
         originY: Float,
         upperDeg: Float,
         lowerDeg: Float,
+        handDeg: Float = 0f,
         upperBmp: Bitmap?,
         lowerBmp: Bitmap?,
         handBmp: Bitmap?,
@@ -852,7 +887,8 @@ object SpriteAtlasRigRenderer {
         upperMirrorX: Boolean = false,
         lowerMirrorX: Boolean = false,
         handMirrorX: Boolean = false,
-        showJointDebugOverlay: Boolean = false
+        showJointDebugOverlay: Boolean = false,
+        guideAccentColor: Int = 0xFFF59E0B.toInt()
     ) {
         val upperBoxW = 20f * s
         val upperBoxH = 34f * s
@@ -883,7 +919,17 @@ object SpriteAtlasRigRenderer {
                 drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 10f * s, lowerLen, 0x35FBBF24, alphaInt, scratch)
             }
 
+            if (showJointDebugOverlay) {
+                // Forearm bone spine line from elbow to wrist
+                scratch.guideStroke.color = guideAccentColor
+                scratch.guideStroke.strokeWidth = (1.5f * s).coerceAtLeast(1.3f)
+                canvas.drawLine(0f, 0f, 0f, lowerLen, scratch.guideStroke)
+            }
+
             canvas.translate(0f, lowerLen)
+            if (handDeg != 0f) {
+                canvas.rotate(handDeg)
+            }
             if (handBmp != null && !handBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, handBmp, 18.5f * s, 20f * s, 0.50f, 0.16f, handMirrorX, paint, scratch.dst)
             } else if (showGuide) {
@@ -898,7 +944,7 @@ object SpriteAtlasRigRenderer {
                 )
             }
             if (showJointDebugOverlay) {
-                drawConcentricJointRing(canvas, 0f, 0f, 4.0f * s, 0xE634D399.toInt(), 1.3f * s, scratch)
+                drawConcentricJointRing(canvas, 0f, 0f, 4.0f * s, 0xFF34D399.toInt(), 1.3f * s, scratch)
             }
             canvas.restore()
         }
@@ -927,8 +973,12 @@ object SpriteAtlasRigRenderer {
             drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperGeo.patchRadiusX, upperGeo.patchRadiusY, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.68f)
         }
         if (showJointDebugOverlay) {
-            drawConcentricJointRing(canvas, 0f, 0f, upperGeo.patchRadiusX, 0xE638BDF8.toInt(), 1.5f * s, scratch)
-            drawConcentricJointRing(canvas, 0f, upperLen, upperGeo.patchRadiusX * 0.92f, 0xE6F59E0B.toInt(), 1.4f * s, scratch)
+            // Upper arm bone spine line + concentric shoulder & elbow ball-joint sockets
+            scratch.guideStroke.color = guideAccentColor
+            scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.4f)
+            canvas.drawLine(0f, 0f, 0f, upperLen, scratch.guideStroke)
+            drawConcentricJointRing(canvas, 0f, 0f, upperGeo.patchRadiusX, guideAccentColor, 1.5f * s, scratch)
+            drawConcentricJointRing(canvas, 0f, upperLen, upperGeo.patchRadiusX * 0.90f, guideAccentColor, 1.4f * s, scratch)
         }
 
         canvas.restore()
@@ -954,7 +1004,8 @@ object SpriteAtlasRigRenderer {
         lowerMirrorX: Float = 1f,
         footMirrorX: Float = 1f,
         rigFit: RigFitConfig = RigFitConfig(),
-        showJointDebugOverlay: Boolean = false
+        showJointDebugOverlay: Boolean = false,
+        guideAccentColor: Int = 0xFF34D399.toInt()
     ) {
         val hasFoot = footBmp != null && !footBmp.isRecycled
         val upperBoxW = 23f * s
@@ -986,11 +1037,16 @@ object SpriteAtlasRigRenderer {
             } else if (showGuide) {
                 drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 13f * s, lowerLen, 0x35A78BFA, alphaInt, scratch)
             }
+            if (showJointDebugOverlay) {
+                scratch.guideStroke.color = guideAccentColor
+                scratch.guideStroke.strokeWidth = (1.5f * s).coerceAtLeast(1.3f)
+                canvas.drawLine(0f, 0f, 0f, lowerLen * 0.90f, scratch.guideStroke)
+            }
             if (hasFoot) {
                 canvas.translate(0f, lowerLen * 0.90f)
                 drawBitmapAnchoredMirrored(canvas, footBmp, 24f * s, 16.5f * s, 0.36f, 0.24f, footMirrorX < 0f, paint, scratch.dst)
                 if (showJointDebugOverlay) {
-                    drawConcentricJointRing(canvas, 0f, 0f, 4.2f * s, 0xE634D399.toInt(), 1.3f * s, scratch)
+                    drawConcentricJointRing(canvas, 0f, 0f, 4.2f * s, guideAccentColor, 1.3f * s, scratch)
                 }
             }
             canvas.restore()
@@ -1018,8 +1074,11 @@ object SpriteAtlasRigRenderer {
             drawAutoJointPatch(canvas, upperBmp, 0f, upperLen, upperGeo.patchRadiusX, upperGeo.patchRadiusY, alphaInt, paint.colorFilter, scratch, sampleYFrac = 0.68f)
         }
         if (showJointDebugOverlay) {
-            drawConcentricJointRing(canvas, 0f, 0f, upperGeo.patchRadiusX * 0.95f, 0xE638BDF8.toInt(), 1.5f * s, scratch)
-            drawConcentricJointRing(canvas, 0f, upperLen, upperGeo.patchRadiusX * 0.88f, 0xE6F59E0B.toInt(), 1.4f * s, scratch)
+            scratch.guideStroke.color = guideAccentColor
+            scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.4f)
+            canvas.drawLine(0f, 0f, 0f, upperLen, scratch.guideStroke)
+            drawConcentricJointRing(canvas, 0f, 0f, upperGeo.patchRadiusX * 0.95f, guideAccentColor, 1.5f * s, scratch)
+            drawConcentricJointRing(canvas, 0f, upperLen, upperGeo.patchRadiusX * 0.88f, guideAccentColor, 1.4f * s, scratch)
         }
 
         canvas.restore()
@@ -1034,10 +1093,22 @@ object SpriteAtlasRigRenderer {
         strokeWidth: Float,
         scratch: DrawScratch
     ) {
+        val r = radius.coerceAtLeast(3.0f)
+        // Translucent outer socket halo
+        val haloColor = (color and 0x00FFFFFF) or 0x33000000
+        scratch.guideFill.color = haloColor
+        canvas.drawCircle(cx, cy, r * 1.18f, scratch.guideFill)
+
+        // Crisp concentric socket ring + inner pivot dot + hairline crosshair
         scratch.guideStroke.color = color
-        scratch.guideStroke.strokeWidth = strokeWidth.coerceAtLeast(1.2f)
-        canvas.drawCircle(cx, cy, radius.coerceAtLeast(2.5f), scratch.guideStroke)
-        val cross = (radius * 0.45f).coerceAtLeast(2f)
+        scratch.guideStroke.strokeWidth = strokeWidth.coerceAtLeast(1.25f)
+        canvas.drawCircle(cx, cy, r, scratch.guideStroke)
+
+        scratch.guideFill.color = color
+        canvas.drawCircle(cx, cy, (r * 0.26f).coerceAtLeast(1.8f), scratch.guideFill)
+
+        val cross = (r * 0.56f).coerceAtLeast(2.2f)
+        scratch.guideStroke.strokeWidth = (strokeWidth * 0.65f).coerceAtLeast(0.95f)
         canvas.drawLine(cx - cross, cy, cx + cross, cy, scratch.guideStroke)
         canvas.drawLine(cx, cy - cross, cx, cy + cross, scratch.guideStroke)
     }

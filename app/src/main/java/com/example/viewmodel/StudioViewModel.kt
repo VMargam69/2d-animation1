@@ -164,7 +164,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             assetStorage.getCachedOrSliceAtlas(path)
         },
         blockingAtlasSlicesProvider = { path ->
-            assetStorage.loadOrSliceAtlasBlocking(path)
+            assetStorage.loadOrSliceAtlasForExport(path)
         }
     )
 

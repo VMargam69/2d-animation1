@@ -50,9 +50,11 @@ class LocalAssetStorage(private val context: Context) {
 
     companion object {
         const val THUMBNAIL_ATLAS_MAX_DIM: Int = 512
+        const val PREVIEW_ATLAS_MAX_DIM: Int = 1024
         const val STAGE_ATLAS_MAX_DIM: Int = 2048
         const val BUNDLED_BG_MAX_DIM: Int = 1280
         const val EXPORT_ASSET_MAX_DIM: Int = 3840
+        const val EXPORT_SVG_ATLAS_MAX_DIM: Int = 4096
     }
 
     /**
@@ -163,6 +165,15 @@ class LocalAssetStorage(private val context: Context) {
         total.coerceAtLeast(1024)
     }
 
+    /** Dedicated Ultra-HD 4096px SVG/PNG export slice cache used exclusively during MP4/Video Export so export stays razor-sharp without bloating live preview RAM. */
+    private val exportAtlasSlicesCache = BoundedByteCache<Map<AtlasPartSlot, Bitmap>>(48 * 1024 * 1024) { map ->
+        var total = 1024
+        for (bmp in map.values) {
+            total += runCatching { bmp.allocationByteCount }.getOrElse { bmp.byteCount }
+        }
+        total.coerceAtLeast(1024)
+    }
+
     private val rigMetadataMoshi: Moshi by lazy {
         Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     }
@@ -248,6 +259,7 @@ class LocalAssetStorage(private val context: Context) {
         }
         atlasSlicesCache.remove(path)
         thumbnailAtlasSlicesCache.remove(path)
+        exportAtlasSlicesCache.remove(path)
         com.example.engine.AudioWaveformExtractor.evict(path)
         if (path.startsWith(com.example.engine.CharacterPackImporter.ASSET_URI_PREFIX)) return
         runCatching {
@@ -350,9 +362,9 @@ class LocalAssetStorage(private val context: Context) {
     }
 
     /**
-     * Non-blocking O(1) lookup for full-resolution (2048px) stage sprite-atlas parts on the UI/Canvas thread.
-     * Schedules async decode + normalized (0..1) slicing on Dispatchers.IO if not yet cached.
-     * Never fires a global [_bitmapVersion] increment if inserting evicted another active entry, preventing ping-pong loops.
+     * Non-blocking O(1) lookup for fast, lag-free stage sprite-atlas parts on the UI/Canvas thread.
+     * Uses crisp 1024px SVG rasterization for interactive preview (4x faster & 4x less RAM) while
+     * [loadOrSliceAtlasForExport] renders SVGs at full 4096px Ultra-HD during video export.
      */
     fun getCachedOrSliceAtlas(path: String?): Map<AtlasPartSlot, Bitmap>? {
         if (path.isNullOrBlank()) return null
@@ -364,7 +376,8 @@ class LocalAssetStorage(private val context: Context) {
         if (inFlightLoads.add(key)) {
             ioScope.launch {
                 try {
-                    val (slices, evictedOther) = loadOrSliceAtlasWithStatus(path, STAGE_ATLAS_MAX_DIM)
+                    val previewDim = if (SvgAtlasRenderer.isSvgPath(path)) PREVIEW_ATLAS_MAX_DIM else STAGE_ATLAS_MAX_DIM
+                    val (slices, evictedOther) = loadOrSliceAtlasWithStatus(path, previewDim)
                     if (slices != null && !evictedOther) {
                         _bitmapVersion.value = _bitmapVersion.value + 1
                     }
@@ -455,9 +468,42 @@ class LocalAssetStorage(private val context: Context) {
         return slices to evictedOther
     }
 
-    /** Blocking decode + normalized slicing for Dispatchers.IO prefetch and background export threads. */
-    fun loadOrSliceAtlasBlocking(path: String?, maxDimension: Int = STAGE_ATLAS_MAX_DIM): Map<AtlasPartSlot, Bitmap>? =
-        loadOrSliceAtlasWithStatus(path, maxDimension).first
+    /** Blocking decode + normalized slicing for Dispatchers.IO prefetch (fast preview resolution for SVGs). */
+    fun loadOrSliceAtlasBlocking(path: String?, maxDimension: Int = STAGE_ATLAS_MAX_DIM): Map<AtlasPartSlot, Bitmap>? {
+        val targetDim = if (path != null && SvgAtlasRenderer.isSvgPath(path)) {
+            minOf(maxDimension, PREVIEW_ATLAS_MAX_DIM)
+        } else {
+            maxDimension
+        }
+        return loadOrSliceAtlasWithStatus(path, targetDim).first
+    }
+
+    /**
+     * Ultra-High-Quality Export Slicer used by Video Export (`AnimationExporter`):
+     * Rasterizes `.svg` character atlases at full **4096×4096** vector resolution and decodes
+     * high-res PNG atlases up to **3840/4096px** so exported 1080p/4K videos remain razor sharp.
+     */
+    fun loadOrSliceAtlasForExport(path: String?): Map<AtlasPartSlot, Bitmap>? {
+        if (path.isNullOrBlank()) return null
+        exportAtlasSlicesCache.get(path)?.let { cached ->
+            if (cached.values.none { it.isRecycled }) return cached
+            exportAtlasSlicesCache.remove(path)
+        }
+        val isSvg = SvgAtlasRenderer.isSvgPath(path)
+        val exportDim = if (isSvg) EXPORT_SVG_ATLAS_MAX_DIM else EXPORT_ASSET_MAX_DIM
+        val fullBmp = decodeBitmapUncached(path, maxDimension = exportDim)
+            ?: decodeBitmapUncached(path, maxDimension = STAGE_ATLAS_MAX_DIM)
+            ?: return null
+        val (schema, boxes) = resolveAtlasSchemaAndBoxes(path)
+        val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp, schema = schema, customBoxes = boxes)
+        if (!fullBmp.isRecycled) {
+            fullBmp.recycle()
+        }
+        if (slices.isNotEmpty()) {
+            exportAtlasSlicesCache.putAndCheckEvicted(path, slices)
+        }
+        return slices.ifEmpty { null }
+    }
 
     private fun loadOrSliceAtlasWithStatus(
         path: String?,
@@ -468,8 +514,8 @@ class LocalAssetStorage(private val context: Context) {
             if (cached.values.none { it.isRecycled }) return cached to false
             atlasSlicesCache.remove(path)
         }
-        // Cap live-slicing decode at 2048px for 4GB-RAM safety and avoid keeping the raw un-sliced sheet in bitmapCache
-        val safeDim = maxDimension.coerceIn(1024, STAGE_ATLAS_MAX_DIM)
+        // Cap live-slicing decode at 2048px (1024px for interactive SVG preview) for silky 60fps & 4GB-RAM safety
+        val safeDim = maxDimension.coerceIn(768, STAGE_ATLAS_MAX_DIM)
         val fullBmp = decodeBitmapUncached(path, maxDimension = safeDim) ?: return null to false
         val (schema, boxes) = resolveAtlasSchemaAndBoxes(path)
         val slices = SpriteAtlasEngine.sliceAtlasIntoParts(fullBmp, schema = schema, customBoxes = boxes)
@@ -487,6 +533,7 @@ class LocalAssetStorage(private val context: Context) {
         if (path.isNullOrBlank()) return
         atlasSlicesCache.remove(path)
         thumbnailAtlasSlicesCache.remove(path)
+        exportAtlasSlicesCache.remove(path)
     }
 
     suspend fun inspectImageDimensions(path: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
@@ -853,6 +900,7 @@ class LocalAssetStorage(private val context: Context) {
         bitmapCache.evictAll()
         atlasSlicesCache.evictAll()
         thumbnailAtlasSlicesCache.evictAll()
+        exportAtlasSlicesCache.evictAll()
         SvgAtlasRenderer.clearCache()
         com.example.engine.InlineSvgAssetSpawner.clearCaches()
     }
@@ -863,6 +911,7 @@ class LocalAssetStorage(private val context: Context) {
         bitmapCache.evictAll()
         atlasSlicesCache.evictAll()
         thumbnailAtlasSlicesCache.evictAll()
+        exportAtlasSlicesCache.evictAll()
     }
 
     private fun queryDisplayName(uri: Uri): String? {

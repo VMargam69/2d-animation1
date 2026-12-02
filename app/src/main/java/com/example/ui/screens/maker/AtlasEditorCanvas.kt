@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,19 +79,25 @@ fun AtlasWorkspaceCanvas(
     val currentOnSelect by rememberUpdatedState(onSelectSlot)
     val currentOnTransform by rememberUpdatedState(onTransformSelectedSlot)
 
+    val hasFloatingActions = selectedSlot != null &&
+        (onEditSelectedSlotPro != null || onMirrorSelectedSlot != null || onClearSelectedSlot != null)
+    val floatingTopInsetPx = with(LocalDensity.current) { if (hasFloatingActions) 30.dp.toPx() else 0f }
+    val currentTopInsetPx by rememberUpdatedState(floatingTopInsetPx)
+
     val schema = config.resolvedSchema
     val activeSlots = remember(schema) { AtlasSchemaEngine.slotsForSchema(schema) }
 
     // Smoothly spotlight & zoom onto a slot requested from 8-Category Slot Audit
     LaunchedEffect(focusSlotTrigger) {
         val target = focusSlotTrigger?.first ?: return@LaunchedEffect
-        val minSide = min(lastCanvasWidthPx, lastCanvasHeightPx)
+        val availH = (lastCanvasHeightPx - currentTopInsetPx).coerceAtLeast(1f)
+        val minSide = min(lastCanvasWidthPx, availH)
         if (minSide > 20f) {
             val box = AtlasSchemaEngine.boxForSlot(target, config.resolvedSchema, config.slotBoxes)
             val cxU = (box.u0 + box.u1) * 0.5f
             val cyV = (box.v0 + box.v1) * 0.5f
             val targetZoom = (0.48f / maxOf(box.widthU, box.heightV).coerceAtLeast(0.12f)).coerceIn(1.6f, 3.4f)
-            val sheetSize = minSide * 0.94f * targetZoom
+            val sheetSize = minSide * 0.96f * targetZoom
             canvasZoom = targetZoom
             canvasPan = Offset(
                 x = (0.5f - cxU) * sheetSize,
@@ -136,191 +142,79 @@ fun AtlasWorkspaceCanvas(
     }
     val selectedIsLocked = selectedSlot?.let { config.isSlotLocked(it) } == true
 
-    Column(
+    Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF0E131D))
             .testTag("atlas_editor_canvas")
     ) {
-        // Dedicated non-overlapping contextual selected-slot action strip (NEVER covers HEAD / BODY / top slots!)
-        if (selectedSlot != null && (onEditSelectedSlotPro != null || onMirrorSelectedSlot != null || onClearSelectedSlot != null)) {
-            val mirrorTarget = AtlasSchemaEngine.ATLAS_MIRROR_PAIRS[selectedSlot]
-            val slotDotColor = Color(ProceduralRigRenderer.parseColorSafe(selectedSlot.guideColorHex, 0xFF38BDF8.toInt()))
-            Surface(
-                color = StudioCharcoal,
-                border = BorderStroke(1.dp, slotDotColor.copy(alpha = 0.40f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("atlas_floating_slot_actions")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(slotDotColor)
-                    )
-                    Text(
-                        text = selectedSlot.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioTextPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (onEditSelectedSlotPro != null) {
-                        Surface(
-                            onClick = { onEditSelectedSlotPro(selectedSlot) },
-                            color = PinkLayer.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, PinkLayer.copy(alpha = 0.55f)),
-                            modifier = Modifier.testTag("atlas_float_edit_btn")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Icon(Icons.Rounded.Brush, null, tint = PinkLayer, modifier = Modifier.size(11.dp))
-                                Text(
-                                    text = "Edit",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = PinkLayer,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                    if (onMirrorSelectedSlot != null && mirrorTarget != null) {
-                        Surface(
-                            onClick = { onMirrorSelectedSlot(selectedSlot) },
-                            color = AmberKeyframe.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, AmberKeyframe.copy(alpha = 0.55f)),
-                            modifier = Modifier.testTag("atlas_float_mirror_btn")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Icon(Icons.Rounded.Flip, null, tint = AmberKeyframe, modifier = Modifier.size(11.dp))
-                                Text(
-                                    text = "Mirror",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AmberKeyframe,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                    if (onClearSelectedSlot != null) {
-                        Surface(
-                            onClick = { onClearSelectedSlot(selectedSlot) },
-                            color = CoralPlayhead.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, CoralPlayhead.copy(alpha = 0.55f)),
-                            modifier = Modifier.testTag("atlas_float_clear_btn")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Icon(Icons.Rounded.Close, null, tint = CoralPlayhead, modifier = Modifier.size(11.dp))
-                                Text(
-                                    text = "Clear",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CoralPlayhead,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Box(
+        Canvas(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { tap ->
-                            val minSide = min(size.width.toFloat(), size.height.toFloat())
-                            val sheetSize = minSide * 0.96f * canvasZoom
-                            val left = (size.width - sheetSize) * 0.5f + canvasPan.x
-                            val top = (size.height - sheetSize) * 0.5f + canvasPan.y
-                            val u = (tap.x - left) / sheetSize
-                            val v = (tap.y - top) / sheetSize
-                            if (u in 0f..1f && v in 0f..1f) {
-                                val activeSchema = currentConfig.resolvedSchema
-                                val hit = if (activeSchema == AtlasSchemaType.STUDIO_V1_36) {
-                                    AtlasSchemaEngine.hitTestStudioV1(u * 2048f, v * 2048f)
-                                } else {
-                                    AtlasPartSlot.hitTest(u, v)
-                                }
-                                currentOnSelect(hit)
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { tap ->
+                        val insetY = currentTopInsetPx
+                        val availH = (size.height.toFloat() - insetY).coerceAtLeast(1f)
+                        val minSide = min(size.width.toFloat(), availH)
+                        val sheetSize = minSide * 0.96f * canvasZoom
+                        val left = (size.width - sheetSize) * 0.5f + canvasPan.x
+                        val top = insetY + (availH - sheetSize) * 0.5f + canvasPan.y
+                        val u = (tap.x - left) / sheetSize
+                        val v = (tap.y - top) / sheetSize
+                        if (u in 0f..1f && v in 0f..1f) {
+                            val activeSchema = currentConfig.resolvedSchema
+                            val hit = if (activeSchema == AtlasSchemaType.STUDIO_V1_36) {
+                                AtlasSchemaEngine.hitTestStudioV1(u * 2048f, v * 2048f)
                             } else {
-                                currentOnSelect(null)
+                                AtlasPartSlot.hitTest(u, v)
                             }
+                            currentOnSelect(hit)
+                        } else {
+                            currentOnSelect(null)
                         }
                     }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, rotation ->
-                            val minSide = min(size.width.toFloat(), size.height.toFloat()).coerceAtLeast(1f)
-                            val sheetSize = minSide * 0.96f * canvasZoom
-                            val activeSlot = currentSelectedSlot
-                            if (currentDragMode && activeSlot != null) {
-                                if (!currentConfig.isSlotLocked(activeSlot)) {
-                                    val box = AtlasSchemaEngine.boxForSlot(activeSlot, currentConfig.resolvedSchema, currentConfig.slotBoxes)
-                                    val slotW = (box.widthU * sheetSize).coerceAtLeast(12f)
-                                    val slotH = (box.heightV * sheetSize).coerceAtLeast(12f)
-                                    currentOnTransform(
-                                        pan.x / slotW,
-                                        pan.y / slotH,
-                                        zoom,
-                                        rotation
-                                    )
-                                }
-                            } else {
-                                canvasZoom = (canvasZoom * zoom).coerceIn(0.65f, 4.5f)
-                                val maxPan = minSide * canvasZoom * 0.75f
-                                canvasPan = Offset(
-                                    x = (canvasPan.x + pan.x).coerceIn(-maxPan, maxPan),
-                                    y = (canvasPan.y + pan.y).coerceIn(-maxPan, maxPan)
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, rotation ->
+                        val insetY = currentTopInsetPx
+                        val availH = (size.height.toFloat() - insetY).coerceAtLeast(1f)
+                        val minSide = min(size.width.toFloat(), availH).coerceAtLeast(1f)
+                        val sheetSize = minSide * 0.96f * canvasZoom
+                        val activeSlot = currentSelectedSlot
+                        if (currentDragMode && activeSlot != null) {
+                            if (!currentConfig.isSlotLocked(activeSlot)) {
+                                val box = AtlasSchemaEngine.boxForSlot(activeSlot, currentConfig.resolvedSchema, currentConfig.slotBoxes)
+                                val slotW = (box.widthU * sheetSize).coerceAtLeast(12f)
+                                val slotH = (box.heightV * sheetSize).coerceAtLeast(12f)
+                                currentOnTransform(
+                                    pan.x / slotW,
+                                    pan.y / slotH,
+                                    zoom,
+                                    rotation
                                 )
                             }
+                        } else {
+                            canvasZoom = (canvasZoom * zoom).coerceIn(0.65f, 4.5f)
+                            val maxPan = minSide * canvasZoom * 0.75f
+                            canvasPan = Offset(
+                                x = (canvasPan.x + pan.x).coerceIn(-maxPan, maxPan),
+                                y = (canvasPan.y + pan.y).coerceIn(-maxPan, maxPan)
+                            )
                         }
                     }
-            ) {
-                if (lastCanvasWidthPx != size.width || lastCanvasHeightPx != size.height) {
-                    lastCanvasWidthPx = size.width
-                    lastCanvasHeightPx = size.height
                 }
-                val minSide = min(size.width, size.height)
-                val sheetSize = minSide * 0.96f * canvasZoom
-                val left = (size.width - sheetSize) * 0.5f + canvasPan.x
-                val top = (size.height - sheetSize) * 0.5f + canvasPan.y
+        ) {
+            if (lastCanvasWidthPx != size.width || lastCanvasHeightPx != size.height) {
+                lastCanvasWidthPx = size.width
+                lastCanvasHeightPx = size.height
+            }
+            val availH = (size.height - floatingTopInsetPx).coerceAtLeast(1f)
+            val minSide = min(size.width, availH)
+            val sheetSize = minSide * 0.96f * canvasZoom
+            val left = (size.width - sheetSize) * 0.5f + canvasPan.x
+            val top = floatingTopInsetPx + (availH - sheetSize) * 0.5f + canvasPan.y
 
-                drawIntoCanvas { composeCanvas ->
+            drawIntoCanvas { composeCanvas ->
                     val nc = composeCanvas.nativeCanvas
                     nc.save()
                     nc.translate(left, top)
@@ -425,53 +319,167 @@ fun AtlasWorkspaceCanvas(
                 }
             }
 
-            // Compact bottom HUD chip showing current mode & zoom + reset button
+        // Card-free floating contextual slot pills (NO background card or box border behind them!)
+        if (selectedSlot != null && hasFloatingActions) {
+            val mirrorTarget = AtlasSchemaEngine.ATLAS_MIRROR_PAIRS[selectedSlot]
+            val slotDotColor = Color(ProceduralRigRenderer.parseColorSafe(selectedSlot.guideColorHex, 0xFF38BDF8.toInt()))
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(5.dp),
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .testTag("atlas_floating_slot_actions"),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    color = StudioObsidian.copy(alpha = 0.84f),
-                    shape = RoundedCornerShape(7.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(slotDotColor)
+                    )
                     Text(
-                        text = when {
-                            isDragPartMode && selectedSlot != null && selectedIsLocked ->
-                                "Locked: ${selectedSlot.label}"
-                            isDragPartMode && selectedSlot != null ->
-                                "Part: ${selectedSlot.label} • Drag/Pinch"
-                            isDragPartMode ->
-                                "Part Edit • Tap slot"
-                            else ->
-                                "${(canvasZoom * 100).toInt()}%"
-                        },
+                        text = selectedSlot.label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            selectedIsLocked && isDragPartMode -> CoralPlayhead
-                            isDragPartMode -> AmberKeyframe
-                            else -> ElectricCyan
-                        },
+                        color = StudioTextPrimary,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        softWrap = false
                     )
                 }
 
-                if (canvasZoom != 1f || canvasPan != Offset.Zero) {
-                    SmallFloatingActionButton(
-                        onClick = {
-                            canvasZoom = 1f
-                            canvasPan = Offset.Zero
-                        },
-                        containerColor = StudioPanel,
-                        contentColor = StudioTextPrimary,
-                        modifier = Modifier.size(26.dp)
+                if (onEditSelectedSlotPro != null) {
+                    Surface(
+                        onClick = { onEditSelectedSlotPro(selectedSlot) },
+                        color = Color(0xCC241222),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, PinkLayer.copy(alpha = 0.72f)),
+                        modifier = Modifier.testTag("atlas_float_edit_btn")
                     ) {
-                        Icon(Icons.Rounded.CenterFocusStrong, "Reset atlas view", modifier = Modifier.size(14.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Icon(Icons.Rounded.Brush, null, tint = PinkLayer, modifier = Modifier.size(11.dp))
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PinkLayer,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
+                }
+
+                if (onMirrorSelectedSlot != null && mirrorTarget != null) {
+                    Surface(
+                        onClick = { onMirrorSelectedSlot(selectedSlot) },
+                        color = Color(0xCC261D0D),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, AmberKeyframe.copy(alpha = 0.72f)),
+                        modifier = Modifier.testTag("atlas_float_mirror_btn")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Icon(Icons.Rounded.Flip, null, tint = AmberKeyframe, modifier = Modifier.size(11.dp))
+                            Text(
+                                text = "Mirror",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberKeyframe,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                if (onClearSelectedSlot != null) {
+                    Surface(
+                        onClick = { onClearSelectedSlot(selectedSlot) },
+                        color = Color(0xCC271215),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, CoralPlayhead.copy(alpha = 0.72f)),
+                        modifier = Modifier.testTag("atlas_float_clear_btn")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, null, tint = CoralPlayhead, modifier = Modifier.size(11.dp))
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoralPlayhead,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact bottom HUD chip showing current mode & zoom + reset button
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = StudioObsidian.copy(alpha = 0.84f),
+                shape = RoundedCornerShape(7.dp)
+            ) {
+                Text(
+                    text = when {
+                        isDragPartMode && selectedSlot != null && selectedIsLocked ->
+                            "Locked: ${selectedSlot.label}"
+                        isDragPartMode && selectedSlot != null ->
+                            "Part: ${selectedSlot.label} • Drag/Pinch"
+                        isDragPartMode ->
+                            "Part Edit • Tap slot"
+                        else ->
+                            "${(canvasZoom * 100).toInt()}%"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        selectedIsLocked && isDragPartMode -> CoralPlayhead
+                        isDragPartMode -> AmberKeyframe
+                        else -> ElectricCyan
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+
+            if (canvasZoom != 1f || canvasPan != Offset.Zero) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        canvasZoom = 1f
+                        canvasPan = Offset.Zero
+                    },
+                    containerColor = StudioPanel,
+                    contentColor = StudioTextPrimary,
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(Icons.Rounded.CenterFocusStrong, "Reset atlas view", modifier = Modifier.size(14.dp))
                 }
             }
         }
@@ -495,6 +503,9 @@ fun LiveRigPreviewPanel(
     rigFit: RigFitConfig = RigFitConfig(),
     pseudo3D: Pseudo3DConfig = remember { Pseudo3DConfig.fromPreset(Pseudo3DPreset.LIVE2D_STUDIO) },
     showJointDebugOverlay: Boolean = false,
+    poseTestOffsets: PoseKeyframeOffsets = PoseKeyframeOffsets(),
+    leftHandTestDeg: Float = 0f,
+    rightHandTestDeg: Float = 0f,
     isFullFocus: Boolean = false,
     onToggleFullFocus: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -502,7 +513,8 @@ fun LiveRigPreviewPanel(
     var previewOffset by remember { mutableStateOf(Offset.Zero) }
     var previewZoom by remember { mutableFloatStateOf(1.0f) }
     var isPlaying by remember { mutableStateOf(true) }
-    var elapsedSec by remember { mutableFloatStateOf(0f) }
+    val elapsedSecState = remember { mutableFloatStateOf(0f) }
+    val hasPoseTest = poseTestOffsets.hasCustomOffsets || leftHandTestDeg != 0f || rightHandTestDeg != 0f
 
     val currentPlaying by rememberUpdatedState(isPlaying)
     LaunchedEffect(Unit) {
@@ -511,7 +523,7 @@ fun LiveRigPreviewPanel(
             withFrameNanos { frameNs ->
                 if (lastFrameNs != 0L && currentPlaying) {
                     val dtSec = ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    elapsedSec += dtSec
+                    elapsedSecState.floatValue += dtSec
                 }
                 lastFrameNs = frameNs
             }
@@ -521,7 +533,6 @@ fun LiveRigPreviewPanel(
     val cycleSec = remember(testAnimation) {
         (testAnimation.preset.defaultDurationFrames / 24f).coerceIn(0.75f, 2.2f)
     }
-    val phase = ((elapsedSec / cycleSec) % 1f + 1f) % 1f
 
     Box(
         modifier = modifier
@@ -544,7 +555,9 @@ fun LiveRigPreviewPanel(
                     }
                 }
         ) {
-            val timeSec = elapsedSec
+            // Read monotonic animation clock strictly inside DrawScope -> ZERO Compose recompositions/sec!
+            val timeSec = elapsedSecState.floatValue
+            val phase = ((timeSec / cycleSec) % 1f + 1f) % 1f
             val isRun = testAnimation.preset == AnimationPresetType.RUNNING ||
                 testAnimation.preset == AnimationPresetType.JOGGING
             val effectivePseudo3D = if (pseudo3D.isActive) {
@@ -569,7 +582,7 @@ fun LiveRigPreviewPanel(
                     phase = phase,
                     orientation = orientation
                 )
-                val posed = basePose.withOffsets(PoseKeyframeOffsets(), testAnimation.expression, swayDeg = 0f)
+                val posed = basePose.withOffsets(poseTestOffsets, testAnimation.expression, swayDeg = 0f)
 
                 nc.save()
                 nc.translate(size.width * 0.5f + previewOffset.x, size.height * 0.54f + previewOffset.y)
@@ -595,7 +608,10 @@ fun LiveRigPreviewPanel(
                     isRun = isRun,
                     timeSec = timeSec,
                     rigFit = rigFit,
-                    showJointDebugOverlay = showJointDebugOverlay
+                    showJointDebugOverlay = showJointDebugOverlay,
+                    leftHandDeg = leftHandTestDeg,
+                    rightHandDeg = rightHandTestDeg,
+                    bypassFrontBackArmClamp = hasPoseTest
                 )
                 nc.restore()
             }
@@ -610,17 +626,26 @@ fun LiveRigPreviewPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val badgeAccent = when {
+                hasPoseTest -> AmberKeyframe
+                isPlaying -> EmeraldLayer
+                else -> AmberKeyframe
+            }
             Surface(
                 onClick = { isPlaying = !isPlaying },
                 color = StudioObsidian.copy(alpha = 0.84f),
                 shape = RoundedCornerShape(7.dp),
-                border = BorderStroke(1.dp, if (isPlaying) EmeraldLayer.copy(alpha = 0.40f) else AmberKeyframe.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.48f)),
                 modifier = Modifier.testTag("live_preview_play_pause_btn")
             ) {
                 Text(
-                    text = "${if (isPlaying) "▶" else "⏸"} 2.5D • ${orientation.shortLabel} • ${testAnimation.displayName}",
+                    text = if (hasPoseTest) {
+                        "${if (isPlaying) "▶" else "⏸"} Pose Test • ${orientation.shortLabel}"
+                    } else {
+                        "${if (isPlaying) "▶" else "⏸"} 2.5D • ${orientation.shortLabel} • ${testAnimation.displayName}"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isPlaying) EmeraldLayer else AmberKeyframe,
+                    color = badgeAccent,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

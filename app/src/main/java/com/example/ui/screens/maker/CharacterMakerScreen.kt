@@ -117,6 +117,9 @@ fun CharacterMakerScreen(
     var bodyPartsExpanded by remember { mutableStateOf(true) }
     var bottomDockMode by remember { mutableStateOf(MakerBottomDockMode.BODY_PARTS) }
     var showJointDebugOverlay by remember { mutableStateOf(false) }
+    var poseTestOffsets by remember { mutableStateOf(PoseKeyframeOffsets()) }
+    var leftHandTestDeg by remember { mutableFloatStateOf(0f) }
+    var rightHandTestDeg by remember { mutableFloatStateOf(0f) }
     var showCodeDialog by remember { mutableStateOf(false) }
     var showPngSlicer by remember { mutableStateOf(false) }
     var showAuditDialog by remember { mutableStateOf(false) }
@@ -174,8 +177,18 @@ fun CharacterMakerScreen(
         }
     }
 
-    // Async load imported full sprite sheet + slice cache on Dispatchers.IO (schema & fcMeta box aware)
-    LaunchedEffect(config.importedFullSheetPath, selectedResolution, config.schemaType, config.slotBoxes) {
+    // Fast in-memory LRU preview cache (6 entries = instant 5-angle switching with zero lag!)
+    // Export still renders SVG at full 2048px/4096px Ultra-HD via runExportAtlas & loadOrSliceAtlasForExport.
+    val previewAtlasCache = remember {
+        object : LinkedHashMap<String, Pair<Bitmap, Map<AtlasPartSlot, Bitmap>>>(8, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Pair<Bitmap, Map<AtlasPartSlot, Bitmap>>>?
+            ): Boolean = size > 6
+        }
+    }
+
+    // Async load imported full sprite sheet + slice cache on Dispatchers.IO (fast 1024px SVG preview, 1280px PNG preview)
+    LaunchedEffect(config.importedFullSheetPath, config.schemaType, config.slotBoxes) {
         val path = config.importedFullSheetPath
         val activeSchema = config.resolvedSchema
         val customBoxes = config.slotBoxes
@@ -183,20 +196,35 @@ fun CharacterMakerScreen(
             importedSheetBitmap = null
             importedSheetSlices = emptyMap()
         } else {
-            val targetPx = selectedResolution.px.coerceIn(2048, 4096)
-            val loaded = withContext(Dispatchers.IO) {
-                val bmp = assetStorage.loadBitmapFromFile(path, maxDimension = targetPx)
-                val slices = bmp?.let {
-                    SpriteAtlasEngine.sliceAtlasIntoParts(
-                        atlasBitmap = it,
-                        schema = activeSchema,
-                        customBoxes = customBoxes
-                    )
-                } ?: emptyMap()
-                bmp to slices
+            val cacheKey = "$path|${activeSchema.id}|${customBoxes.hashCode()}"
+            val cached = previewAtlasCache[cacheKey]
+            if (cached != null && !cached.first.isRecycled) {
+                importedSheetBitmap = cached.first
+                importedSheetSlices = cached.second
+            } else {
+                val previewMaxPx = if (SvgAtlasRenderer.isSvgPath(path)) {
+                    LocalAssetStorage.PREVIEW_ATLAS_MAX_DIM
+                } else {
+                    1280
+                }
+                val loaded = withContext(Dispatchers.IO) {
+                    val bmp = assetStorage.loadBitmapFromFile(path, maxDimension = previewMaxPx)
+                    val slices = bmp?.let {
+                        SpriteAtlasEngine.sliceAtlasIntoParts(
+                            atlasBitmap = it,
+                            schema = activeSchema,
+                            customBoxes = customBoxes
+                        )
+                    } ?: emptyMap()
+                    bmp to slices
+                }
+                val loadedBmp = loaded.first
+                if (loadedBmp != null && !loadedBmp.isRecycled) {
+                    previewAtlasCache[cacheKey] = loadedBmp to loaded.second
+                }
+                importedSheetBitmap = loadedBmp
+                importedSheetSlices = loaded.second
             }
-            importedSheetBitmap = loaded.first
-            importedSheetSlices = loaded.second
         }
     }
 
@@ -447,15 +475,105 @@ fun CharacterMakerScreen(
                     textureName = config.textureName.trim().ifBlank { "CustomHero" },
                     rigFit = config.rigFit.sanitized()
                 )
+                val hasRasterPartOverrides = cleanConfig.placements.values.any {
+                    !it.partImagePath.isNullOrBlank() && !SvgAtlasRenderer.isSvgPath(it.partImagePath)
+                }
+                val hasCustomSlotTransforms = cleanConfig.placements.values.any {
+                    !it.visible || !it.partImagePath.isNullOrBlank() ||
+                        abs(it.offsetX) > 0.001f || abs(it.offsetY) > 0.001f ||
+                        abs(it.scale - 1f) > 0.001f || abs(it.rotationDeg) > 0.05f
+                }
+                val canPreserveLosslessSvgOnSave = saveToLibraryAfter &&
+                    cleanConfig.isSvgMode &&
+                    !hasRasterPartOverrides &&
+                    !hasCustomSlotTransforms &&
+                    (!cleanConfig.importedFullSheetPath.isNullOrBlank() && SvgAtlasRenderer.isSvgPath(cleanConfig.importedFullSheetPath) ||
+                        !cleanConfig.inlineAtlasSvg.isNullOrBlank())
+
+                if (canPreserveLosslessSvgOnSave) {
+                    val resolvedSvgPath = withContext(Dispatchers.IO) {
+                        val existingPath = cleanConfig.importedFullSheetPath
+                        if (!existingPath.isNullOrBlank() && SvgAtlasRenderer.isSvgPath(existingPath)) {
+                            existingPath
+                        } else {
+                            cleanConfig.inlineAtlasSvg?.let { svgText ->
+                                assetStorage.exportCleanAtlasSvg(svgText, "${cleanConfig.textureName}_${activeAngle.name.lowercase()}")
+                            }
+                        }
+                    }
+                    if (!resolvedSvgPath.isNullOrBlank()) {
+                        val editingBundled = existingCharacter != null && !existingCharacter.isCustom
+                        val baseId = if (existingCharacter != null && existingCharacter.isCustom) {
+                            existingCharacter.id
+                        } else {
+                            "custom_${UUID.randomUUID().toString().take(12)}"
+                        }
+                        val finalCharName = if (editingBundled &&
+                            cleanConfig.textureName.equals(existingCharacter.name, ignoreCase = true)
+                        ) {
+                            "${cleanConfig.textureName} Custom"
+                        } else {
+                            cleanConfig.textureName
+                        }
+                        val mergedAnglePaths = LinkedHashMap(cleanConfig.angleAtlasPaths).apply {
+                            put(activeAngle.name, resolvedSvgPath)
+                        }
+                        val updatedAtlasCfg = cleanConfig.copy(
+                            poseTemplate = AtlasPoseTemplate.fromOrientation(activeAngle),
+                            textureName = finalCharName,
+                            renderMode = "SVG",
+                            importedFullSheetPath = resolvedSvgPath,
+                            angleAtlasPaths = mergedAnglePaths
+                        )
+                        val baseChar = if (editingBundled || existingCharacter == null) {
+                            CharacterRigDefinition(
+                                id = baseId,
+                                name = finalCharName,
+                                category = CharacterCategory.LATEST,
+                                isCustom = true,
+                                isLatest = true
+                            )
+                        } else {
+                            existingCharacter
+                        }
+                        val draftChar = baseChar.copy(
+                            id = baseId,
+                            name = finalCharName,
+                            isCustom = true,
+                            isLatest = true,
+                            customImagePath = resolvedSvgPath,
+                            supportedOrientations = CharacterOrientation.entries,
+                            skeletonRig = (existingCharacter?.skeletonRig ?: SkeletonRigConfig()).copy(
+                                enabled = true,
+                                rigMode = CustomRigMode.ATLAS_RIG_PRO
+                            ),
+                            spriteAtlasRig = updatedAtlasCfg
+                        )
+                        val jsonPath = assetStorage.saveAtlasRigMetadataJson(draftChar)
+                        val finalChar = draftChar.copy(
+                            spriteAtlasRig = updatedAtlasCfg.copy(metadataJsonPath = jsonPath)
+                        )
+                        onSaveCharacter(finalChar)
+                        statusBanner = "Saved \"${finalChar.name}\" (Ultra-HD 4K Vector SVG + JSON rig)"
+                        return@launch
+                    }
+                }
+
                 val result = withContext(Dispatchers.IO) {
+                    val exportTargetPx = if (SvgAtlasRenderer.isSvgPath(cleanConfig.importedFullSheetPath)) {
+                        maxOf(resPx, LocalAssetStorage.EXPORT_SVG_ATLAS_MAX_DIM)
+                    } else {
+                        resPx
+                    }
                     val fullSheetForExport = if (showImportedSheet && !cleanConfig.importedFullSheetPath.isNullOrBlank()) {
-                        assetStorage.loadBitmapFromFile(cleanConfig.importedFullSheetPath, maxDimension = resPx)
+                        assetStorage.loadBitmapFromFile(cleanConfig.importedFullSheetPath, maxDimension = exportTargetPx)
                     } else null
                     val exportParts = LinkedHashMap<AtlasPartSlot, Bitmap>()
                     for (slot in AtlasSchemaEngine.slotsForSchema(cleanConfig.resolvedSchema)) {
                         val p = cleanConfig.placementFor(slot)
                         if (!p.visible || p.partImagePath.isNullOrBlank()) continue
-                        val bmp = assetStorage.loadBitmapFromFile(p.partImagePath, maxDimension = 1536)
+                        val partMaxDim = if (SvgAtlasRenderer.isSvgPath(p.partImagePath)) 2048 else 1536
+                        val bmp = assetStorage.loadBitmapFromFile(p.partImagePath, maxDimension = partMaxDim)
                         if (bmp != null && !bmp.isRecycled) {
                             exportParts[slot] = bmp
                         }
@@ -529,18 +647,18 @@ fun CharacterMakerScreen(
                         existingCharacter
                     }
                     val draftChar = baseChar.copy(
-                            id = baseId,
-                            name = finalCharName,
-                            isCustom = true,
-                            isLatest = true,
-                            customImagePath = result.internalPath,
-                            supportedOrientations = CharacterOrientation.entries,
-                            skeletonRig = (existingCharacter?.skeletonRig ?: SkeletonRigConfig()).copy(
-                                enabled = true,
-                                rigMode = CustomRigMode.ATLAS_RIG_PRO
-                            ),
-                            spriteAtlasRig = updatedAtlasCfg
-                        )
+                        id = baseId,
+                        name = finalCharName,
+                        isCustom = true,
+                        isLatest = true,
+                        customImagePath = result.internalPath,
+                        supportedOrientations = CharacterOrientation.entries,
+                        skeletonRig = (existingCharacter?.skeletonRig ?: SkeletonRigConfig()).copy(
+                            enabled = true,
+                            rigMode = CustomRigMode.ATLAS_RIG_PRO
+                        ),
+                        spriteAtlasRig = updatedAtlasCfg
+                    )
                     val jsonPath = assetStorage.saveAtlasRigMetadataJson(draftChar)
                     val finalChar = draftChar.copy(
                         spriteAtlasRig = updatedAtlasCfg.copy(metadataJsonPath = jsonPath)
@@ -1143,6 +1261,9 @@ fun CharacterMakerScreen(
                     if (bottomDockMode == MakerBottomDockMode.RIG_FIT) {
                         bottomDockMode = MakerBottomDockMode.BODY_PARTS
                         showJointDebugOverlay = false
+                        poseTestOffsets = PoseKeyframeOffsets()
+                        leftHandTestDeg = 0f
+                        rightHandTestDeg = 0f
                     } else {
                         bottomDockMode = MakerBottomDockMode.RIG_FIT
                         previewEnabled = true
@@ -1158,6 +1279,9 @@ fun CharacterMakerScreen(
                         previewEnabled = true
                         bodyPartsExpanded = true
                         showJointDebugOverlay = false
+                        poseTestOffsets = PoseKeyframeOffsets()
+                        leftHandTestDeg = 0f
+                        rightHandTestDeg = 0f
                     }
                 }
 
@@ -1182,6 +1306,9 @@ fun CharacterMakerScreen(
                                     skipFaceOverlays = config.faceBakedInHead,
                                     rigFit = config.rigFit,
                                     showJointDebugOverlay = showJointDebugOverlay,
+                                    poseTestOffsets = poseTestOffsets,
+                                    leftHandTestDeg = leftHandTestDeg,
+                                    rightHandTestDeg = rightHandTestDeg,
                                     isFullFocus = previewFullFocus,
                                     onToggleFullFocus = { previewFullFocus = !previewFullFocus },
                                     modifier = Modifier
@@ -1249,9 +1376,20 @@ fun CharacterMakerScreen(
                                             config = config.copy(schemaType = nextSchema.id)
                                             statusBanner = "Schema: ${nextSchema.displayName}"
                                         },
+                                        poseTestOffsets = poseTestOffsets,
+                                        leftHandTestDeg = leftHandTestDeg,
+                                        rightHandTestDeg = rightHandTestDeg,
+                                        onUpdatePoseTest = { nextPose, lHand, rHand ->
+                                            poseTestOffsets = nextPose
+                                            leftHandTestDeg = lHand
+                                            rightHandTestDeg = rHand
+                                        },
                                         onClose = {
                                             bottomDockMode = MakerBottomDockMode.BODY_PARTS
                                             showJointDebugOverlay = false
+                                            poseTestOffsets = PoseKeyframeOffsets()
+                                            leftHandTestDeg = 0f
+                                            rightHandTestDeg = 0f
                                         },
                                         modifier = Modifier
                                             .width(292.dp)
@@ -1408,6 +1546,9 @@ fun CharacterMakerScreen(
                                     skipFaceOverlays = config.faceBakedInHead,
                                     rigFit = config.rigFit,
                                     showJointDebugOverlay = showJointDebugOverlay,
+                                    poseTestOffsets = poseTestOffsets,
+                                    leftHandTestDeg = leftHandTestDeg,
+                                    rightHandTestDeg = rightHandTestDeg,
                                     isFullFocus = previewFullFocus,
                                     onToggleFullFocus = { previewFullFocus = !previewFullFocus },
                                     modifier = Modifier
@@ -1527,9 +1668,20 @@ fun CharacterMakerScreen(
                                         config = config.copy(schemaType = nextSchema.id)
                                         statusBanner = "Schema: ${nextSchema.displayName}"
                                     },
+                                    poseTestOffsets = poseTestOffsets,
+                                    leftHandTestDeg = leftHandTestDeg,
+                                    rightHandTestDeg = rightHandTestDeg,
+                                    onUpdatePoseTest = { nextPose, lHand, rHand ->
+                                        poseTestOffsets = nextPose
+                                        leftHandTestDeg = lHand
+                                        rightHandTestDeg = rHand
+                                    },
                                     onClose = {
                                         bottomDockMode = MakerBottomDockMode.BODY_PARTS
                                         showJointDebugOverlay = false
+                                        poseTestOffsets = PoseKeyframeOffsets()
+                                        leftHandTestDeg = 0f
+                                        rightHandTestDeg = 0f
                                     },
                                     modifier = Modifier
                                         .weight(0.46f)
