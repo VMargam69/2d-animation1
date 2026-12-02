@@ -1106,8 +1106,10 @@ object UniversalKeyframeEngine {
         val ikTorso = snapshot.getFirst(targets, listOf("ik.torso", "ik.chest", "ik.spine"))?.floatValue
         val ikLArm = snapshot.getFirst(targets, listOf("ik.leftArm", "ik.leftShoulder"))?.floatValue
         val ikLElbow = snapshot.getFirst(targets, listOf("ik.leftElbow", "ik.leftForearm"))?.floatValue
+        val ikLHand = snapshot.getFirst(targets, listOf("ik.leftHand", "ik.leftWrist"))?.floatValue
         val ikRArm = snapshot.getFirst(targets, listOf("ik.rightArm", "ik.rightShoulder"))?.floatValue
         val ikRElbow = snapshot.getFirst(targets, listOf("ik.rightElbow", "ik.rightForearm"))?.floatValue
+        val ikRHand = snapshot.getFirst(targets, listOf("ik.rightHand", "ik.rightWrist"))?.floatValue
         val ikLLeg = snapshot.getFirst(targets, listOf("ik.leftLeg", "ik.leftHip"))?.floatValue
         val ikLKnee = snapshot.getFirst(targets, listOf("ik.leftKnee"))?.floatValue
         val ikRLeg = snapshot.getFirst(targets, listOf("ik.rightLeg", "ik.rightHip"))?.floatValue
@@ -1116,14 +1118,16 @@ object UniversalKeyframeEngine {
         val mergedPose = basePose.copy(
             headNodOffset = ((ikHead ?: basePose.headNodOffset) + headTilt).coerceIn(-65f, 65f),
             torsoTiltOffset = (ikTorso ?: basePose.torsoTiltOffset).coerceIn(-65f, 65f),
-            leftArmOffset = (ikLArm ?: basePose.leftArmOffset).coerceIn(-160f, 160f),
+            leftArmOffset = (ikLArm ?: basePose.leftArmOffset).coerceIn(-165f, 165f),
             leftForearmOffset = (ikLElbow ?: basePose.leftForearmOffset).coerceIn(-150f, 150f),
-            rightArmOffset = (ikRArm ?: basePose.rightArmOffset).coerceIn(-160f, 160f),
+            leftHandOffset = (ikLHand ?: basePose.leftHandOffset).coerceIn(-90f, 90f),
+            rightArmOffset = (ikRArm ?: basePose.rightArmOffset).coerceIn(-165f, 165f),
             rightForearmOffset = (ikRElbow ?: basePose.rightForearmOffset).coerceIn(-150f, 150f),
+            rightHandOffset = (ikRHand ?: basePose.rightHandOffset).coerceIn(-90f, 90f),
             leftLegOffset = (ikLLeg ?: basePose.leftLegOffset).coerceIn(-120f, 120f),
-            leftKneeOffset = (ikLKnee ?: basePose.leftKneeOffset).coerceIn(-130f, 130f),
+            leftKneeOffset = (ikLKnee ?: basePose.leftKneeOffset).coerceIn(-135f, 135f),
             rightLegOffset = (ikRLeg ?: basePose.rightLegOffset).coerceIn(-120f, 120f),
-            rightKneeOffset = (ikRKnee ?: basePose.rightKneeOffset).coerceIn(-130f, 130f)
+            rightKneeOffset = (ikRKnee ?: basePose.rightKneeOffset).coerceIn(-135f, 135f)
         )
 
         val swayEnabled = snapshot.getFirst(targets, listOf("propSway.enabled"))?.boolValue ?: clip.propSwayEnabled

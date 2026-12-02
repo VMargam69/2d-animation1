@@ -20,6 +20,8 @@ object ProceduralRigRenderer {
         val rightArmDeg: Float = -10f,
         val leftForearmDeg: Float = 0f,
         val rightForearmDeg: Float = 0f,
+        val leftHandDeg: Float = 0f,
+        val rightHandDeg: Float = 0f,
         val leftLegDeg: Float = 4f,
         val rightLegDeg: Float = -4f,
         val leftKneeDeg: Float = 0f,
@@ -65,8 +67,10 @@ object ProceduralRigRenderer {
                 headNodDeg = headNodDeg + offsets.headNodOffset,
                 leftArmDeg = leftArmDeg + offsets.leftArmOffset,
                 leftForearmDeg = leftForearmDeg + offsets.leftForearmOffset,
+                leftHandDeg = leftHandDeg + offsets.leftHandOffset,
                 rightArmDeg = rightArmDeg + offsets.rightArmOffset,
                 rightForearmDeg = rightForearmDeg + offsets.rightForearmOffset,
+                rightHandDeg = rightHandDeg + offsets.rightHandOffset,
                 leftLegDeg = leftLegDeg + offsets.leftLegOffset,
                 leftKneeDeg = leftKneeDeg + offsets.leftKneeOffset,
                 rightLegDeg = rightLegDeg + offsets.rightLegOffset,
@@ -241,7 +245,10 @@ object ProceduralRigRenderer {
                 isRun = isRunPreset,
                 timeSec = timeSec,
                 drawGroundShadow = drawGroundShadow,
-                rigFit = rig.spriteAtlasRig?.rigFit ?: RigFitConfig()
+                rigFit = rig.spriteAtlasRig?.rigFit ?: RigFitConfig(),
+                leftHandDeg = pose.leftHandDeg,
+                rightHandDeg = pose.rightHandDeg,
+                bypassFrontBackArmClamp = poseOffsets.hasCustomOffsets
             )
             canvas.restore()
             return
@@ -353,6 +360,7 @@ object ProceduralRigRenderer {
                 isRun = isRunPreset,
                 timeSec = timeSec,
                 drawGroundShadow = drawGroundShadow,
+                bypassFrontBackArmClamp = poseOffsets.hasCustomOffsets,
                 drawAccessory = { c, acc, sc, acCol, prCol, st, al ->
                     drawHeadAccessory(c, acc, sc, acCol, prCol, st, al)
                 }

@@ -190,8 +190,10 @@ data class PoseKeyframeOffsets(
     val torsoTiltOffset: Float = 0f,
     val leftArmOffset: Float = 0f,
     val leftForearmOffset: Float = 0f,
+    val leftHandOffset: Float = 0f,
     val rightArmOffset: Float = 0f,
     val rightForearmOffset: Float = 0f,
+    val rightHandOffset: Float = 0f,
     val leftLegOffset: Float = 0f,
     val leftKneeOffset: Float = 0f,
     val rightLegOffset: Float = 0f,
@@ -199,8 +201,8 @@ data class PoseKeyframeOffsets(
 ) {
     val hasCustomOffsets: Boolean
         get() = headNodOffset != 0f || torsoTiltOffset != 0f ||
-            leftArmOffset != 0f || leftForearmOffset != 0f ||
-            rightArmOffset != 0f || rightForearmOffset != 0f ||
+            leftArmOffset != 0f || leftForearmOffset != 0f || leftHandOffset != 0f ||
+            rightArmOffset != 0f || rightForearmOffset != 0f || rightHandOffset != 0f ||
             leftLegOffset != 0f || leftKneeOffset != 0f ||
             rightLegOffset != 0f || rightKneeOffset != 0f
 }

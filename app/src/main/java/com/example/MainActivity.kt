@@ -263,6 +263,7 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 onSendLayerToBack = { id -> viewModel.sendLayerToBack(id) },
                 onBringLayerForward = { id -> viewModel.bringLayerForward(id) },
                 onSendLayerBackward = { id -> viewModel.sendLayerBackward(id) },
+                onMoveLayerToPosition = { id, targetIdx -> viewModel.moveLayerToTopDownIndex(id, targetIdx) },
                 onDuplicateLayer = { id -> viewModel.duplicateLayer(id) },
                 onUpdateLayerParallaxDepth = { id, d -> viewModel.updateLayerParallaxDepth(id, d) },
                 onDeleteLayer = { id -> viewModel.deleteLayer(id) },

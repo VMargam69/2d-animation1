@@ -2204,6 +2204,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun moveLayerToTopDownIndex(layerId: String, targetTopDownIndex: Int) {
+        val current = _uiState.value.project
+        val topDownBefore = current.activeScene.layers.sortedByDescending { it.orderIndex }
+        val prevIdx = topDownBefore.indexOfFirst { it.id == layerId }
+        val layerName = topDownBefore.getOrNull(prevIdx)?.name
+        val updated = ProjectMutator.moveLayerToTopDownIndex(current, layerId, targetTopDownIndex)
+        if (updated != current) {
+            commitProjectChange(updated)
+            if (layerName != null && prevIdx >= 0) {
+                val clamped = targetTopDownIndex.coerceIn(0, topDownBefore.lastIndex)
+                val statusMsg = when {
+                    clamped == 0 -> "Brought \"$layerName\" to front"
+                    clamped == topDownBefore.lastIndex -> "Sent \"$layerName\" to back"
+                    clamped < prevIdx -> "Brought \"$layerName\" forward"
+                    else -> "Sent \"$layerName\" backward"
+                }
+                showStatus(statusMsg)
+            }
+        }
+    }
+
     fun updateLayerParallaxDepth(layerId: String, depth: Float) {
         val updated = ProjectMutator.updateLayerParallaxDepth(_uiState.value.project, layerId, depth)
         commitProjectChange(updated)

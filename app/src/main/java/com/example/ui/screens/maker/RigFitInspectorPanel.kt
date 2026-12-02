@@ -1127,7 +1127,7 @@ private fun LayersOrderSubTab(
 }
 
 @Composable
-private fun PoseGroupCard(
+internal fun PoseGroupCard(
     title: String,
     dotColor: Color,
     compact: Boolean = false,
@@ -1175,7 +1175,7 @@ private fun PoseGroupCard(
 }
 
 @Composable
-private fun BonePoseSliderBlock(
+internal fun BonePoseSliderBlock(
     label: String,
     valueState: MutableFloatState,
     minValue: Float,
@@ -1283,7 +1283,7 @@ private fun RigFitSlimSliderRow(
  *   so dragging NEVER recomposes the outer Surface or allocates BorderStroke objects!
  */
 @Composable
-private fun IsolatedValueBadge(
+internal fun IsolatedValueBadge(
     valueState: FloatState,
     defaultValue: Float,
     unit: String,
@@ -1349,7 +1349,7 @@ private fun IsolatedIntText(
  * - Fluid continuous float motion with ZERO magnetic zero-crossing hitch.
  */
 @Composable
-private fun StudioSlimSlider(
+internal fun StudioSlimSlider(
     valueState: MutableFloatState,
     minValue: Float,
     maxValue: Float,

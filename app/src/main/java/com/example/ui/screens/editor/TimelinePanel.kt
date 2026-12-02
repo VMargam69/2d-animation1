@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -26,12 +27,15 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -86,6 +90,7 @@ fun TimelinePanel(
     onSendLayerToBack: (String) -> Unit = {},
     onBringLayerForward: (String) -> Unit = {},
     onSendLayerBackward: (String) -> Unit = {},
+    onMoveLayerToPosition: (String, Int) -> Unit = { _, _ -> },
     onDuplicateLayer: (String) -> Unit = {},
     onDeleteLayer: (String) -> Unit = {},
     onOpenLayerManager: () -> Unit,
@@ -244,6 +249,17 @@ fun TimelinePanel(
     val latestOnAdjustTimelineZoom by rememberUpdatedState(onAdjustTimelineZoom)
     val latestOnMoveClipAcrossTracks by rememberUpdatedState(onMoveClipAcrossTracks)
 
+    // Press-and-hold vertical drag state for smooth Z-order layer reordering (Bring Forward / Send Backward)
+    val haptic = LocalHapticFeedback.current
+    var draggingLayerId by remember { mutableStateOf<String?>(null) }
+    var draggingLayerStartIdx by remember { mutableIntStateOf(-1) }
+    var draggingLayerTargetIdx by remember { mutableIntStateOf(-1) }
+    var draggingLayerOffsetY by remember { mutableFloatStateOf(0f) }
+    val latestSortedLayers by rememberUpdatedState(sortedLayers)
+    val latestClipsByLayer by rememberUpdatedState(clipsByLayer)
+    val latestOnSelectClip by rememberUpdatedState(onSelectClip)
+    val latestOnMoveLayerToPosition by rememberUpdatedState(onMoveLayerToPosition)
+
     // Derived live target & magnetic snap preview while a timeline clip is being long-press dragged
     data class ClipDragPreview(
         val snappedStartFrame: Int,
@@ -381,7 +397,7 @@ fun TimelinePanel(
     }
 
     val layerRailWidth by animateDpAsState(
-        targetValue = if (isLayerRailCollapsed) 66.dp else 146.dp,
+        targetValue = if (isLayerRailCollapsed) 60.dp else 140.dp,
         label = "timeline_layer_rail_width"
     )
     val latestOnSeekFrame by rememberUpdatedState(onSeekFrame)
@@ -1269,258 +1285,461 @@ fun TimelinePanel(
                             val isAtFront = layerIdx == 0
                             val isAtBack = layerIdx == sortedLayers.lastIndex
                             val isMenuOpen = openLayerMenuId == layer.id
-                            Row(
+                            val isAnyLayerDragging = draggingLayerId != null
+                            val isThisLayerDragging = draggingLayerId == layer.id
+                            val showDropLineTop = isAnyLayerDragging &&
+                                !isThisLayerDragging &&
+                                draggingLayerTargetIdx == layerIdx &&
+                                draggingLayerTargetIdx < draggingLayerStartIdx
+                            val showDropLineBottom = isAnyLayerDragging &&
+                                !isThisLayerDragging &&
+                                draggingLayerTargetIdx == layerIdx &&
+                                draggingLayerTargetIdx > draggingLayerStartIdx
+                            val dragDirectionTag = if (isThisLayerDragging && draggingLayerTargetIdx != draggingLayerStartIdx) {
+                                when {
+                                    draggingLayerTargetIdx == 0 -> "↑ Front"
+                                    draggingLayerTargetIdx == sortedLayers.lastIndex -> "↓ Back"
+                                    draggingLayerTargetIdx < draggingLayerStartIdx -> "↑ Fwd"
+                                    else -> "↓ Bwd"
+                                }
+                            } else null
+
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(rowHeight)
-                                    .background(if (isSelLayer) StudioCard else Color.Transparent)
-                                    .padding(start = 0.dp, end = if (isLayerRailCollapsed) 2.dp else 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    .zIndex(if (isThisLayerDragging) 12f else 0f)
                             ) {
-                                // Far-left 3-dot (⋮) Z-Order & Actions trigger + anchored dark popup menu
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                                Row(
                                     modifier = Modifier
-                                        .width(40.dp)
+                                        .fillMaxWidth()
                                         .height(rowHeight)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { openLayerMenuId = layer.id }
-                                        .testTag("layer_menu_btn_${layer.id}")
+                                        .graphicsLayer {
+                                            if (isThisLayerDragging) {
+                                                translationY = draggingLayerOffsetY
+                                                scaleX = 1.02f
+                                                scaleY = 1.02f
+                                                shadowElevation = 12f
+                                            } else if (isAnyLayerDragging) {
+                                                alpha = 0.72f
+                                            }
+                                        }
+                                        .background(
+                                            when {
+                                                isThisLayerDragging -> ElectricCyan.copy(alpha = 0.16f)
+                                                isSelLayer -> StudioCard
+                                                else -> Color.Transparent
+                                            }
+                                        )
+                                        .then(
+                                            if (isThisLayerDragging) {
+                                                Modifier.border(1.dp, ElectricCyan.copy(alpha = 0.85f), RoundedCornerShape(5.dp))
+                                            } else Modifier
+                                        )
+                                        .padding(
+                                            start = if (isLayerRailCollapsed) 3.dp else 5.dp,
+                                            end = if (isLayerRailCollapsed) 1.dp else 2.dp
+                                        )
+                                        .testTag("layer_header_row_${layer.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(if (isLayerRailCollapsed) 1.dp else 2.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Layer options for ${layer.name}",
-                                        tint = if (isMenuOpen) ElectricCyan else StudioTextSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    DropdownMenu(
-                                        expanded = isMenuOpen,
-                                        onDismissRequest = { openLayerMenuId = null },
-                                        shape = RoundedCornerShape(14.dp),
-                                        containerColor = Color(0xFF1A1E26),
-                                        border = BorderStroke(1.dp, Color(0xFF2C3444))
+                                    // Flush-left colored accent bar + drag-grip + name (Click-Hold & Drag Up/Down to reorder!)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .pointerInput(layer.id) {
+                                                detectTapGestures(
+                                                    onTap = {
+                                                        val firstClip = latestClipsByLayer[layer.id]?.firstOrNull()
+                                                        if (firstClip != null) {
+                                                            latestOnSelectClip(firstClip.id)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .pointerInput(layer.id, sortedLayers.size) {
+                                                detectDragGesturesAfterLongPress(
+                                                    onDragStart = {
+                                                        val layersNow = latestSortedLayers
+                                                        val startIdx = layersNow.indexOfFirst { it.id == layer.id }
+                                                        if (startIdx >= 0 && layersNow.size > 1) {
+                                                            openLayerMenuId = null
+                                                            draggingLayerId = layer.id
+                                                            draggingLayerStartIdx = startIdx
+                                                            draggingLayerTargetIdx = startIdx
+                                                            draggingLayerOffsetY = 0f
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        }
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        if (draggingLayerId != layer.id) return@detectDragGesturesAfterLongPress
+                                                        change.consume()
+                                                        val layersNow = latestSortedLayers
+                                                        val startIdx = draggingLayerStartIdx
+                                                        if (startIdx !in layersNow.indices || layersNow.size <= 1) return@detectDragGesturesAfterLongPress
+
+                                                        val rowStepHeights = layersNow.map { l ->
+                                                            with(density) { (layerRowHeight(l.type) + 1.dp).toPx() }
+                                                        }
+                                                        var acc = 0f
+                                                        val centers = FloatArray(layersNow.size) { i ->
+                                                            val c = acc + rowStepHeights[i] * 0.5f
+                                                            acc += rowStepHeights[i]
+                                                            c
+                                                        }
+                                                        val minOff = centers.first() - centers[startIdx] - rowStepHeights.first() * 0.25f
+                                                        val maxOff = centers.last() - centers[startIdx] + rowStepHeights.last() * 0.25f
+                                                        val nextOffset = (draggingLayerOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
+                                                        draggingLayerOffsetY = nextOffset
+
+                                                        val draggedCenter = centers[startIdx] + nextOffset
+                                                        var bestIdx = startIdx
+                                                        var bestDist = Float.MAX_VALUE
+                                                        for (i in centers.indices) {
+                                                            val d = abs(draggedCenter - centers[i])
+                                                            if (d < bestDist) {
+                                                                bestDist = d
+                                                                bestIdx = i
+                                                            }
+                                                        }
+                                                        if (bestIdx != draggingLayerTargetIdx) {
+                                                            draggingLayerTargetIdx = bestIdx
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                    },
+                                                    onDragEnd = {
+                                                        val activeId = draggingLayerId
+                                                        val startIdx = draggingLayerStartIdx
+                                                        val targetIdx = draggingLayerTargetIdx
+                                                        draggingLayerId = null
+                                                        draggingLayerStartIdx = -1
+                                                        draggingLayerTargetIdx = -1
+                                                        draggingLayerOffsetY = 0f
+                                                        if (activeId != null && startIdx >= 0 && targetIdx >= 0 && targetIdx != startIdx) {
+                                                            latestOnMoveLayerToPosition(activeId, targetIdx)
+                                                        }
+                                                    },
+                                                    onDragCancel = {
+                                                        draggingLayerId = null
+                                                        draggingLayerStartIdx = -1
+                                                        draggingLayerTargetIdx = -1
+                                                        draggingLayerOffsetY = 0f
+                                                    }
+                                                )
+                                            }
+                                            .testTag("layer_drag_handle_${layer.id}")
                                     ) {
-                                        val enabledText = Color(0xFFF1F5F9)
-                                        val enabledIcon = Color(0xFFCBD5E1)
-                                        val disabledTint = Color(0xFF64748B).copy(alpha = 0.45f)
-                                        val deleteRed = Color(0xFFEF4444)
-
-                                        DropdownMenuItem(
-                                            text = {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(if (isAudioLayer) 24.dp else 18.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(
+                                                    when {
+                                                        isThisLayerDragging -> ElectricCyan
+                                                        layer.isVisible -> layerColor
+                                                        else -> StudioTextMuted.copy(alpha = 0.4f)
+                                                    }
+                                                )
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.DragIndicator,
+                                            contentDescription = "Hold and drag ${layer.name} up or down to reorder",
+                                            tint = if (isThisLayerDragging) ElectricCyan else StudioTextMuted.copy(alpha = 0.55f),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        if (!isLayerRailCollapsed) {
+                                            if (dragDirectionTag != null) {
+                                                Surface(
+                                                    color = ElectricCyan,
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = dragDirectionTag,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = StudioObsidian,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            } else {
                                                 Text(
-                                                    text = "Bring To Front",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = if (!isAtFront) enabledText else disabledTint
+                                                    text = layer.name,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = if (isSelLayer || isThisLayerDragging) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = when {
+                                                        isThisLayerDragging -> ElectricCyan
+                                                        layer.isVisible -> StudioTextPrimary
+                                                        else -> StudioTextMuted
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
                                                 )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.FlipToFront,
-                                                    contentDescription = "Bring To Front",
-                                                    tint = if (!isAtFront) enabledIcon else disabledTint,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            enabled = !isAtFront,
-                                            onClick = {
-                                                openLayerMenuId = null
-                                                onBringLayerToFront(layer.id)
-                                            },
-                                            modifier = Modifier.testTag("layer_menu_front_${layer.id}")
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Send To Back",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = if (!isAtBack) enabledText else disabledTint
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.FlipToBack,
-                                                    contentDescription = "Send To Back",
-                                                    tint = if (!isAtBack) enabledIcon else disabledTint,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            enabled = !isAtBack,
-                                            onClick = {
-                                                openLayerMenuId = null
-                                                onSendLayerToBack(layer.id)
-                                            },
-                                            modifier = Modifier.testTag("layer_menu_back_${layer.id}")
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Bring Forward",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = if (!isAtFront) enabledText else disabledTint
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.MoveUp,
-                                                    contentDescription = "Bring Forward",
-                                                    tint = if (!isAtFront) enabledIcon else disabledTint,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            enabled = !isAtFront,
-                                            onClick = {
-                                                openLayerMenuId = null
-                                                onBringLayerForward(layer.id)
-                                            },
-                                            modifier = Modifier.testTag("layer_menu_forward_${layer.id}")
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Send Backward",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = if (!isAtBack) enabledText else disabledTint
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.MoveDown,
-                                                    contentDescription = "Send Backward",
-                                                    tint = if (!isAtBack) enabledIcon else disabledTint,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            enabled = !isAtBack,
-                                            onClick = {
-                                                openLayerMenuId = null
-                                                onSendLayerBackward(layer.id)
-                                            },
-                                            modifier = Modifier.testTag("layer_menu_backward_${layer.id}")
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Duplicate Layer",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = enabledText
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.ContentCopy,
-                                                    contentDescription = "Duplicate layer",
-                                                    tint = ElectricCyan,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                openLayerMenuId = null
-                                                onDuplicateLayer(layer.id)
-                                            },
-                                            modifier = Modifier.testTag("layer_menu_duplicate_${layer.id}")
-                                        )
-
-                                        HorizontalDivider(
-                                            color = Color(0xFF2C3444),
-                                            thickness = 1.dp,
-                                            modifier = Modifier.padding(vertical = 2.dp)
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Delete",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = deleteRed
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "Delete layer",
-                                                    tint = deleteRed,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                openLayerMenuId = null
-                                                onDeleteLayer(layer.id)
-                                            },
-                                            modifier = Modifier.testTag("layer_menu_delete_${layer.id}")
-                                        )
+                                            }
+                                        }
                                     }
-                                }
 
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .height(if (isAudioLayer) 28.dp else 20.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(if (layer.isVisible) layerColor else StudioTextMuted.copy(alpha = 0.4f))
-                                )
-                                if (!isLayerRailCollapsed) {
-                                    Text(
-                                        text = layer.name,
-                                        fontSize = 11.sp,
-                                        color = if (layer.isVisible) StudioTextPrimary else StudioTextMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onToggleLayerVisibility(layer.id) }
-                                        .testTag("layer_vis_${layer.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = when {
-                                            isAudioLayer && layer.isVisible -> Icons.AutoMirrored.Rounded.VolumeUp
-                                            isAudioLayer -> Icons.AutoMirrored.Rounded.VolumeOff
-                                            layer.isVisible -> Icons.Rounded.Visibility
-                                            else -> Icons.Rounded.VisibilityOff
-                                        },
-                                        contentDescription = if (isAudioLayer) {
-                                            if (layer.isVisible) "Mute audio layer" else "Unmute audio layer"
-                                        } else {
-                                            "Toggle layer visibility"
-                                        },
-                                        tint = if (layer.isVisible) {
-                                            if (isAudioLayer) EmeraldLayer else ElectricCyan
-                                        } else {
-                                            StudioTextMuted
-                                        },
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                                if (!isLayerRailCollapsed) {
+                                    // Compact Visibility Toggle
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(20.dp)
+                                            .size(19.dp)
                                             .clip(CircleShape)
-                                            .clickable { onToggleLayerLock(layer.id) }
-                                            .testTag("layer_lock_${layer.id}")
+                                            .clickable { onToggleLayerVisibility(layer.id) }
+                                            .testTag("layer_vis_${layer.id}")
                                     ) {
                                         Icon(
-                                            imageVector = if (layer.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                                            contentDescription = "Toggle layer lock",
-                                            tint = if (layer.isLocked) AmberKeyframe else StudioTextMuted,
-                                            modifier = Modifier.size(13.dp)
+                                            imageVector = when {
+                                                isAudioLayer && layer.isVisible -> Icons.AutoMirrored.Rounded.VolumeUp
+                                                isAudioLayer -> Icons.AutoMirrored.Rounded.VolumeOff
+                                                layer.isVisible -> Icons.Rounded.Visibility
+                                                else -> Icons.Rounded.VisibilityOff
+                                            },
+                                            contentDescription = if (isAudioLayer) {
+                                                if (layer.isVisible) "Mute audio layer" else "Unmute audio layer"
+                                            } else {
+                                                "Toggle layer visibility"
+                                            },
+                                            tint = if (layer.isVisible) {
+                                                if (isAudioLayer) EmeraldLayer else ElectricCyan
+                                            } else {
+                                                StudioTextMuted
+                                            },
+                                            modifier = Modifier.size(13.5.dp)
+                                        )
+                                    }
+
+                                    // Compact Lock Toggle
+                                    if (!isLayerRailCollapsed) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onToggleLayerLock(layer.id) }
+                                                .testTag("layer_lock_${layer.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (layer.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                                contentDescription = "Toggle layer lock",
+                                                tint = if (layer.isLocked) AmberKeyframe else StudioTextMuted,
+                                                modifier = Modifier.size(12.5.dp)
+                                            )
+                                        }
+                                    }
+
+                                    // Compact Far-Right 3-Dot (⋮) Quick Z-Order & Layer Actions Menu
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .width(18.dp)
+                                            .height(rowHeight)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { openLayerMenuId = layer.id }
+                                            .testTag("layer_menu_btn_${layer.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Layer options for ${layer.name}",
+                                            tint = if (isMenuOpen) ElectricCyan else StudioTextSecondary.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        DropdownMenu(
+                                            expanded = isMenuOpen,
+                                            onDismissRequest = { openLayerMenuId = null },
+                                            shape = RoundedCornerShape(14.dp),
+                                            containerColor = Color(0xFF1A1E26),
+                                            border = BorderStroke(1.dp, Color(0xFF2C3444))
+                                        ) {
+                                            val enabledText = Color(0xFFF1F5F9)
+                                            val enabledIcon = Color(0xFFCBD5E1)
+                                            val disabledTint = Color(0xFF64748B).copy(alpha = 0.45f)
+                                            val deleteRed = Color(0xFFEF4444)
+
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Bring To Front",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (!isAtFront) enabledText else disabledTint
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.FlipToFront,
+                                                        contentDescription = "Bring To Front",
+                                                        tint = if (!isAtFront) enabledIcon else disabledTint,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                enabled = !isAtFront,
+                                                onClick = {
+                                                    openLayerMenuId = null
+                                                    onBringLayerToFront(layer.id)
+                                                },
+                                                modifier = Modifier.testTag("layer_menu_front_${layer.id}")
+                                            )
+
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Send To Back",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (!isAtBack) enabledText else disabledTint
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.FlipToBack,
+                                                        contentDescription = "Send To Back",
+                                                        tint = if (!isAtBack) enabledIcon else disabledTint,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                enabled = !isAtBack,
+                                                onClick = {
+                                                    openLayerMenuId = null
+                                                    onSendLayerToBack(layer.id)
+                                                },
+                                                modifier = Modifier.testTag("layer_menu_back_${layer.id}")
+                                            )
+
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Bring Forward",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (!isAtFront) enabledText else disabledTint
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MoveUp,
+                                                        contentDescription = "Bring Forward",
+                                                        tint = if (!isAtFront) enabledIcon else disabledTint,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                enabled = !isAtFront,
+                                                onClick = {
+                                                    openLayerMenuId = null
+                                                    onBringLayerForward(layer.id)
+                                                },
+                                                modifier = Modifier.testTag("layer_menu_forward_${layer.id}")
+                                            )
+
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Send Backward",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (!isAtBack) enabledText else disabledTint
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MoveDown,
+                                                        contentDescription = "Send Backward",
+                                                        tint = if (!isAtBack) enabledIcon else disabledTint,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                enabled = !isAtBack,
+                                                onClick = {
+                                                    openLayerMenuId = null
+                                                    onSendLayerBackward(layer.id)
+                                                },
+                                                modifier = Modifier.testTag("layer_menu_backward_${layer.id}")
+                                            )
+
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Duplicate Layer",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = enabledText
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ContentCopy,
+                                                        contentDescription = "Duplicate layer",
+                                                        tint = ElectricCyan,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    openLayerMenuId = null
+                                                    onDuplicateLayer(layer.id)
+                                                },
+                                                modifier = Modifier.testTag("layer_menu_duplicate_${layer.id}")
+                                            )
+
+                                            HorizontalDivider(
+                                                color = Color(0xFF2C3444),
+                                                thickness = 1.dp,
+                                                modifier = Modifier.padding(vertical = 2.dp)
+                                            )
+
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Delete",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = deleteRed
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "Delete layer",
+                                                        tint = deleteRed,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    openLayerMenuId = null
+                                                    onDeleteLayer(layer.id)
+                                                },
+                                                modifier = Modifier.testTag("layer_menu_delete_${layer.id}")
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Glowing Cyan Drop Insertion Line (Top edge when dragging UP, Bottom edge when dragging DOWN)
+                                if (showDropLineTop || showDropLineBottom) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .align(if (showDropLineTop) Alignment.TopCenter else Alignment.BottomCenter)
+                                            .padding(horizontal = 3.dp)
+                                            .zIndex(15f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(ElectricCyan)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(2.5.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(ElectricCyan)
                                         )
                                     }
                                 }
@@ -2220,7 +2439,7 @@ fun TimelinePanel(
 }
 
 private fun layerRowHeight(type: LayerType): Dp =
-    if (type == LayerType.AUDIO) 52.dp else 40.dp
+    if (type == LayerType.AUDIO) 48.dp else 38.dp
 
 private fun shortEasingLabel(easing: EasingType): String = easing.shortLabel
 

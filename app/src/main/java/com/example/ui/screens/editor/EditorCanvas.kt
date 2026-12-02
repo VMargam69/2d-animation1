@@ -57,6 +57,7 @@ fun EditorCanvas(
     isCameraKeyMode: Boolean = false,
     selectedCameraBoxId: String? = null,
     isCameraPreviewMode: Boolean = false,
+    liveBonePoseState: EditorBonePoseState? = null,
     brushColorHex: String,
     brushWidthRatio: Float,
     brushStyle: BrushStyle = BrushStyle.SOLID,
@@ -569,6 +570,12 @@ fun EditorCanvas(
         val bmpTick = bitmapVersionState.value
         if (bmpTick < 0) return@Canvas
         val preview = gesturePreviewState.value
+        val bonePreview = liveBonePoseState?.readActivePreview()
+        val effectivePreview = when {
+            preview.isActive -> preview
+            bonePreview != null -> bonePreview
+            else -> null
+        }
         val activeHandle = activeIkHandleState.value
         val camBoxPreview = liveCameraBoxPreview.value
         val camBoxHandle = activeCameraBoxHandle.value
@@ -591,7 +598,7 @@ fun EditorCanvas(
                 isIkPosingMode = isIkPosingMode,
                 isCameraKeyMode = isCameraKeyMode,
                 activeIkHandle = activeHandle,
-                gesturePreview = if (preview.isActive) preview else null,
+                gesturePreview = effectivePreview,
                 inlineSvgAssets = project.inlineSvgAssets,
                 customAnimations = project.customAnimations,
                 customTransitions = project.customTransitions,

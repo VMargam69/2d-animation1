@@ -82,6 +82,7 @@ internal object HumanRigDrawer {
         isRun: Boolean = false,
         timeSec: Float = 0f,
         drawGroundShadow: Boolean = true,
+        bypassFrontBackArmClamp: Boolean = false,
         drawAccessory: (Canvas, CharacterAccessory, Float, Int, Int, Paint, Int) -> Unit
     ) {
         val scratch = scratchLocal.get()!!
@@ -223,12 +224,12 @@ internal object HumanRigDrawer {
         fun drawLeftArm() {
             val fx = limbFX.leftArm
             val shade = if (p3dActive) fx.brightness else profile.leftArmDepthShade
-            val effUpper = if (limbFX.frontBackArmFxApplied) {
+            val effUpper = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.leftArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
             } else {
                 pose.leftArmDeg + limbFX.armRestCompensationDeg * 0.25f
             }
-            val effFore = if (limbFX.frontBackArmFxApplied) {
+            val effFore = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.leftForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
             } else {
                 pose.leftForearmDeg
@@ -239,6 +240,7 @@ internal object HumanRigDrawer {
                 oy = -31.5f * s + leftFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
                 upperDeg = effUpper,
                 forearmDeg = effFore,
+                handDeg = pose.leftHandDeg,
                 s = s,
                 upperColor = darken(if (isSleeveless) skin else primary, shade),
                 forearmColor = darken(if (hasLongSleeves) primary else skin, shade),
@@ -265,12 +267,12 @@ internal object HumanRigDrawer {
         fun drawRightArm() {
             val fx = limbFX.rightArm
             val shade = if (p3dActive) fx.brightness else profile.rightArmDepthShade
-            val effUpper = if (limbFX.frontBackArmFxApplied) {
+            val effUpper = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.rightArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
             } else {
                 pose.rightArmDeg + limbFX.armRestCompensationDeg * 0.25f
             }
-            val effFore = if (limbFX.frontBackArmFxApplied) {
+            val effFore = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.rightForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
             } else {
                 pose.rightForearmDeg
@@ -281,6 +283,7 @@ internal object HumanRigDrawer {
                 oy = -31.5f * s + rightFollow.offsetY - breath.shoulderLiftNorm * 16f * s,
                 upperDeg = effUpper,
                 forearmDeg = effFore,
+                handDeg = pose.rightHandDeg,
                 s = s,
                 upperColor = darken(if (isSleeveless) skin else primary, shade),
                 forearmColor = darken(if (hasLongSleeves) primary else skin, shade),
@@ -1563,6 +1566,7 @@ internal object HumanRigDrawer {
         oy: Float,
         upperDeg: Float,
         forearmDeg: Float,
+        handDeg: Float = 0f,
         s: Float,
         upperColor: Int,
         forearmColor: Int,
@@ -1700,6 +1704,9 @@ internal object HumanRigDrawer {
 
         // Articulated Sculpted Human Hand honoring HandPoseType (OPEN / FIST / POINT / PROP_GRIP)
         canvas.translate(0f, foreLen + 1.4f * s)
+        if (handDeg != 0f) {
+            canvas.rotate(handDeg)
+        }
         drawArticulatedHand(canvas, handPose, mirrorThumb, s, skin, outline, alphaInt)
 
         if (propType != CharacterPropType.NONE) {

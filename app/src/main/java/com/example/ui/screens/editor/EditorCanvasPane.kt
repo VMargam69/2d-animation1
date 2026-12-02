@@ -64,6 +64,8 @@ fun EditorCanvasPane(
     isCameraKeyMode: Boolean = false,
     selectedCameraBoxId: String? = null,
     isCameraPreviewMode: Boolean = false,
+    isBonePoseMode: Boolean = false,
+    liveBonePoseState: EditorBonePoseState? = null,
     showGridOverlay: Boolean = false,
     brushColorHex: String,
     brushWidthRatio: Float,
@@ -88,6 +90,7 @@ fun EditorCanvasPane(
     onResetPoseAtFrame: () -> Unit = {},
     onOpenIkStudio: (initialTab: Int) -> Unit = {},
     onExitIkPosingMode: () -> Unit = {},
+    onToggleBonePoseMode: () -> Unit = {},
     onFinishStroke: (List<NormalizedPoint>) -> Unit,
     onBrushStyleChange: (String, Float, BrushStyle) -> Unit,
     onUndoStroke: () -> Unit = {},
@@ -105,8 +108,8 @@ fun EditorCanvasPane(
     var isPoseDragMode by remember { mutableStateOf(false) }
     var poseDragHudText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(isPlaying, isDrawingMode, isCameraKeyMode, isIkPosingMode) {
-        if (isPlaying || isDrawingMode || isCameraKeyMode || isIkPosingMode) {
+    LaunchedEffect(isPlaying, isDrawingMode, isCameraKeyMode, isIkPosingMode, isBonePoseMode) {
+        if (isPlaying || isDrawingMode || isCameraKeyMode || isIkPosingMode || isBonePoseMode) {
             isPoseDragMode = false
             poseDragHudText = null
         }
@@ -218,6 +221,7 @@ fun EditorCanvasPane(
                 isCameraKeyMode = isCameraKeyMode,
                 selectedCameraBoxId = selectedCameraBoxId,
                 isCameraPreviewMode = isCameraPreviewMode,
+                liveBonePoseState = liveBonePoseState,
                 brushColorHex = brushColorHex,
                 brushWidthRatio = brushWidthRatio,
                 brushStyle = brushStyle,
@@ -358,7 +362,11 @@ fun EditorCanvasPane(
                         border = BorderStroke(1.dp, if (isPoseDragMode) AmberKeyframe else StudioBorderSubtle),
                         modifier = Modifier
                             .clickable {
-                                isPoseDragMode = !isPoseDragMode
+                                val nextDrag = !isPoseDragMode
+                                if (nextDrag && isBonePoseMode) {
+                                    onToggleBonePoseMode()
+                                }
+                                isPoseDragMode = nextDrag
                                 if (!isPoseDragMode) poseDragHudText = null
                             }
                             .testTag("stage_drag_pose_toggle_btn")
@@ -379,6 +387,41 @@ fun EditorCanvasPane(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isPoseDragMode) AmberKeyframe else StudioTextSecondary
+                            )
+                        }
+                    }
+
+                    // Bone Pose (Compact 12-bone FK Pose Sliders dock with Auto-Key + Manual +Key)
+                    Surface(
+                        color = if (isBonePoseMode) ElectricCyan.copy(alpha = 0.22f) else StudioObsidian.copy(alpha = 0.76f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (isBonePoseMode) ElectricCyan else StudioBorderSubtle),
+                        modifier = Modifier
+                            .clickable {
+                                if (!isBonePoseMode) {
+                                    isPoseDragMode = false
+                                    poseDragHudText = null
+                                }
+                                onToggleBonePoseMode()
+                            }
+                            .testTag("stage_bone_pose_toggle_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccessibilityNew,
+                                contentDescription = "Toggle Bone Pose Sliders",
+                                tint = if (isBonePoseMode) ElectricCyan else StudioTextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (isBonePoseMode) "Bone Pose ON" else "Bone Pose",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isBonePoseMode) ElectricCyan else StudioTextSecondary
                             )
                         }
                     }

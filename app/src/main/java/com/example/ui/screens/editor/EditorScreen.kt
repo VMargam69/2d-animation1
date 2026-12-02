@@ -22,6 +22,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.engine.KeyframeEvaluator
 import com.example.engine.SceneRenderer
 import com.example.model.*
 import com.example.ui.theme.*
@@ -83,6 +84,7 @@ fun EditorScreen(
     onSendLayerToBack: (String) -> Unit = {},
     onBringLayerForward: (String) -> Unit = {},
     onSendLayerBackward: (String) -> Unit = {},
+    onMoveLayerToPosition: (String, Int) -> Unit = { _, _ -> },
     onDuplicateLayer: (String) -> Unit = {},
     onUpdateLayerParallaxDepth: (String, Float) -> Unit = { _, _ -> },
     onDeleteLayer: (String) -> Unit,
@@ -195,10 +197,52 @@ fun EditorScreen(
     var showGridOverlay by remember { mutableStateOf(false) }
     var canvasSplitFraction by remember { mutableFloatStateOf(0.52f) }
     var isDraggingSplitHandle by remember { mutableStateOf(false) }
+    var isBonePoseMode by remember { mutableStateOf(false) }
+    var bonePoseAutoKey by remember { mutableStateOf(true) }
+    val bonePoseState = remember { EditorBonePoseState() }
+
+    val activeScene = state.project.activeScene
+    val selectedCharacterClip = remember(state.selectedClip) {
+        state.selectedClip?.takeIf { it.characterId != null }
+    }
+
+    LaunchedEffect(
+        state.isPlaying,
+        state.isDrawingMode,
+        state.isCameraKeyMode,
+        state.isIkPosingMode,
+        selectedCharacterClip?.id
+    ) {
+        if (state.isPlaying || state.isDrawingMode || state.isCameraKeyMode || state.isIkPosingMode || selectedCharacterClip == null) {
+            isBonePoseMode = false
+            bonePoseState.isActiveState.value = false
+            bonePoseState.targetClipIdState.value = null
+        }
+    }
+
+    LaunchedEffect(
+        isBonePoseMode,
+        selectedCharacterClip?.id,
+        selectedCharacterClip?.keyframes,
+        state.currentFrame
+    ) {
+        val clip = selectedCharacterClip
+        if (isBonePoseMode && clip != null) {
+            if (!bonePoseState.isScrubbingState.value) {
+                val evalOffsets = KeyframeEvaluator.evaluate(clip, state.currentFrame).poseOffsets
+                bonePoseState.syncFromOffsets(clip.id, evalOffsets)
+            }
+            bonePoseState.isActiveState.value = true
+        } else {
+            bonePoseState.isActiveState.value = false
+            bonePoseState.targetClipIdState.value = null
+        }
+    }
 
     // Smart back handling: exit active editing modes or deselect clip before exiting editor
     BackHandler {
         when {
+            isBonePoseMode -> isBonePoseMode = false
             state.isTimelineMultiSelectMode -> onToggleTimelineMultiSelectMode()
             state.isDrawingMode -> onToggleDrawingMode()
             state.isIkPosingMode -> onToggleIkPosingMode()
@@ -235,7 +279,6 @@ fun EditorScreen(
         }
     }
 
-    val activeScene = state.project.activeScene
     val audioLayer = remember(activeScene.layers) {
         activeScene.layers.firstOrNull { it.type == LayerType.AUDIO }
     }
@@ -298,6 +341,8 @@ fun EditorScreen(
                             isCameraKeyMode = state.isCameraKeyMode,
                             selectedCameraBoxId = state.selectedCameraBoxId,
                             isCameraPreviewMode = state.isCameraPreviewMode,
+                            isBonePoseMode = isBonePoseMode,
+                            liveBonePoseState = bonePoseState,
                             showGridOverlay = showGridOverlay,
                             brushColorHex = state.brushColorHex,
                             brushWidthRatio = state.brushWidthRatio,
@@ -322,6 +367,7 @@ fun EditorScreen(
                             onResetPoseAtFrame = onResetPoseAtCurrentFrame,
                             onOpenIkStudio = onOpenIkStudio,
                             onExitIkPosingMode = onToggleIkPosingMode,
+                            onToggleBonePoseMode = { isBonePoseMode = !isBonePoseMode },
                             onFinishStroke = onFinishStroke,
                             onBrushStyleChange = onBrushStyleChange,
                             onUndoStroke = onUndoStroke,
@@ -335,7 +381,34 @@ fun EditorScreen(
                                 .fillMaxHeight()
                         )
                         VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
-                        TimelinePanel(
+                        if (isBonePoseMode && selectedCharacterClip != null) {
+                            val localF = (state.currentFrame - selectedCharacterClip.startFrame).coerceAtLeast(0)
+                            val hasKeyHere = selectedCharacterClip.keyframes.any { it.frame == localF }
+                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
+                                ?: selectedCharacterClip.name
+                            BonePoseInlineDock(
+                                characterName = charLabel,
+                                currentFrame = state.currentFrame,
+                                maxFrames = activeScene.durationFrames,
+                                hasKeyframeAtCurrentFrame = hasKeyHere,
+                                autoKeyEnabled = bonePoseAutoKey,
+                                boneState = bonePoseState,
+                                onToggleAutoKey = { bonePoseAutoKey = !bonePoseAutoKey },
+                                onStepFrame = { delta ->
+                                    val nextFrame = (state.currentFrame + delta)
+                                        .coerceIn(0, (activeScene.durationFrames - 1).coerceAtLeast(0))
+                                    onSeekFrame(nextFrame)
+                                },
+                                onCommitPose = { offsets ->
+                                    onCommitIkPose(selectedCharacterClip.id, offsets)
+                                },
+                                onDone = { isBonePoseMode = false },
+                                modifier = Modifier
+                                    .weight(0.42f)
+                                    .fillMaxHeight()
+                            )
+                        } else {
+                            TimelinePanel(
                             project = state.project,
                             currentFrame = state.currentFrame,
                             playbackFrameFlow = playbackFrameFlow,
@@ -364,6 +437,7 @@ fun EditorScreen(
                             onSendLayerToBack = onSendLayerToBack,
                             onBringLayerForward = onBringLayerForward,
                             onSendLayerBackward = onSendLayerBackward,
+                            onMoveLayerToPosition = onMoveLayerToPosition,
                             onDuplicateLayer = onDuplicateLayer,
                             onDeleteLayer = onDeleteLayer,
                             onOpenLayerManager = { onOpenSheet(ActiveEditorSheet.LAYER_MANAGER) },
@@ -403,10 +477,11 @@ fun EditorScreen(
                             onToggleClipMultiSelect = onToggleTimelineClipMultiSelect,
                             onSelectAllClips = onSelectAllTimelineClips,
                             onDeleteSelectedClips = onDeleteSelectedTimelineClips,
-                            modifier = Modifier
-                                .weight(0.42f)
-                                .fillMaxHeight()
-                        )
+                                modifier = Modifier
+                                    .weight(0.42f)
+                                    .fillMaxHeight()
+                            )
+                        }
                     }
                 } else {
                     // Portrait Resizable Split: Default ~45% Canvas / ~42% Timeline of viewport height
@@ -429,6 +504,8 @@ fun EditorScreen(
                             isCameraKeyMode = state.isCameraKeyMode,
                             selectedCameraBoxId = state.selectedCameraBoxId,
                             isCameraPreviewMode = state.isCameraPreviewMode,
+                            isBonePoseMode = isBonePoseMode,
+                            liveBonePoseState = bonePoseState,
                             showGridOverlay = showGridOverlay,
                             brushColorHex = state.brushColorHex,
                             brushWidthRatio = state.brushWidthRatio,
@@ -453,6 +530,7 @@ fun EditorScreen(
                             onResetPoseAtFrame = onResetPoseAtCurrentFrame,
                             onOpenIkStudio = onOpenIkStudio,
                             onExitIkPosingMode = onToggleIkPosingMode,
+                            onToggleBonePoseMode = { isBonePoseMode = !isBonePoseMode },
                             onFinishStroke = onFinishStroke,
                             onBrushStyleChange = onBrushStyleChange,
                             onUndoStroke = onUndoStroke,
@@ -500,7 +578,34 @@ fun EditorScreen(
                             )
                         }
 
-                        TimelinePanel(
+                        if (isBonePoseMode && selectedCharacterClip != null) {
+                            val localF = (state.currentFrame - selectedCharacterClip.startFrame).coerceAtLeast(0)
+                            val hasKeyHere = selectedCharacterClip.keyframes.any { it.frame == localF }
+                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
+                                ?: selectedCharacterClip.name
+                            BonePoseInlineDock(
+                                characterName = charLabel,
+                                currentFrame = state.currentFrame,
+                                maxFrames = activeScene.durationFrames,
+                                hasKeyframeAtCurrentFrame = hasKeyHere,
+                                autoKeyEnabled = bonePoseAutoKey,
+                                boneState = bonePoseState,
+                                onToggleAutoKey = { bonePoseAutoKey = !bonePoseAutoKey },
+                                onStepFrame = { delta ->
+                                    val nextFrame = (state.currentFrame + delta)
+                                        .coerceIn(0, (activeScene.durationFrames - 1).coerceAtLeast(0))
+                                    onSeekFrame(nextFrame)
+                                },
+                                onCommitPose = { offsets ->
+                                    onCommitIkPose(selectedCharacterClip.id, offsets)
+                                },
+                                onDone = { isBonePoseMode = false },
+                                modifier = Modifier
+                                    .weight(1f - canvasSplitFraction)
+                                    .fillMaxWidth()
+                            )
+                        } else {
+                            TimelinePanel(
                             project = state.project,
                             currentFrame = state.currentFrame,
                             playbackFrameFlow = playbackFrameFlow,
@@ -529,6 +634,7 @@ fun EditorScreen(
                             onSendLayerToBack = onSendLayerToBack,
                             onBringLayerForward = onBringLayerForward,
                             onSendLayerBackward = onSendLayerBackward,
+                            onMoveLayerToPosition = onMoveLayerToPosition,
                             onDuplicateLayer = onDuplicateLayer,
                             onDeleteLayer = onDeleteLayer,
                             onOpenLayerManager = { onOpenSheet(ActiveEditorSheet.LAYER_MANAGER) },
@@ -568,10 +674,11 @@ fun EditorScreen(
                             onToggleClipMultiSelect = onToggleTimelineClipMultiSelect,
                             onSelectAllClips = onSelectAllTimelineClips,
                             onDeleteSelectedClips = onDeleteSelectedTimelineClips,
-                            modifier = Modifier
-                                .weight(1f - canvasSplitFraction)
-                                .fillMaxWidth()
-                        )
+                                modifier = Modifier
+                                    .weight(1f - canvasSplitFraction)
+                                    .fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }

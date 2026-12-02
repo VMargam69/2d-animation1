@@ -1012,6 +1012,27 @@ object ProjectMutator {
     fun sendLayerBackward(project: ProjectDocument, layerId: String): ProjectDocument =
         reorderLayer(project, layerId, moveUp = false)
 
+    /**
+     * Atomically moves [layerId] to [targetTopDownIndex] in the UI's top-to-bottom stack
+     * (0 = frontmost / highest orderIndex, lastIndex = backmost / orderIndex 0).
+     */
+    fun moveLayerToTopDownIndex(
+        project: ProjectDocument,
+        layerId: String,
+        targetTopDownIndex: Int
+    ): ProjectDocument = updateActiveScene(project) { scene ->
+        val topDown = scene.layers.sortedByDescending { it.orderIndex }.toMutableList()
+        val currentIdx = topDown.indexOfFirst { it.id == layerId }
+        if (currentIdx == -1) return@updateActiveScene scene
+        val clampedTarget = targetTopDownIndex.coerceIn(0, topDown.lastIndex)
+        if (clampedTarget == currentIdx) return@updateActiveScene scene
+        val target = topDown.removeAt(currentIdx)
+        topDown.add(clampedTarget, target)
+        val last = topDown.lastIndex
+        val reindexed = topDown.mapIndexed { idx, l -> l.copy(orderIndex = last - idx) }
+        scene.copy(layers = reindexed)
+    }
+
     fun deleteLayer(project: ProjectDocument, layerId: String): ProjectDocument =
         updateActiveScene(project) { scene ->
             val target = scene.layers.firstOrNull { it.id == layerId } ?: return@updateActiveScene scene
