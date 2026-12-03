@@ -45,6 +45,7 @@ object SpriteAtlasRigRenderer {
             Shader.TileMode.CLAMP
         )
         val eyeClipPath = Path()
+        val guidePath = Path()
         val headMeshVerts = FloatArray(32)
         val rigSlots = Pseudo3DRigEngine.MutableRigSlotTransforms()
         // Quantized brightness ColorMatrixColorFilter pool (0.60f..1.40f in 0.02f steps -> 41 slots, zero per-frame alloc)
@@ -386,6 +387,7 @@ object SpriteAtlasRigRenderer {
                 upperMirrorX = upperMirror,
                 lowerMirrorX = lowerMirror,
                 handMirrorX = handMirror,
+                handPose = handPose,
                 showJointDebugOverlay = showJointDebugOverlay,
                 guideAccentColor = 0xFF38BDF8.toInt()
             )
@@ -431,6 +433,7 @@ object SpriteAtlasRigRenderer {
                 limbScaleY = fx.scaleY,
                 rigFit = fit,
                 handMirrorX = handMirror,
+                handPose = handPose,
                 showJointDebugOverlay = showJointDebugOverlay,
                 guideAccentColor = 0xFFF59E0B.toInt()
             )
@@ -508,12 +511,18 @@ object SpriteAtlasRigRenderer {
         }
 
         fun drawNeckPart() {
-            val neckBmp = slices[AtlasPartSlot.NECK] ?: return
-            if (neckBmp.isRecycled) return
-            canvas.save()
-            canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.45f - breathVerticalLiftNorm * 10f * s)
-            drawBitmapAnchored(canvas, neckBmp, 16.5f * s, 22f * s, 0.50f, 0.72f, paint, scratch.dst)
-            canvas.restore()
+            val neckBmp = slices[AtlasPartSlot.NECK]
+            if (neckBmp != null && !neckBmp.isRecycled) {
+                canvas.save()
+                canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.45f - breathVerticalLiftNorm * 10f * s)
+                drawBitmapAnchored(canvas, neckBmp, 16.5f * s, 22f * s, 0.50f, 0.72f, paint, scratch.dst)
+                canvas.restore()
+            } else if (showGuide) {
+                canvas.save()
+                canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.45f - breathVerticalLiftNorm * 10f * s)
+                drawGhostNeck(canvas, s, alphaInt, scratch)
+                canvas.restore()
+            }
         }
 
         fun drawBodyAccPart() {
@@ -547,7 +556,7 @@ object SpriteAtlasRigRenderer {
                 val bodyW = if (isSide) 44f * s else 58f * s
                 drawBitmapAnchored(canvas, bodyBmp, bodyW, 68f * s, 0.50f, 0.54f, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostCapsule(canvas, 0f, -4f * s, if (isSide) 36f * s else 50f * s, 60f * s, 0x4438BDF8, alphaInt, scratch)
+                drawGhostTorso(canvas, s, isSide, alphaInt, scratch)
             }
             canvas.restore()
         }
@@ -608,7 +617,7 @@ object SpriteAtlasRigRenderer {
                     canvas.restore()
                 }
             } else if (showGuide) {
-                drawGhostHead(canvas, s, alphaInt, scratch)
+                drawGhostHead(canvas, s, effectiveOrientation, pose, alphaInt, scratch)
             }
 
             // On SIDE profile, ear sits cleanly ON TOP of the side jaw/cranium
@@ -974,6 +983,7 @@ object SpriteAtlasRigRenderer {
         upperMirrorX: Boolean = false,
         lowerMirrorX: Boolean = false,
         handMirrorX: Boolean = false,
+        handPose: HandPoseType = HandPoseType.OPEN,
         showJointDebugOverlay: Boolean = false,
         guideAccentColor: Int = 0xFFF59E0B.toInt()
     ) {
@@ -1005,7 +1015,17 @@ object SpriteAtlasRigRenderer {
             if (lowerBmp != null && !lowerBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, lowerBmp, lowerBoxW, lowerBoxH, 0.50f, lowerPivotV, lowerMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 10f * s, lowerLen, 0x35FBBF24, alphaInt, scratch)
+                drawGhostTaperedLimb(
+                    canvas = canvas,
+                    topW = 10.6f * s,
+                    botW = 7.4f * s,
+                    length = lowerLen,
+                    fillArgb = 0x46F4C8A6,
+                    strokeArgb = 0xA8FBBF24,
+                    alphaInt = alphaInt,
+                    scratch = scratch,
+                    jointRadius = 3.2f * s
+                )
             }
 
             if (showJointDebugOverlay) {
@@ -1022,8 +1042,7 @@ object SpriteAtlasRigRenderer {
             if (handBmp != null && !handBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, handBmp, 18.5f * s, 20f * s, 0.50f, 0.16f, handMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                scratch.guideFill.color = Color.argb((alphaInt * 0.35f).toInt(), 45, 212, 191)
-                canvas.drawCircle(0f, 4f * s, 6.5f * s, scratch.guideFill)
+                drawGhostHand(canvas, s, handPose, handMirrorX, alphaInt, scratch)
             }
 
             if (propType != CharacterPropType.NONE) {
@@ -1042,7 +1061,18 @@ object SpriteAtlasRigRenderer {
             if (upperBmp != null && !upperBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, upperBmp, upperBoxW, upperBoxH, 0.50f, upperPivotV, upperMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostCapsule(canvas, 0f, upperLen * 0.5f, 12f * s, upperLen, 0x35F59E0B, alphaInt, scratch)
+                drawGhostTaperedLimb(
+                    canvas = canvas,
+                    topW = 13.4f * s,
+                    botW = 10.0f * s,
+                    length = upperLen,
+                    fillArgb = 0x4838BDF8,
+                    strokeArgb = 0xAA60A5FA,
+                    alphaInt = alphaInt,
+                    scratch = scratch,
+                    jointRadius = 4.2f * s,
+                    drawCuffLine = true
+                )
             }
         }
 
@@ -1126,7 +1156,17 @@ object SpriteAtlasRigRenderer {
             if (lowerBmp != null && !lowerBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, lowerBmp, lowerBoxW, lowerBoxH, 0.50f, lowerPivotV, lowerMirrorX < 0f, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostCapsule(canvas, 0f, lowerLen * 0.5f, 13f * s, lowerLen, 0x35A78BFA, alphaInt, scratch)
+                drawGhostTaperedLimb(
+                    canvas = canvas,
+                    topW = 12.6f * s,
+                    botW = 8.4f * s,
+                    length = lowerLen * 0.92f,
+                    fillArgb = 0x4A6366F1,
+                    strokeArgb = 0xAAA5B4FC,
+                    alphaInt = alphaInt,
+                    scratch = scratch,
+                    jointRadius = 3.8f * s
+                )
             }
             if (showJointDebugOverlay) {
                 scratch.guideStroke.color = guideAccentColor
@@ -1139,6 +1179,9 @@ object SpriteAtlasRigRenderer {
                 if (showJointDebugOverlay) {
                     drawConcentricJointRing(canvas, 0f, 0f, 4.2f * s, guideAccentColor, 1.3f * s, scratch)
                 }
+            } else if (showGuide) {
+                canvas.translate(0f, lowerLen * 0.90f)
+                drawGhostFoot(canvas, s, footMirrorX, alphaInt, scratch)
             }
             canvas.restore()
         }
@@ -1147,7 +1190,17 @@ object SpriteAtlasRigRenderer {
             if (upperBmp != null && !upperBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, upperBmp, upperBoxW, upperBoxH, 0.50f, upperPivotV, upperMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostCapsule(canvas, 0f, upperLen * 0.5f, 14f * s, upperLen, 0x358B5CF6, alphaInt, scratch)
+                drawGhostTaperedLimb(
+                    canvas = canvas,
+                    topW = 15.8f * s,
+                    botW = 12.0f * s,
+                    length = upperLen,
+                    fillArgb = 0x4E4F46E5,
+                    strokeArgb = 0xAA818CF8,
+                    alphaInt = alphaInt,
+                    scratch = scratch,
+                    jointRadius = 4.6f * s
+                )
             }
         }
 
@@ -1390,35 +1443,419 @@ object SpriteAtlasRigRenderer {
         canvas.restore()
     }
 
-    private fun drawGhostCapsule(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        w: Float,
-        h: Float,
-        color: Int,
-        alphaInt: Int,
-        scratch: DrawScratch
-    ) {
-        scratch.guideFill.color = Color.argb((Color.alpha(color) * alphaInt) / 255, Color.red(color), Color.green(color), Color.blue(color))
-        scratch.guideStroke.color = Color.argb((alphaInt * 0.45f).toInt(), 148, 163, 184)
-        scratch.guideStroke.strokeWidth = 1.6f
-        scratch.dst.set(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
-        val rad = minOf(w, h) * 0.42f
-        canvas.drawRoundRect(scratch.dst, rad, rad, scratch.guideFill)
-        canvas.drawRoundRect(scratch.dst, rad, rad, scratch.guideStroke)
+    private fun scaleAlpha(argb: Long, alphaInt: Int): Int {
+        val c = argb.toInt()
+        val a = ((Color.alpha(c) * alphaInt) / 255).coerceIn(0, 255)
+        return Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
     }
 
-    private fun drawGhostHead(
+    private fun drawGhostNeck(
         canvas: Canvas,
         s: Float,
         alphaInt: Int,
         scratch: DrawScratch
     ) {
-        scratch.guideFill.color = Color.argb((alphaInt * 0.25f).toInt(), 56, 189, 248)
-        scratch.guideStroke.color = Color.argb((alphaInt * 0.55f).toInt(), 148, 163, 184)
-        scratch.guideStroke.strokeWidth = 1.8f * s
-        canvas.drawCircle(0f, -25f * s, 23f * s, scratch.guideFill)
-        canvas.drawCircle(0f, -25f * s, 23f * s, scratch.guideStroke)
+        val p = scratch.guidePath
+        p.reset()
+        p.moveTo(-5.8f * s, -9.5f * s)
+        p.lineTo(5.8f * s, -9.5f * s)
+        p.quadTo(6.8f * s, -1.5f * s, 8.6f * s, 4.5f * s)
+        p.quadTo(0f, 7.5f * s, -8.6f * s, 4.5f * s)
+        p.quadTo(-6.8f * s, -1.5f * s, -5.8f * s, -9.5f * s)
+        p.close()
+
+        scratch.guideFill.color = scaleAlpha(0x48F4C8A6, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(0x9E93C5FD, alphaInt)
+        scratch.guideStroke.strokeWidth = (1.35f * s).coerceAtLeast(1.1f)
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
+    }
+
+    private fun drawGhostTorso(
+        canvas: Canvas,
+        s: Float,
+        isSide: Boolean,
+        alphaInt: Int,
+        scratch: DrawScratch
+    ) {
+        val p = scratch.guidePath
+        p.reset()
+        val shoulderHalf = if (isSide) 15.5f * s else 25.5f * s
+        val waistHalf = if (isSide) 12.2f * s else 17.8f * s
+        val hipHalf = if (isSide) 15.0f * s else 21.8f * s
+        val topY = -32.5f * s
+        val waistY = 6.5f * s
+        val botY = 25.5f * s
+
+        p.moveTo(-7.5f * s, topY)
+        p.quadTo(0f, topY + 5.2f * s, 7.5f * s, topY) // collarbone neckline dip
+        p.cubicTo(
+            shoulderHalf * 0.72f, topY - 0.5f * s,
+            shoulderHalf + 1.5f * s, topY + 3.5f * s,
+            shoulderHalf, topY + 11.5f * s
+        )
+        p.cubicTo(
+            shoulderHalf - 1.5f * s, topY + 24f * s,
+            waistHalf + 1.8f * s, waistY - 8f * s,
+            waistHalf, waistY
+        )
+        p.quadTo(hipHalf + 1.5f * s, waistY + 10f * s, hipHalf, botY - 3f * s)
+        p.quadTo(0f, botY + 3.5f * s, -hipHalf, botY - 3f * s)
+        p.quadTo(-hipHalf - 1.5f * s, waistY + 10f * s, -waistHalf, waistY)
+        p.cubicTo(
+            -waistHalf - 1.8f * s, waistY - 8f * s,
+            -shoulderHalf + 1.5f * s, topY + 24f * s,
+            -shoulderHalf, topY + 11.5f * s
+        )
+        p.cubicTo(
+            -shoulderHalf - 1.5f * s, topY + 3.5f * s,
+            -shoulderHalf * 0.72f, topY - 0.5f * s,
+            -7.5f * s, topY
+        )
+        p.close()
+
+        scratch.guideFill.color = scaleAlpha(0x4638BDF8, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(0xB838BDF8, alphaInt)
+        scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.2f)
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
+
+        // Subtle anatomical chest guide, center placket & belt line
+        scratch.guideStroke.color = scaleAlpha(0x6693C5FD, alphaInt)
+        scratch.guideStroke.strokeWidth = (1.1f * s).coerceAtLeast(0.9f)
+        // Center sternum line
+        canvas.drawLine(0f, topY + 5.5f * s, 0f, waistY + 2f * s, scratch.guideStroke)
+        // Waist / belt band
+        scratch.guideFill.color = scaleAlpha(0x440EA5E9, alphaInt)
+        scratch.dst.set(-waistHalf - 0.8f * s, waistY - 1.8f * s, waistHalf + 0.8f * s, waistY + 3.4f * s)
+        canvas.drawRoundRect(scratch.dst, 2f * s, 2f * s, scratch.guideFill)
+        canvas.drawLine(-waistHalf - 0.5f * s, waistY + 0.8f * s, waistHalf + 0.5f * s, waistY + 0.8f * s, scratch.guideStroke)
+    }
+
+    private fun drawGhostTaperedLimb(
+        canvas: Canvas,
+        topW: Float,
+        botW: Float,
+        length: Float,
+        fillArgb: Long,
+        strokeArgb: Long,
+        alphaInt: Int,
+        scratch: DrawScratch,
+        jointRadius: Float,
+        drawCuffLine: Boolean = false
+    ) {
+        val topHalf = topW * 0.5f
+        val botHalf = botW * 0.5f
+        val capTop = topHalf * 0.82f
+        val capBot = botHalf * 0.85f
+        val p = scratch.guidePath
+        p.reset()
+        // Sculpted tapered anatomical limb with rounded ball-joint caps
+        p.moveTo(-topHalf, 0f)
+        p.cubicTo(-topHalf, -capTop * 1.15f, topHalf, -capTop * 1.15f, topHalf, 0f)
+        p.cubicTo(
+            topHalf * 1.06f, length * 0.34f,
+            botHalf * 1.08f, length * 0.70f,
+            botHalf, length
+        )
+        p.cubicTo(botHalf, length + capBot * 1.1f, -botHalf, length + capBot * 1.1f, -botHalf, length)
+        p.cubicTo(
+            -botHalf * 1.08f, length * 0.70f,
+            -topHalf * 1.06f, length * 0.34f,
+            -topHalf, 0f
+        )
+        p.close()
+
+        scratch.guideFill.color = scaleAlpha(fillArgb, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(strokeArgb, alphaInt)
+        scratch.guideStroke.strokeWidth = 1.45f
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
+
+        // Subtle concentric joint socket ring at origin pivot
+        scratch.guideStroke.color = scaleAlpha(0x58E2E8F0, alphaInt)
+        scratch.guideStroke.strokeWidth = 1.0f
+        canvas.drawCircle(0f, 0f, jointRadius, scratch.guideStroke)
+
+        if (drawCuffLine) {
+            val cuffY = length * 0.76f
+            val cuffHalf = topHalf + (botHalf - topHalf) * 0.76f
+            canvas.drawLine(-cuffHalf * 0.92f, cuffY, cuffHalf * 0.92f, cuffY, scratch.guideStroke)
+        }
+    }
+
+    private fun drawGhostHand(
+        canvas: Canvas,
+        s: Float,
+        handPose: HandPoseType,
+        mirrorX: Boolean,
+        alphaInt: Int,
+        scratch: DrawScratch
+    ) {
+        canvas.save()
+        if (mirrorX) canvas.scale(-1f, 1f)
+        val p = scratch.guidePath
+        p.reset()
+        when (handPose) {
+            HandPoseType.FIST -> {
+                // Compact clenched fist + tucked thumb
+                p.moveTo(-4.2f * s, -1.5f * s)
+                p.lineTo(4.4f * s, -1.5f * s)
+                p.quadTo(6.5f * s, 2.5f * s, 5.2f * s, 7.8f * s)
+                p.quadTo(0f, 10.2f * s, -5.0f * s, 7.6f * s)
+                p.quadTo(-6.6f * s, 3.0f * s, -4.2f * s, -1.5f * s)
+                p.close()
+            }
+            HandPoseType.POINT -> {
+                // Palm + extended index finger + thumb
+                p.moveTo(-3.8f * s, -1.5f * s)
+                p.lineTo(3.8f * s, -1.5f * s)
+                p.lineTo(5.6f * s, 4.0f * s)
+                p.lineTo(2.4f * s, 6.2f * s)
+                p.lineTo(1.8f * s, 13.8f * s)
+                p.quadTo(0.2f * s, 15.2f * s, -1.2f * s, 13.6f * s)
+                p.lineTo(-1.4f * s, 7.4f * s)
+                p.quadTo(-5.8f * s, 6.8f * s, -6.2f * s, 2.5f * s)
+                p.close()
+            }
+            else -> {
+                // Sculpted stylized open palm + thumb silhouette
+                p.moveTo(-3.8f * s, -1.5f * s)
+                p.lineTo(3.8f * s, -1.5f * s)
+                // Thumb flaring outward on right side
+                p.quadTo(7.8f * s, 0.5f * s, 7.2f * s, 4.0f * s)
+                p.quadTo(6.4f * s, 6.2f * s, 4.4f * s, 5.2f * s)
+                // Finger fan contour
+                p.quadTo(5.2f * s, 11.4f * s, 1.8f * s, 12.2f * s)
+                p.quadTo(-1.6f * s, 12.6f * s, -4.6f * s, 10.2f * s)
+                p.quadTo(-6.2f * s, 5.2f * s, -3.8f * s, -1.5f * s)
+                p.close()
+            }
+        }
+        scratch.guideFill.color = scaleAlpha(0x522DD4BF, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(0xB85EEAD4, alphaInt)
+        scratch.guideStroke.strokeWidth = (1.35f * s).coerceAtLeast(1.1f)
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
+        canvas.restore()
+    }
+
+    private fun drawGhostFoot(
+        canvas: Canvas,
+        s: Float,
+        footMirrorX: Float,
+        alphaInt: Int,
+        scratch: DrawScratch
+    ) {
+        canvas.save()
+        if (footMirrorX < 0f) canvas.scale(-1f, 1f)
+        val p = scratch.guidePath
+        p.reset()
+        // Sculpted cartoon sneaker silhouette (heel left, rounded toe right)
+        p.moveTo(-4.8f * s, -2.0f * s)
+        p.lineTo(4.2f * s, -2.0f * s)
+        p.cubicTo(7.5f * s, 1.5f * s, 13.8f * s, 2.5f * s, 14.2f * s, 7.6f * s)
+        p.quadTo(14.0f * s, 10.4f * s, 9.8f * s, 10.6f * s)
+        p.lineTo(-5.2f * s, 10.6f * s)
+        p.quadTo(-7.2f * s, 10.2f * s, -6.8f * s, 5.2f * s)
+        p.close()
+
+        scratch.guideFill.color = scaleAlpha(0x5838BDF8, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(0xB87DD3FC, alphaInt)
+        scratch.guideStroke.strokeWidth = (1.4f * s).coerceAtLeast(1.1f)
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
+
+        // Crisp sneaker sole line
+        scratch.guideStroke.color = scaleAlpha(0xA8E0F2FE, alphaInt)
+        scratch.guideStroke.strokeWidth = (1.2f * s).coerceAtLeast(1.0f)
+        canvas.drawLine(-5.8f * s, 8.2f * s, 13.2f * s, 8.2f * s, scratch.guideStroke)
+        canvas.restore()
+    }
+
+    private fun drawGhostHead(
+        canvas: Canvas,
+        s: Float,
+        orientation: CharacterOrientation,
+        pose: ProceduralRigRenderer.PoseAngles,
+        alphaInt: Int,
+        scratch: DrawScratch
+    ) {
+        val isSide = orientation == CharacterOrientation.SIDE
+        val isBack = orientation == CharacterOrientation.BACK || orientation == CharacterOrientation.THREE_QUARTER_BACK
+        val isThreeQuarter = orientation == CharacterOrientation.THREE_QUARTER_FRONT
+        val faceShift = when {
+            isSide -> 7.5f * s
+            isThreeQuarter -> 3.8f * s
+            else -> 0f
+        }
+        val strokeW = (1.6f * s).coerceAtLeast(1.2f)
+
+        // 1. Back Hair Silhouette behind head
+        val p = scratch.guidePath
+        p.reset()
+        p.moveTo(-22.5f * s, -32f * s)
+        p.cubicTo(-25f * s, -52f * s, 25f * s, -52f * s, 22.5f * s, -32f * s)
+        p.quadTo(25.5f * s, -14f * s, 17.5f * s, -6f * s)
+        p.quadTo(0f, -1.5f * s, -17.5f * s, -6f * s)
+        p.quadTo(-25.5f * s, -14f * s, -22.5f * s, -32f * s)
+        p.close()
+        scratch.guideFill.color = scaleAlpha(0x488B5CF6, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(0xA8C4B5FD, alphaInt)
+        scratch.guideStroke.strokeWidth = strokeW * 0.9f
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
+
+        // 2. Ears (behind front/3-4 cranium)
+        scratch.guideFill.color = scaleAlpha(0x48F4C8A6, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(0xA893C5FD, alphaInt)
+        scratch.guideStroke.strokeWidth = strokeW * 0.85f
+        if (!isSide) {
+            scratch.dst.set(-25.2f * s, -28.5f * s, -18.8f * s, -17.5f * s)
+            canvas.drawOval(scratch.dst, scratch.guideFill)
+            canvas.drawOval(scratch.dst, scratch.guideStroke)
+            if (!isThreeQuarter) {
+                scratch.dst.set(18.8f * s, -28.5f * s, 25.2f * s, -17.5f * s)
+                canvas.drawOval(scratch.dst, scratch.guideFill)
+                canvas.drawOval(scratch.dst, scratch.guideStroke)
+            }
+        }
+
+        // 3. Anatomically sculpted cartoon cranium + tapered jaw & chin
+        p.reset()
+        if (isSide) {
+            p.moveTo(-18f * s, -28f * s)
+            p.cubicTo(-19f * s, -48f * s, 18f * s, -49f * s, 19.5f * s, -29f * s)
+            p.lineTo(22.5f * s, -21f * s) // subtle nose bridge
+            p.lineTo(19.2f * s, -18.5f * s)
+            p.quadTo(19.5f * s, -8.5f * s, 11.5f * s, -4.5f * s) // chin
+            p.quadTo(-8f * s, -2.5f * s, -16.5f * s, -14f * s) // jawline
+            p.close()
+        } else {
+            p.moveTo(-21.0f * s, -28.5f * s)
+            p.cubicTo(-21.5f * s, -49.5f * s, 21.5f * s, -49.5f * s, 21.0f * s, -28.5f * s)
+            p.cubicTo(20.5f * s, -15.5f * s, 13.5f * s, -6.5f * s, faceShift * 0.25f, -3.2f * s) // tapered chin
+            p.cubicTo(-13.5f * s, -6.5f * s, -20.5f * s, -15.5f * s, -21.0f * s, -28.5f * s)
+            p.close()
+        }
+        scratch.guideFill.color = scaleAlpha(if (isBack) 0x587C3AED else 0x4CF4C8A6, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(if (isBack) 0xB8C4B5FD else 0xB87DD3FC, alphaInt)
+        scratch.guideStroke.strokeWidth = strokeW
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
+
+        // Side ear over profile jaw
+        if (isSide) {
+            scratch.dst.set(-8.5f * s, -27.5f * s, -2.0f * s, -17.0f * s)
+            canvas.drawOval(scratch.dst, scratch.guideFill)
+            canvas.drawOval(scratch.dst, scratch.guideStroke)
+        }
+
+        // 4. Stylized Cartoon Face Features (Front / 3/4 / Side)
+        if (!isBack) {
+            val eyeY = -23.5f * s
+            val eyeSpan = if (isThreeQuarter) 8.2f * s else 9.0f * s
+            val leftEyeX = if (isSide) faceShift + 3.5f * s else faceShift - eyeSpan
+            val rightEyeX = faceShift + eyeSpan
+
+            // Subtle anatomical face crosshair guide (very faint)
+            scratch.guideStroke.color = scaleAlpha(0x3093C5FD, alphaInt)
+            scratch.guideStroke.strokeWidth = (0.9f * s).coerceAtLeast(0.75f)
+            if (!isSide) {
+                canvas.drawLine(faceShift, -44f * s, faceShift, -4.5f * s, scratch.guideStroke)
+            }
+            canvas.drawLine(-17f * s, eyeY, 17f * s, eyeY, scratch.guideStroke)
+
+            // Draw expressive anime/cartoon eyes
+            fun drawGuideEye(ex: Float, rx: Float, ry: Float) {
+                scratch.dst.set(ex - rx, eyeY - ry, ex + rx, eyeY + ry)
+                scratch.guideFill.color = scaleAlpha(0xD8F8FAFC, alphaInt)
+                canvas.drawOval(scratch.dst, scratch.guideFill)
+                // Iris + pupil
+                scratch.guideFill.color = scaleAlpha(0xD838BDF8, alphaInt)
+                canvas.drawCircle(ex + (if (isSide) rx * 0.25f else 0f), eyeY + 0.3f * s, ry * 0.68f, scratch.guideFill)
+                scratch.guideFill.color = scaleAlpha(0xE80F172A, alphaInt)
+                canvas.drawCircle(ex + (if (isSide) rx * 0.3f else 0f), eyeY + 0.3f * s, ry * 0.38f, scratch.guideFill)
+                // Catchlight
+                scratch.guideFill.color = scaleAlpha(0xF0FFFFFF, alphaInt)
+                canvas.drawCircle(ex - rx * 0.2f, eyeY - ry * 0.25f, (1.1f * s).coerceAtLeast(0.8f), scratch.guideFill)
+                // Upper lash arc
+                scratch.guideStroke.color = scaleAlpha(0xD80F172A, alphaInt)
+                scratch.guideStroke.strokeWidth = (1.5f * s).coerceAtLeast(1.1f)
+                canvas.drawArc(scratch.dst, 195f, 150f, false, scratch.guideStroke)
+            }
+
+            if (isSide) {
+                drawGuideEye(leftEyeX, 3.2f * s, 4.2f * s)
+            } else {
+                drawGuideEye(leftEyeX, 4.2f * s, 4.4f * s)
+                drawGuideEye(rightEyeX, 4.2f * s, 4.4f * s)
+            }
+
+            // Sculpted eyebrows
+            scratch.guideStroke.color = scaleAlpha(0xC8A78BFA, alphaInt)
+            scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.2f)
+            val browY = eyeY - 6.6f * s
+            val browTilt = when (pose.facialExpression) {
+                FacialExpression.ANGRY -> 1.8f * s
+                FacialExpression.SAD -> -1.5f * s
+                else -> 0f
+            }
+            if (isSide) {
+                canvas.drawLine(leftEyeX - 3.5f * s, browY - browTilt, leftEyeX + 3.5f * s, browY + browTilt, scratch.guideStroke)
+            } else {
+                canvas.drawLine(leftEyeX - 4.4f * s, browY - browTilt, leftEyeX + 4.0f * s, browY + browTilt, scratch.guideStroke)
+                canvas.drawLine(rightEyeX - 4.0f * s, browY + browTilt, rightEyeX + 4.4f * s, browY - browTilt, scratch.guideStroke)
+            }
+
+            // Subtle nose hint & expressive mouth
+            if (!isSide) {
+                scratch.guideStroke.color = scaleAlpha(0x9094A3B8, alphaInt)
+                scratch.guideStroke.strokeWidth = (1.1f * s).coerceAtLeast(0.9f)
+                canvas.drawLine(faceShift, -18.5f * s, faceShift + 1.2f * s, -16.0f * s, scratch.guideStroke)
+            }
+            val mouthY = -11.5f * s
+            val mouthX = if (isSide) faceShift + 5.5f * s else faceShift
+            scratch.guideStroke.color = scaleAlpha(0xC8FB7185, alphaInt)
+            scratch.guideStroke.strokeWidth = (1.5f * s).coerceAtLeast(1.1f)
+            when (pose.facialExpression) {
+                FacialExpression.SHOCKED, FacialExpression.TALKING -> {
+                    scratch.guideFill.color = scaleAlpha(0x66FB7185, alphaInt)
+                    scratch.dst.set(mouthX - 3.2f * s, mouthY - 2.6f * s, mouthX + 3.2f * s, mouthY + 2.8f * s)
+                    canvas.drawOval(scratch.dst, scratch.guideFill)
+                    canvas.drawOval(scratch.dst, scratch.guideStroke)
+                }
+                FacialExpression.ANGRY, FacialExpression.SAD -> {
+                    scratch.dst.set(mouthX - 5.2f * s, mouthY - 1.2f * s, mouthX + 5.2f * s, mouthY + 4.4f * s)
+                    canvas.drawArc(scratch.dst, 200f, 140f, false, scratch.guideStroke)
+                }
+                else -> {
+                    scratch.dst.set(mouthX - 5.5f * s, mouthY - 3.6f * s, mouthX + 5.5f * s, mouthY + 2.8f * s)
+                    canvas.drawArc(scratch.dst, 18f, 144f, false, scratch.guideStroke)
+                }
+            }
+        }
+
+        // 5. Stylized Swept Front Hair Bangs Crown
+        p.reset()
+        p.moveTo(-22.0f * s, -29.5f * s)
+        p.cubicTo(-23.5f * s, -50.5f * s, 23.5f * s, -50.5f * s, 22.0f * s, -29.5f * s)
+        if (!isBack) {
+            // Layered swept anime bangs across forehead
+            p.lineTo(15.5f * s, -35.5f * s)
+            p.lineTo(10.5f * s, -29.0f * s)
+            p.lineTo(4.0f * s, -36.0f * s)
+            p.lineTo(-2.5f * s, -28.0f * s)
+            p.lineTo(-9.5f * s, -35.5f * s)
+            p.lineTo(-15.5f * s, -30.5f * s)
+        } else {
+            p.quadTo(0f, -20f * s, -22.0f * s, -29.5f * s)
+        }
+        p.close()
+        scratch.guideFill.color = scaleAlpha(0x668B5CF6, alphaInt)
+        scratch.guideStroke.color = scaleAlpha(0xCCC4B5FD, alphaInt)
+        scratch.guideStroke.strokeWidth = strokeW * 0.95f
+        canvas.drawPath(p, scratch.guideFill)
+        canvas.drawPath(p, scratch.guideStroke)
     }
 }

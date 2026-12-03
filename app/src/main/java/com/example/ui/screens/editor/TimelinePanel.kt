@@ -260,6 +260,16 @@ fun TimelinePanel(
     val latestOnSelectClip by rememberUpdatedState(onSelectClip)
     val latestOnMoveLayerToPosition by rememberUpdatedState(onMoveLayerToPosition)
 
+    LaunchedEffect(scene.id) {
+        draggingLayerId = null
+        draggingLayerStartIdx = -1
+        draggingLayerTargetIdx = -1
+        draggingLayerOffsetY = 0f
+        activeClipDrag = null
+        draggingPreset = null
+        trimSnapGuideFrame = null
+    }
+
     // Derived live target & magnetic snap preview while a timeline clip is being long-press dragged
     data class ClipDragPreview(
         val snappedStartFrame: Int,
@@ -1177,22 +1187,15 @@ fun TimelinePanel(
                                 .padding(horizontal = if (isLayerRailCollapsed) 3.dp else 5.dp)
                                 .testTag("camera_control_layer_header"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = if (isLayerRailCollapsed) Arrangement.Center else Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = if (isLayerRailCollapsed) Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally) else Arrangement.spacedBy(3.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(20.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(if (scene.cameraLayerEnabled) CameraPeachAccent else StudioTextMuted.copy(alpha = 0.4f))
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = "Camera track",
+                                tint = if (scene.cameraLayerEnabled) CameraPeachAccent else StudioTextMuted,
+                                modifier = Modifier.size(13.dp)
                             )
                             if (!isLayerRailCollapsed) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Videocam,
-                                    contentDescription = "Camera track",
-                                    tint = if (scene.cameraLayerEnabled) CameraPeachAccent else StudioTextMuted,
-                                    modifier = Modifier.size(13.dp)
-                                )
                                 Text(
                                     text = "Camera",
                                     fontSize = 11.sp,
@@ -1219,8 +1222,6 @@ fun TimelinePanel(
                                         modifier = Modifier.size(13.dp)
                                     )
                                 }
-                            } else {
-                                Spacer(Modifier.width(2.dp))
                             }
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -1278,7 +1279,6 @@ fun TimelinePanel(
                         }
 
                         sortedLayers.forEachIndexed { layerIdx, layer ->
-                            val layerColor = Color(ProceduralRigRenderer.parseColorSafe(layer.colorHex, 0xFF38BDF8.toInt()))
                             val isSelLayer = layer.id == selectedLayerId
                             val isAudioLayer = layer.type == LayerType.AUDIO
                             val rowHeight = layerRowHeight(layer.type)
@@ -1343,7 +1343,7 @@ fun TimelinePanel(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(if (isLayerRailCollapsed) 1.dp else 2.dp)
                                 ) {
-                                    // Flush-left colored accent bar + drag-grip + name (Click-Hold & Drag Up/Down to reorder!)
+                                    // Compact drag-grip + name (Click-Hold & Drag Up/Down to reorder!)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1432,19 +1432,6 @@ fun TimelinePanel(
                                             }
                                             .testTag("layer_drag_handle_${layer.id}")
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(3.dp)
-                                                .height(if (isAudioLayer) 24.dp else 18.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(
-                                                    when {
-                                                        isThisLayerDragging -> ElectricCyan
-                                                        layer.isVisible -> layerColor
-                                                        else -> StudioTextMuted.copy(alpha = 0.4f)
-                                                    }
-                                                )
-                                        )
                                         Icon(
                                             imageVector = Icons.Rounded.DragIndicator,
                                             contentDescription = "Hold and drag ${layer.name} up or down to reorder",
@@ -2101,15 +2088,16 @@ fun TimelinePanel(
                                 }
                             }
 
-                            if (activeClipDrag != null) {
+                            val currentTopDrag = activeClipDrag
+                            if (currentTopDrag != null) {
                                 val dragAccentCol = Color(
                                     ProceduralRigRenderer.parseColorSafe(
-                                        activeClipDrag!!.sourceLayer.colorHex,
+                                        currentTopDrag.sourceLayer.colorHex,
                                         0xFF38BDF8.toInt()
                                     )
                                 )
                                 NewTrackDropZoneRow(
-                                    label = "+ Drop here for New ${activeClipDrag!!.sourceLayer.type.displayName} Track (Top)",
+                                    label = "+ Drop here for New ${currentTopDrag.sourceLayer.type.displayName} Track (Top)",
                                     isHovered = clipDragPreview?.hoveredNewTrackTop == true,
                                     accentColor = dragAccentCol,
                                     onBoundsChanged = { top, bottom -> newTrackTopBoundsY = top to bottom },
@@ -2325,15 +2313,16 @@ fun TimelinePanel(
                                 HorizontalDivider(color = StudioBorderSubtle.copy(alpha = 0.6f), thickness = 1.dp)
                             }
 
-                            if (activeClipDrag != null) {
+                            val currentBottomDrag = activeClipDrag
+                            if (currentBottomDrag != null) {
                                 val dragAccentCol = Color(
                                     ProceduralRigRenderer.parseColorSafe(
-                                        activeClipDrag!!.sourceLayer.colorHex,
+                                        currentBottomDrag.sourceLayer.colorHex,
                                         0xFF38BDF8.toInt()
                                     )
                                 )
                                 NewTrackDropZoneRow(
-                                    label = "+ Drop here for New ${activeClipDrag!!.sourceLayer.type.displayName} Track (Bottom)",
+                                    label = "+ Drop here for New ${currentBottomDrag.sourceLayer.type.displayName} Track (Bottom)",
                                     isHovered = clipDragPreview?.hoveredNewTrackBottom == true,
                                     accentColor = dragAccentCol,
                                     onBoundsChanged = { top, bottom -> newTrackBottomBoundsY = top to bottom },

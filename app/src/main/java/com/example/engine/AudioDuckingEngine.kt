@@ -414,9 +414,10 @@ object AudioDuckingEngine {
 
         val sampleRate = 44100
         val tracks = playableClips.mapNotNull { clip ->
+            val path = clip.audioPath?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val clipDurMs = (((clip.durationFrames * 1000f) / fps.coerceAtLeast(1)).toLong()).coerceAtLeast(100L)
             val pcm = decodeAudioFileToPcm16(
-                audioPath = clip.audioPath!!,
+                audioPath = path,
                 trimStartMs = clip.audioTrimStartMs,
                 maxDurationMs = clipDurMs,
                 targetSampleRate = sampleRate

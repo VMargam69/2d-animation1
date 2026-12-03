@@ -887,23 +887,26 @@ private fun IkStudioInteractiveCanvas(
                         val gx = ((change.position.x - originX) / 74f).coerceIn(-1f, 1f)
                         val gy = ((change.position.y - originY) / 56f).coerceIn(-1f, 1f)
                         onGazeDragged(gx, gy)
-                    } else if (draggingHandle != null) {
-                        val solved = IkRigSolver.solveIkDragToOffsets(
-                            handleId = draggingHandle!!,
-                            targetNx = (change.position.x / w).coerceIn(0.02f, 0.98f),
-                            targetNy = (change.position.y / h).coerceIn(0.02f, 0.98f),
-                            clip = clip,
-                            rig = rig,
-                            transform = virtualTransform,
-                            basePose = basePose,
-                            currentOffsets = localDragOffsets ?: latestDisplayed.poseOffsets,
-                            stageWidth = w,
-                            stageHeight = h,
-                            bendFlip = latestFlipBend,
-                            enforceJointLimits = latestJointLimits
-                        )
-                        localDragOffsets = solved
-                        onOffsetsDragged(solved)
+                    } else {
+                        val activeHandle = draggingHandle
+                        if (activeHandle != null) {
+                            val solved = IkRigSolver.solveIkDragToOffsets(
+                                handleId = activeHandle,
+                                targetNx = (change.position.x / w).coerceIn(0.02f, 0.98f),
+                                targetNy = (change.position.y / h).coerceIn(0.02f, 0.98f),
+                                clip = clip,
+                                rig = rig,
+                                transform = virtualTransform,
+                                basePose = basePose,
+                                currentOffsets = localDragOffsets ?: latestDisplayed.poseOffsets,
+                                stageWidth = w,
+                                stageHeight = h,
+                                bendFlip = latestFlipBend,
+                                enforceJointLimits = latestJointLimits
+                            )
+                            localDragOffsets = solved
+                            onOffsetsDragged(solved)
+                        }
                     }
                 }
             }

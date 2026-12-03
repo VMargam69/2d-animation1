@@ -589,9 +589,11 @@ fun SlotProEditorScreen(
                                             undoStack.pushSnapshot(pixels)
                                             strokePushedUndo = true
                                             val work = pixels.copyOf()
+                                            val px = lastPt.x.roundToInt().coerceIn(0, canvasSize - 1)
+                                            val py = lastPt.y.roundToInt().coerceIn(0, canvasSize - 1)
                                             val count = SlotProEditorCore.floodFillZeroHalo(
                                                 work, canvasSize, canvasSize,
-                                                lastPt.x.roundToInt(), lastPt.y.roundToInt(),
+                                                px, py,
                                                 fillArgb = curColor,
                                                 tolerance = 58
                                             )
@@ -599,7 +601,9 @@ fun SlotProEditorScreen(
                                             statusBanner = "2-Pass Zero-Halo Fill: $count px filled."
                                         }
                                         BrushSubTool.PICK -> {
-                                            val picked = pixels[lastPt.y.roundToInt() * canvasSize + lastPt.x.roundToInt()]
+                                            val px = lastPt.x.roundToInt().coerceIn(0, canvasSize - 1)
+                                            val py = lastPt.y.roundToInt().coerceIn(0, canvasSize - 1)
+                                            val picked = pixels[py * canvasSize + px]
                                             if (((picked ushr 24) and 0xFF) > 10) {
                                                 activeColor = (0xFF shl 24) or (picked and 0x00FFFFFF)
                                                 swapTargetColor = activeColor

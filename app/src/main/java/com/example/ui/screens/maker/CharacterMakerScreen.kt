@@ -114,6 +114,7 @@ fun CharacterMakerScreen(
     // Inspector & Inline Dock state (Rig Fit & Recolor stay inline so Live Preview is NEVER covered!)
     var previewEnabled by remember { mutableStateOf(true) }
     var previewFullFocus by remember { mutableStateOf(false) }
+    var atlasFullFocus by remember { mutableStateOf(false) }
     var bodyPartsExpanded by remember { mutableStateOf(true) }
     var bottomDockMode by remember { mutableStateOf(MakerBottomDockMode.BODY_PARTS) }
     val liveRigState = remember { LiveRigPreviewState(initialRigFit = config.rigFit) }
@@ -1297,7 +1298,7 @@ fun CharacterMakerScreen(
                                 .fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (previewEnabled) {
+                            if (previewEnabled && !atlasFullFocus) {
                                 LiveRigPreviewPanel(
                                     poseTemplate = config.poseTemplate,
                                     testAnimation = testAnimation,
@@ -1306,7 +1307,10 @@ fun CharacterMakerScreen(
                                     skipFaceOverlays = config.faceBakedInHead,
                                     liveRigState = liveRigState,
                                     isFullFocus = previewFullFocus,
-                                    onToggleFullFocus = { previewFullFocus = !previewFullFocus },
+                                    onToggleFullFocus = {
+                                        previewFullFocus = !previewFullFocus
+                                        if (previewFullFocus) atlasFullFocus = false
+                                    },
                                     modifier = Modifier
                                         .then(if (previewFullFocus) Modifier.weight(1f) else Modifier.width(248.dp))
                                         .fillMaxHeight()
@@ -1352,6 +1356,13 @@ fun CharacterMakerScreen(
                                         )
                                         statusBanner = "Cleared custom part in ${slot.label}"
                                     },
+                                    isFullFocus = atlasFullFocus,
+                                    onToggleFullFocus = if (previewEnabled) {
+                                        {
+                                            atlasFullFocus = !atlasFullFocus
+                                            if (atlasFullFocus) previewFullFocus = false
+                                        }
+                                    } else null,
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
@@ -1528,7 +1539,7 @@ fun CharacterMakerScreen(
                                 .fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (previewEnabled) {
+                            if (previewEnabled && !atlasFullFocus) {
                                 LiveRigPreviewPanel(
                                     poseTemplate = config.poseTemplate,
                                     testAnimation = testAnimation,
@@ -1537,9 +1548,12 @@ fun CharacterMakerScreen(
                                     skipFaceOverlays = config.faceBakedInHead,
                                     liveRigState = liveRigState,
                                     isFullFocus = previewFullFocus,
-                                    onToggleFullFocus = { previewFullFocus = !previewFullFocus },
+                                    onToggleFullFocus = {
+                                        previewFullFocus = !previewFullFocus
+                                        if (previewFullFocus) atlasFullFocus = false
+                                    },
                                     modifier = Modifier
-                                        .weight(if (previewFullFocus) 1f else 0.46f)
+                                        .weight(if (previewFullFocus) 1f else 0.44f)
                                         .fillMaxHeight()
                                 )
                             }
@@ -1583,8 +1597,15 @@ fun CharacterMakerScreen(
                                         )
                                         statusBanner = "Cleared custom part in ${slot.label}"
                                     },
+                                    isFullFocus = atlasFullFocus,
+                                    onToggleFullFocus = if (previewEnabled) {
+                                        {
+                                            atlasFullFocus = !atlasFullFocus
+                                            if (atlasFullFocus) previewFullFocus = false
+                                        }
+                                    } else null,
                                     modifier = Modifier
-                                        .weight(if (previewEnabled) 0.54f else 1f)
+                                        .weight(if (previewEnabled && !atlasFullFocus) 0.56f else 1f)
                                         .fillMaxHeight()
                                 )
                             }

@@ -242,7 +242,14 @@ fun EditorScreen(
     // Smart back handling: exit active editing modes or deselect clip before exiting editor
     BackHandler {
         when {
-            isBonePoseMode -> isBonePoseMode = false
+            isBonePoseMode -> {
+                val clip = selectedCharacterClip
+                if (clip != null && bonePoseState.hasPendingChangesState.value) {
+                    onCommitIkPose(clip.id, bonePoseState.snapshotOffsets())
+                    bonePoseState.hasPendingChangesState.value = false
+                }
+                isBonePoseMode = false
+            }
             state.isTimelineMultiSelectMode -> onToggleTimelineMultiSelectMode()
             state.isDrawingMode -> onToggleDrawingMode()
             state.isIkPosingMode -> onToggleIkPosingMode()

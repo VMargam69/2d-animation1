@@ -2309,7 +2309,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     project = nextProj,
                     currentFrame = 0,
-                    selectedClipId = null
+                    selectedClipId = null,
+                    selectedLayerId = null,
+                    selectedCameraBoxId = null,
+                    isTimelineMultiSelectMode = false,
+                    selectedTimelineClipIds = emptySet()
                 )
             }
             prefetchActiveScene(nextProj)
@@ -2329,7 +2333,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val updated = proj.copy(scenes = proj.scenes + newScene, activeSceneIndex = proj.scenes.size)
         commitProjectChange(updated)
         _playbackFrame.value = 0
-        _uiState.update { it.copy(currentFrame = 0, selectedClipId = null) }
+        _uiState.update {
+            it.copy(
+                currentFrame = 0,
+                selectedClipId = null,
+                selectedLayerId = null,
+                selectedCameraBoxId = null,
+                isTimelineMultiSelectMode = false,
+                selectedTimelineClipIds = emptySet()
+            )
+        }
         showStatus("Added Scene $nextNum")
     }
 
@@ -2338,12 +2351,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val updated = ProjectMutator.duplicateActiveScene(_uiState.value.project)
         commitProjectChange(updated)
         _playbackFrame.value = 0
-        _uiState.update { it.copy(currentFrame = 0, selectedClipId = null) }
+        _uiState.update {
+            it.copy(
+                currentFrame = 0,
+                selectedClipId = null,
+                selectedLayerId = null,
+                selectedCameraBoxId = null,
+                isTimelineMultiSelectMode = false,
+                selectedTimelineClipIds = emptySet()
+            )
+        }
         prefetchActiveScene(updated)
         showStatus("Duplicated scene: ${updated.activeScene.name}")
     }
 
     fun deleteActiveScene() {
+        stopPlayback()
         val proj = _uiState.value.project
         if (proj.scenes.size <= 1) return
         val idx = proj.activeSceneIndex.coerceIn(0, proj.scenes.lastIndex)
@@ -2351,7 +2374,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val updated = proj.copy(scenes = remaining, activeSceneIndex = (idx - 1).coerceAtLeast(0))
         commitProjectChange(updated)
         _playbackFrame.value = 0
-        _uiState.update { it.copy(currentFrame = 0, selectedClipId = null) }
+        _uiState.update {
+            it.copy(
+                currentFrame = 0,
+                selectedClipId = null,
+                selectedLayerId = null,
+                selectedCameraBoxId = null,
+                isTimelineMultiSelectMode = false,
+                selectedTimelineClipIds = emptySet()
+            )
+        }
     }
 
     // --- Project & Canvas Settings ---

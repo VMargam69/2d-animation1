@@ -104,6 +104,12 @@ fun EditorCanvas(
     val latestSelectedCamBoxId by rememberUpdatedState(selectedCameraBoxId)
     val latestCameraPreviewMode by rememberUpdatedState(isCameraPreviewMode)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestOnSelectClip by rememberUpdatedState(onSelectClip)
+    val latestOnCommitClipTranslation by rememberUpdatedState(onCommitClipTranslation)
+    val latestOnCommitIkPose by rememberUpdatedState(onCommitIkPose)
+    val latestOnCommitCameraPan by rememberUpdatedState(onCommitCameraPan)
+    val latestOnFinishStroke by rememberUpdatedState(onFinishStroke)
+    val latestOnDragStateChanged by rememberUpdatedState(onDragStateChanged)
     val latestOnActiveIkHandleChanged by rememberUpdatedState(onActiveIkHandleChanged)
     val latestOnPoseDragHudChanged by rememberUpdatedState(onPoseDragHudChanged)
     val latestOnSelectCameraBox by rememberUpdatedState(onSelectCameraBox)
@@ -152,7 +158,7 @@ fun EditorCanvas(
                         stageHeight = h
                     )
                     val hitClip = hitTestClipAtPoint(latestScene, frame, wx, wy)
-                    onSelectClip(hitClip?.id)
+                    latestOnSelectClip(hitClip?.id)
                 }
             }
             // Drag gesture: freehand draw, Camera Box handles (A/B/C), IK limb handles, camera pan, or object translation
@@ -227,7 +233,7 @@ fun EditorCanvas(
                                 camBoxTotalDyPx = 0f
                                 activeCameraBoxHandle.value = hitHandle
                                 liveCameraBoxPreview.value = hitBox
-                                onDragStateChanged(true)
+                                latestOnDragStateChanged(true)
                                 return@detectDragGestures
                             }
                             return@detectDragGestures
@@ -237,7 +243,7 @@ fun EditorCanvas(
                             if (latestScene.cameraLayerLocked) return@detectDragGestures
                             draggingCamera = true
                             gesturePreviewState.value = StageGesturePreview()
-                            onDragStateChanged(true)
+                            latestOnDragStateChanged(true)
                             return@detectDragGestures
                         }
 
@@ -275,7 +281,7 @@ fun EditorCanvas(
                                         ikClipId = selClip.id,
                                         ikPoseOffsets = eval.poseOffsets
                                     )
-                                    onDragStateChanged(true)
+                                    latestOnDragStateChanged(true)
                                     return@detectDragGestures
                                 }
                             }
@@ -300,7 +306,7 @@ fun EditorCanvas(
                                 )
                                 if (boneTarget != null) {
                                     val eval = KeyframeEvaluator.evaluate(candidateClip, frame)
-                                    if (candidateClip.id != latestSelectedId) onSelectClip(candidateClip.id)
+                                    if (candidateClip.id != latestSelectedId) latestOnSelectClip(candidateClip.id)
                                     directPoseDragClip = candidateClip
                                     directPoseTarget = boneTarget
                                     directPoseStartOffsets = eval.poseOffsets
@@ -318,7 +324,7 @@ fun EditorCanvas(
                                         ikClipId = candidateClip.id,
                                         ikPoseOffsets = eval.poseOffsets
                                     )
-                                    onDragStateChanged(true)
+                                    latestOnDragStateChanged(true)
                                     return@detectDragGestures
                                 }
                             }
@@ -328,11 +334,11 @@ fun EditorCanvas(
                         val hit = hitTestClipAtPoint(latestScene, frame, wx, wy)
                         activeDragClipId = hit?.id ?: latestSelectedId
                         if (hit != null && hit.id != latestSelectedId) {
-                            onSelectClip(hit.id)
+                            latestOnSelectClip(hit.id)
                         }
                         if (activeDragClipId != null) {
                             gesturePreviewState.value = StageGesturePreview(draggedClipId = activeDragClipId)
-                            onDragStateChanged(true)
+                            latestOnDragStateChanged(true)
                         }
                     },
                     onDrag = { change, dragAmount ->
@@ -425,9 +431,9 @@ fun EditorCanvas(
                                 )
                             }
                         } else if (directPoseDragClip != null && directPoseTarget != null && directPoseStartOffsets != null) {
-                            val clip = directPoseDragClip!!
-                            val target = directPoseTarget!!
-                            val startOffsets = directPoseStartOffsets!!
+                            val clip = directPoseDragClip ?: return@detectDragGestures
+                            val target = directPoseTarget ?: return@detectDragGestures
+                            val startOffsets = directPoseStartOffsets ?: return@detectDragGestures
                             val sx = (change.position.x / w).coerceIn(-0.15f, 1.15f)
                             val sy = (change.position.y / h).coerceIn(-0.15f, 1.15f)
                             val (wx, wy) = IkRigSolver.screenNormToWorldNorm(sx, sy, dragCameraSnapshot, w, h)
@@ -475,7 +481,7 @@ fun EditorCanvas(
                     onDragEnd = {
                         if (latestDrawingMode) {
                             if (liveStrokePoints.size >= 2) {
-                                onFinishStroke(liveStrokePoints.toList())
+                                latestOnFinishStroke(liveStrokePoints.toList())
                             }
                             liveStrokePoints.clear()
                             liveStrokePath.reset()
@@ -512,7 +518,7 @@ fun EditorCanvas(
                             gesturePreviewState.value = StageGesturePreview()
 
                             if (finishedCamBox != null) {
-                                onDragStateChanged(false)
+                                latestOnDragStateChanged(false)
                                 latestOnCommitCameraBoxTransform(
                                     finishedCamBox.id,
                                     finishedCamBox.centerX,
@@ -521,16 +527,16 @@ fun EditorCanvas(
                                     finishedCamBox.rotation
                                 )
                             } else if (hadCamBoxDrag) {
-                                onDragStateChanged(false)
+                                latestOnDragStateChanged(false)
                             } else if (finishedCam) {
-                                onDragStateChanged(false)
-                                onCommitCameraPan(preview.cameraDeltaX, preview.cameraDeltaY)
+                                latestOnDragStateChanged(false)
+                                latestOnCommitCameraPan(preview.cameraDeltaX, preview.cameraDeltaY)
                             } else if (finishedIkClipId != null && finishedIkOffsets != null) {
-                                onDragStateChanged(false)
-                                onCommitIkPose(finishedIkClipId, finishedIkOffsets)
+                                latestOnDragStateChanged(false)
+                                latestOnCommitIkPose(finishedIkClipId, finishedIkOffsets)
                             } else if (finishedDragClipId != null) {
-                                onDragStateChanged(false)
-                                onCommitClipTranslation(finishedDragClipId, preview.clipDeltaX, preview.clipDeltaY)
+                                latestOnDragStateChanged(false)
+                                latestOnCommitClipTranslation(finishedDragClipId, preview.clipDeltaX, preview.clipDeltaY)
                             }
                         }
                     },
@@ -559,7 +565,7 @@ fun EditorCanvas(
                         smoothVelX = 0f
                         smoothVelY = 0f
                         gesturePreviewState.value = StageGesturePreview()
-                        onDragStateChanged(false)
+                        latestOnDragStateChanged(false)
                     }
                 )
             }
@@ -570,7 +576,7 @@ fun EditorCanvas(
         val bmpTick = bitmapVersionState.value
         if (bmpTick < 0) return@Canvas
         val preview = gesturePreviewState.value
-        val bonePreview = liveBonePoseState?.readActivePreview()
+        val bonePreview = if (!isPlaying) liveBonePoseState?.readActivePreview() else null
         val effectivePreview = when {
             preview.isActive -> preview
             bonePreview != null -> bonePreview

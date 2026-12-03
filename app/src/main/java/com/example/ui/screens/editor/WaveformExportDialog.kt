@@ -274,7 +274,7 @@ fun WaveformExportDialog(
                     )
                 }
 
-                if (statusMessage != null) {
+                statusMessage?.let { msg ->
                     Surface(
                         color = EmeraldLayer.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(8.dp),
@@ -282,7 +282,7 @@ fun WaveformExportDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = statusMessage!!,
+                            text = msg,
                             fontSize = 11.5.sp,
                             color = StudioTextPrimary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)

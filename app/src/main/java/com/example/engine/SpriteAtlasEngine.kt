@@ -33,13 +33,17 @@ object SpriteAtlasEngine {
         }
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
+            isSubpixelText = true
         }
+        val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val pivotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val pivotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = Color.WHITE
         }
         val rect = RectF()
+        val pillRect = RectF()
+        val path = Path()
     }
 
     private val overlayScratchLocal = ThreadLocal.withInitial { OverlayScratch() }
@@ -264,8 +268,51 @@ object SpriteAtlasEngine {
     }
 
     /**
-     * Draws the procedural BG reference character guide sheet inside each slot so artists can align
-     * heads, facial parts, limbs, and hands accurately inside the Atlas Editor.
+     * Human-readable compact atlas slot names for crisp on-sheet display.
+     * Narrow limb slots use a newline split so text remains large and legible even in split-screen mode.
+     */
+    fun atlasDisplayName(slot: AtlasPartSlot): String = when (slot) {
+        AtlasPartSlot.HEAD -> "Head"
+        AtlasPartSlot.HAIR_FRONT -> "Hair Front"
+        AtlasPartSlot.HAIR_BACK -> "Hair Back"
+        AtlasPartSlot.CHEST_BODY -> "Torso / Body"
+        AtlasPartSlot.EYE_WHITE -> "Eye White"
+        AtlasPartSlot.EYEBALL -> "Pupil"
+        AtlasPartSlot.EYELID -> "Eyelid"
+        AtlasPartSlot.BROW_IDLE -> "Brow Idle"
+        AtlasPartSlot.BROW_HAPPY -> "Brow Happy"
+        AtlasPartSlot.BROW_ANGRY -> "Brow Angry"
+        AtlasPartSlot.BROW_SCARED -> "Brow Fear"
+        AtlasPartSlot.LIP_IDLE -> "Mouth Idle"
+        AtlasPartSlot.LIP_HAPPY -> "Smile"
+        AtlasPartSlot.LIP_SCARED -> "Mouth Fear"
+        AtlasPartSlot.LIP_ANGRY -> "Mouth Angry"
+        AtlasPartSlot.LIP_SHOCKED -> "Mouth O"
+        AtlasPartSlot.ACCESSORY -> "Accessory"
+        AtlasPartSlot.L_UPPER_ARM -> "L Upper\nArm"
+        AtlasPartSlot.L_LOWER_ARM -> "L Lower\nArm"
+        AtlasPartSlot.R_UPPER_ARM -> "R Upper\nArm"
+        AtlasPartSlot.R_LOWER_ARM -> "R Lower\nArm"
+        AtlasPartSlot.L_UPPER_LEG -> "L Upper\nLeg"
+        AtlasPartSlot.L_LOWER_LEG -> "L Lower\nLeg"
+        AtlasPartSlot.R_UPPER_LEG -> "R Upper\nLeg"
+        AtlasPartSlot.R_LOWER_LEG -> "R Lower\nLeg"
+        AtlasPartSlot.HAND_OPEN -> "Open Hand"
+        AtlasPartSlot.HAND_FIST -> "Fist Hand"
+        AtlasPartSlot.HAND_POINT -> "Point Hand"
+        AtlasPartSlot.PROP_HAND_L -> "L Prop Hand"
+        AtlasPartSlot.PROP_HAND_R -> "R Prop Hand"
+        AtlasPartSlot.NECK -> "Neck"
+        AtlasPartSlot.EAR -> "Ear"
+        AtlasPartSlot.ACCESSORY_BODY -> "Body Acc"
+        AtlasPartSlot.R_FOOT -> "R Shoe"
+        AtlasPartSlot.L_FOOT -> "L Shoe"
+        AtlasPartSlot.L_HAND_OPEN -> "L Open Hand"
+    }
+
+    /**
+     * Draws sculpted anatomical BG reference silhouettes inside each slot so artists can align
+     * heads, hair, facial expressions, tapered limbs, hands, and shoes accurately inside the Atlas Editor.
      */
     fun drawReferenceGuideSheet(
         canvas: Canvas,
@@ -278,22 +325,33 @@ object SpriteAtlasEngine {
         val fill = scratch.fill
         val stroke = scratch.stroke
         val rect = scratch.rect
-        stroke.strokeWidth = (min(width, height) * 0.0028f).coerceAtLeast(1.4f)
-        stroke.color = 0x5594A3B8
+        val p = scratch.path
+        val minDim = min(width, height).coerceAtLeast(1f)
+        val baseStrokeW = (minDim * 0.0024f).coerceAtLeast(1.3f)
+        stroke.strokeWidth = baseStrokeW
 
-        val skinGuide = 0x35F2C6A0
-        val suitGuide = 0x3538BDF8
-        val hairGuide = 0x35A78BFA
-        val accentGuide = 0x38F472B6
-        val legGuide = 0x3564748B
+        val skinFill = 0x3EF4C8A6
+        val skinStroke = 0x8A93C5FD.toInt()
+        val suitFill = 0x3E38BDF8
+        val suitStroke = 0x9438BDF8.toInt()
+        val hairFill = 0x448B5CF6
+        val hairStroke = 0x9AC4B5FD.toInt()
+        val accentFill = 0x42FB7185
+        val accentStroke = 0x98FDA4AF.toInt()
+        val legFill = 0x426366F1
+        val legStroke = 0x94A5B4FC.toInt()
+        val handFill = 0x422DD4BF
+        val handStroke = 0x985EEAD4.toInt()
+
         val xBias = when (pose) {
             AtlasPoseTemplate.FRONT -> 0f
-            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 0.08f
-            AtlasPoseTemplate.SIDE -> 0.14f
-            AtlasPoseTemplate.THREE_QUARTER_BACK -> -0.08f
+            AtlasPoseTemplate.THREE_QUARTER_FRONT -> 0.09f
+            AtlasPoseTemplate.SIDE -> 0.16f
+            AtlasPoseTemplate.THREE_QUARTER_BACK -> -0.09f
             AtlasPoseTemplate.BACK -> 0f
         }
         val isBackPose = pose == AtlasPoseTemplate.BACK || pose == AtlasPoseTemplate.THREE_QUARTER_BACK
+        val isSidePose = pose == AtlasPoseTemplate.SIDE
 
         for (slot in AtlasSchemaEngine.slotsForSchema(schema)) {
             val box = AtlasSchemaEngine.boxForSlot(slot, schema)
@@ -303,125 +361,406 @@ object SpriteAtlasEngine {
             val b = box.v1 * height
             val sw = r - l
             val sh = b - t
+            // Reserve top header band so slot label never overlaps silhouette
+            val headerReserve = (sh * 0.16f).coerceIn(minDim * 0.018f, minDim * 0.036f)
+            val artTop = t + headerReserve
+            val artH = (sh - headerReserve).coerceAtLeast(8f)
             val cx = l + sw * 0.5f
-            val cy = t + sh * 0.5f
+            val cy = artTop + artH * 0.52f
 
+            stroke.strokeWidth = baseStrokeW
             when (slot) {
                 AtlasPartSlot.HEAD -> {
-                    fill.color = if (isBackPose) hairGuide else skinGuide
-                    val rad = min(sw, sh) * 0.34f
-                    rect.set(cx - rad * 0.88f, cy - rad, cx + rad * 0.88f, cy + rad)
-                    canvas.drawOval(rect, fill)
-                    canvas.drawOval(rect, stroke)
+                    val rad = min(sw, artH) * 0.38f
+                    p.reset()
+                    if (isSidePose) {
+                        p.moveTo(cx - rad * 0.78f, cy - rad * 0.15f)
+                        p.cubicTo(cx - rad * 0.85f, cy - rad * 1.05f, cx + rad * 0.82f, cy - rad * 1.05f, cx + rad * 0.84f, cy - rad * 0.15f)
+                        p.lineTo(cx + rad * 1.02f, cy + rad * 0.12f) // nose
+                        p.lineTo(cx + rad * 0.84f, cy + rad * 0.25f)
+                        p.quadTo(cx + rad * 0.82f, cy + rad * 0.84f, cx + rad * 0.42f, cy + rad * 0.96f)
+                        p.quadTo(cx - rad * 0.40f, cy + rad * 0.98f, cx - rad * 0.72f, cy + rad * 0.44f)
+                        p.close()
+                    } else {
+                        p.moveTo(cx - rad * 0.88f, cy - rad * 0.16f)
+                        p.cubicTo(cx - rad * 0.92f, cy - rad * 1.05f, cx + rad * 0.92f, cy - rad * 1.05f, cx + rad * 0.88f, cy - rad * 0.16f)
+                        p.cubicTo(cx + rad * 0.84f, cy + rad * 0.44f, cx + rad * 0.56f, cy + rad * 0.86f, cx + sw * xBias * 0.25f, cy + rad * 0.98f)
+                        p.cubicTo(cx - rad * 0.56f, cy + rad * 0.86f, cx - rad * 0.84f, cy + rad * 0.44f, cx - rad * 0.88f, cy - rad * 0.16f)
+                        p.close()
+                    }
+                    fill.color = if (isBackPose) hairFill else skinFill
+                    stroke.color = if (isBackPose) hairStroke else skinStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                    if (!isSidePose) {
+                        // Ears
+                        rect.set(cx - rad * 1.04f, cy - rad * 0.18f, cx - rad * 0.80f, cy + rad * 0.30f)
+                        canvas.drawOval(rect, fill)
+                        canvas.drawOval(rect, stroke)
+                        rect.set(cx + rad * 0.80f, cy - rad * 0.18f, cx + rad * 1.04f, cy + rad * 0.30f)
+                        canvas.drawOval(rect, fill)
+                        canvas.drawOval(rect, stroke)
+                    }
                     if (!isBackPose) {
-                        canvas.drawLine(cx + sw * xBias, cy - rad * 0.9f, cx + sw * xBias, cy + rad * 0.9f, stroke)
+                        stroke.color = 0x5593C5FD
+                        stroke.strokeWidth = baseStrokeW * 0.75f
+                        val fx = cx + sw * xBias
+                        canvas.drawLine(fx, cy - rad * 0.86f, fx, cy + rad * 0.88f, stroke)
+                        canvas.drawLine(cx - rad * 0.76f, cy + rad * 0.04f, cx + rad * 0.76f, cy + rad * 0.04f, stroke)
                     }
                 }
                 AtlasPartSlot.NECK -> {
-                    fill.color = skinGuide
-                    rect.set(cx - sw * 0.28f, t + sh * 0.14f, cx + sw * 0.28f, b - sh * 0.14f)
-                    canvas.drawRoundRect(rect, sw * 0.18f, sw * 0.18f, fill)
-                    canvas.drawRoundRect(rect, sw * 0.18f, sw * 0.18f, stroke)
+                    p.reset()
+                    p.moveTo(cx - sw * 0.22f, artTop + artH * 0.10f)
+                    p.lineTo(cx + sw * 0.22f, artTop + artH * 0.10f)
+                    p.quadTo(cx + sw * 0.28f, cy + artH * 0.12f, cx + sw * 0.36f, b - artH * 0.12f)
+                    p.quadTo(cx, b - artH * 0.02f, cx - sw * 0.36f, b - artH * 0.12f)
+                    p.quadTo(cx - sw * 0.28f, cy + artH * 0.12f, cx - sw * 0.22f, artTop + artH * 0.10f)
+                    p.close()
+                    fill.color = skinFill
+                    stroke.color = skinStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.EAR -> {
-                    fill.color = skinGuide
-                    val rad = min(sw, sh) * 0.30f
+                    val rad = min(sw, artH) * 0.34f
                     rect.set(cx - rad * 0.72f, cy - rad, cx + rad * 0.72f, cy + rad)
+                    fill.color = skinFill
+                    stroke.color = skinStroke
                     canvas.drawOval(rect, fill)
                     canvas.drawOval(rect, stroke)
+                    rect.set(cx - rad * 0.38f, cy - rad * 0.55f, cx + rad * 0.32f, cy + rad * 0.45f)
+                    canvas.drawArc(rect, 110f, 200f, false, stroke)
                 }
                 AtlasPartSlot.HAIR_FRONT -> {
-                    fill.color = hairGuide
-                    val rad = min(sw, sh) * 0.36f
-                    rect.set(cx - rad, cy - rad, cx + rad, cy + rad * 0.45f)
-                    canvas.drawArc(rect, 180f, 180f, true, fill)
-                    canvas.drawArc(rect, 180f, 180f, false, stroke)
+                    val rad = min(sw, artH) * 0.40f
+                    p.reset()
+                    p.moveTo(cx - rad * 0.98f, cy + rad * 0.22f)
+                    p.cubicTo(cx - rad * 1.05f, cy - rad * 0.95f, cx + rad * 1.05f, cy - rad * 0.95f, cx + rad * 0.98f, cy + rad * 0.22f)
+                    // Swept layered anime bangs
+                    p.lineTo(cx + rad * 0.62f, cy - rad * 0.16f)
+                    p.lineTo(cx + rad * 0.40f, cy + rad * 0.24f)
+                    p.lineTo(cx + rad * 0.12f, cy - rad * 0.20f)
+                    p.lineTo(cx - rad * 0.15f, cy + rad * 0.30f)
+                    p.lineTo(cx - rad * 0.45f, cy - rad * 0.18f)
+                    p.lineTo(cx - rad * 0.68f, cy + rad * 0.18f)
+                    p.close()
+                    fill.color = hairFill
+                    stroke.color = hairStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.HAIR_BACK -> {
-                    fill.color = hairGuide
-                    val rad = min(sw, sh) * 0.37f
-                    rect.set(cx - rad, cy - rad * 0.85f, cx + rad, cy + rad * 0.95f)
-                    canvas.drawRoundRect(rect, rad * 0.6f, rad * 0.6f, fill)
-                    canvas.drawRoundRect(rect, rad * 0.6f, rad * 0.6f, stroke)
+                    val rad = min(sw, artH) * 0.40f
+                    p.reset()
+                    p.moveTo(cx - rad * 0.90f, cy - rad * 0.18f)
+                    p.cubicTo(cx - rad * 1.02f, cy - rad * 1.02f, cx + rad * 1.02f, cy - rad * 1.02f, cx + rad * 0.90f, cy - rad * 0.18f)
+                    p.cubicTo(cx + rad * 1.05f, cy + rad * 0.38f, cx + rad * 0.92f, cy + rad * 0.86f, cx + rad * 0.64f, cy + rad * 0.94f)
+                    p.lineTo(cx + rad * 0.38f, cy + rad * 0.72f)
+                    p.quadTo(cx, cy + rad * 0.96f, cx - rad * 0.38f, cy + rad * 0.72f)
+                    p.lineTo(cx - rad * 0.64f, cy + rad * 0.94f)
+                    p.cubicTo(cx - rad * 0.92f, cy + rad * 0.86f, cx - rad * 1.05f, cy + rad * 0.38f, cx - rad * 0.90f, cy - rad * 0.18f)
+                    p.close()
+                    fill.color = hairFill
+                    stroke.color = hairStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.CHEST_BODY -> {
-                    fill.color = suitGuide
-                    val bodyW = if (pose == AtlasPoseTemplate.SIDE) sw * 0.42f else sw * 0.58f
-                    rect.set(cx - bodyW * 0.5f, t + sh * 0.16f, cx + bodyW * 0.5f, b - sh * 0.14f)
-                    canvas.drawRoundRect(rect, sw * 0.12f, sw * 0.12f, fill)
-                    canvas.drawRoundRect(rect, sw * 0.12f, sw * 0.12f, stroke)
+                    val halfShoulder = if (isSidePose) sw * 0.24f else sw * 0.35f
+                    val halfWaist = if (isSidePose) sw * 0.19f else sw * 0.25f
+                    val halfHip = if (isSidePose) sw * 0.23f else sw * 0.30f
+                    val topY = artTop + artH * 0.10f
+                    val waistY = artTop + artH * 0.66f
+                    val botY = b - artH * 0.10f
+                    p.reset()
+                    p.moveTo(cx - sw * 0.11f, topY)
+                    p.quadTo(cx, topY + artH * 0.10f, cx + sw * 0.11f, topY)
+                    p.quadTo(cx + halfShoulder * 1.05f, topY + artH * 0.04f, cx + halfShoulder, topY + artH * 0.22f)
+                    p.lineTo(cx + halfWaist, waistY)
+                    p.quadTo(cx + halfHip * 1.04f, waistY + artH * 0.14f, cx + halfHip, botY - artH * 0.04f)
+                    p.quadTo(cx, botY + artH * 0.05f, cx - halfHip, botY - artH * 0.04f)
+                    p.quadTo(cx - halfHip * 1.04f, waistY + artH * 0.14f, cx - halfWaist, waistY)
+                    p.lineTo(cx - halfShoulder, topY + artH * 0.22f)
+                    p.quadTo(cx - halfShoulder * 1.05f, topY + artH * 0.04f, cx - sw * 0.11f, topY)
+                    p.close()
+                    fill.color = suitFill
+                    stroke.color = suitStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                    // Center seam & waist belt
+                    stroke.color = 0x6693C5FD
+                    stroke.strokeWidth = baseStrokeW * 0.75f
+                    canvas.drawLine(cx, topY + artH * 0.10f, cx, waistY, stroke)
+                    canvas.drawLine(cx - halfWaist, waistY, cx + halfWaist, waistY, stroke)
                 }
                 AtlasPartSlot.EYE_WHITE -> {
-                    fill.color = 0x35FFFFFF
-                    rect.set(cx - sw * 0.32f, cy - sh * 0.24f, cx + sw * 0.32f, cy + sh * 0.24f)
-                    canvas.drawOval(rect, fill)
-                    canvas.drawOval(rect, stroke)
+                    val rx = sw * 0.34f
+                    val ry = artH * 0.30f
+                    p.reset()
+                    p.moveTo(cx - rx, cy)
+                    p.quadTo(cx, cy - ry * 1.45f, cx + rx, cy)
+                    p.quadTo(cx, cy + ry * 1.25f, cx - rx, cy)
+                    p.close()
+                    fill.color = 0x52F8FAFC
+                    stroke.color = 0xAAFFFFFF.toInt()
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.EYEBALL -> {
-                    fill.color = 0x5522D3EE
-                    val rad = min(sw, sh) * 0.25f
+                    val rad = min(sw, artH) * 0.32f
+                    fill.color = 0x6622D3EE
+                    stroke.color = 0xCC67E8F9.toInt()
                     canvas.drawCircle(cx, cy, rad, fill)
                     canvas.drawCircle(cx, cy, rad, stroke)
+                    fill.color = 0xCC0F172A.toInt()
+                    canvas.drawCircle(cx, cy, rad * 0.52f, fill)
+                    fill.color = 0xE6FFFFFF.toInt()
+                    canvas.drawCircle(cx - rad * 0.28f, cy - rad * 0.28f, rad * 0.22f, fill)
                 }
                 AtlasPartSlot.EYELID -> {
-                    rect.set(cx - sw * 0.32f, cy - sh * 0.22f, cx + sw * 0.32f, cy + sh * 0.22f)
-                    canvas.drawArc(rect, 190f, 160f, false, stroke)
+                    val rx = sw * 0.34f
+                    val ry = artH * 0.28f
+                    stroke.color = 0xCCF472B6.toInt()
+                    stroke.strokeWidth = baseStrokeW * 1.6f
+                    rect.set(cx - rx, cy - ry, cx + rx, cy + ry)
+                    canvas.drawArc(rect, 195f, 150f, false, stroke)
+                    stroke.strokeWidth = baseStrokeW * 0.8f
+                    rect.set(cx - rx * 0.8f, cy - ry * 1.35f, cx + rx * 0.8f, cy + ry * 0.65f)
+                    canvas.drawArc(rect, 205f, 130f, false, stroke)
                 }
                 AtlasPartSlot.BROW_IDLE, AtlasPartSlot.BROW_HAPPY, AtlasPartSlot.BROW_ANGRY, AtlasPartSlot.BROW_SCARED -> {
-                    val slope = when (slot) {
-                        AtlasPartSlot.BROW_ANGRY -> sh * 0.12f
-                        AtlasPartSlot.BROW_SCARED -> -sh * 0.12f
-                        else -> 0f
+                    val rx = sw * 0.33f
+                    val ry = artH * 0.22f
+                    stroke.color = ProceduralRigRenderer.parseColorSafe(slot.guideColorHex, 0xFFFBBF24.toInt())
+                    stroke.strokeWidth = baseStrokeW * 1.7f
+                    p.reset()
+                    when (slot) {
+                        AtlasPartSlot.BROW_HAPPY -> {
+                            p.moveTo(cx - rx, cy + ry * 0.4f)
+                            p.quadTo(cx, cy - ry * 1.1f, cx + rx, cy + ry * 0.4f)
+                        }
+                        AtlasPartSlot.BROW_ANGRY -> {
+                            p.moveTo(cx - rx, cy - ry * 0.6f)
+                            p.lineTo(cx + rx, cy + ry * 0.8f)
+                        }
+                        AtlasPartSlot.BROW_SCARED -> {
+                            p.moveTo(cx - rx, cy + ry * 0.7f)
+                            p.quadTo(cx, cy - ry * 0.3f, cx + rx, cy - ry * 0.7f)
+                        }
+                        else -> {
+                            p.moveTo(cx - rx, cy + ry * 0.1f)
+                            p.quadTo(cx, cy - ry * 0.45f, cx + rx, cy + ry * 0.1f)
+                        }
                     }
-                    canvas.drawLine(cx - sw * 0.32f, cy - slope, cx + sw * 0.32f, cy + slope, stroke)
+                    canvas.drawPath(p, stroke)
                 }
-                AtlasPartSlot.LIP_IDLE, AtlasPartSlot.LIP_HAPPY, AtlasPartSlot.LIP_SCARED, AtlasPartSlot.LIP_ANGRY, AtlasPartSlot.LIP_SHOCKED -> {
-                    fill.color = accentGuide
-                    val mh = if (slot == AtlasPartSlot.LIP_SHOCKED || slot == AtlasPartSlot.LIP_HAPPY) sh * 0.26f else sh * 0.14f
-                    rect.set(cx - sw * 0.28f, cy - mh, cx + sw * 0.28f, cy + mh)
-                    canvas.drawOval(rect, fill)
-                    canvas.drawOval(rect, stroke)
+                AtlasPartSlot.LIP_IDLE, AtlasPartSlot.LIP_HAPPY, AtlasPartSlot.LIP_SCARED,
+                AtlasPartSlot.LIP_ANGRY, AtlasPartSlot.LIP_SHOCKED -> {
+                    val rx = sw * 0.30f
+                    val ry = artH * 0.28f
+                    fill.color = accentFill
+                    stroke.color = accentStroke
+                    stroke.strokeWidth = baseStrokeW * 1.25f
+                    p.reset()
+                    when (slot) {
+                        AtlasPartSlot.LIP_HAPPY -> {
+                            // Wide laughing D-smile
+                            p.moveTo(cx - rx, cy - ry * 0.35f)
+                            p.quadTo(cx, cy - ry * 0.10f, cx + rx, cy - ry * 0.35f)
+                            p.quadTo(cx, cy + ry * 1.45f, cx - rx, cy - ry * 0.35f)
+                            p.close()
+                            canvas.drawPath(p, fill)
+                            canvas.drawPath(p, stroke)
+                        }
+                        AtlasPartSlot.LIP_SHOCKED -> {
+                            rect.set(cx - rx * 0.56f, cy - ry * 0.95f, cx + rx * 0.56f, cy + ry * 0.95f)
+                            canvas.drawOval(rect, fill)
+                            canvas.drawOval(rect, stroke)
+                        }
+                        AtlasPartSlot.LIP_ANGRY -> {
+                            p.moveTo(cx - rx * 0.9f, cy + ry * 0.45f)
+                            p.quadTo(cx, cy - ry * 0.95f, cx + rx * 0.9f, cy + ry * 0.45f)
+                            p.quadTo(cx, cy + ry * 0.15f, cx - rx * 0.9f, cy + ry * 0.45f)
+                            p.close()
+                            canvas.drawPath(p, fill)
+                            canvas.drawPath(p, stroke)
+                        }
+                        AtlasPartSlot.LIP_SCARED -> {
+                            p.moveTo(cx - rx * 0.85f, cy + ry * 0.3f)
+                            p.cubicTo(cx - rx * 0.3f, cy - ry * 0.6f, cx + rx * 0.3f, cy + ry * 0.6f, cx + rx * 0.85f, cy - ry * 0.1f)
+                            canvas.drawPath(p, stroke)
+                        }
+                        else -> {
+                            p.moveTo(cx - rx * 0.82f, cy - ry * 0.15f)
+                            p.quadTo(cx, cy + ry * 0.85f, cx + rx * 0.82f, cy - ry * 0.15f)
+                            canvas.drawPath(p, stroke)
+                        }
+                    }
                 }
-                AtlasPartSlot.ACCESSORY, AtlasPartSlot.ACCESSORY_BODY -> {
-                    fill.color = 0x35FACC15
-                    rect.set(cx - sw * 0.34f, cy - sh * 0.26f, cx + sw * 0.34f, cy + sh * 0.26f)
-                    canvas.drawRoundRect(rect, 10f, 10f, fill)
-                    canvas.drawRoundRect(rect, 10f, 10f, stroke)
+                AtlasPartSlot.ACCESSORY -> {
+                    // Stylized glasses silhouette
+                    val lensW = sw * 0.24f
+                    val lensH = artH * 0.30f
+                    fill.color = 0x3EFACC15
+                    stroke.color = 0xB8FDE047.toInt()
+                    rect.set(cx - lensW * 1.45f, cy - lensH, cx - lensW * 0.22f, cy + lensH)
+                    canvas.drawRoundRect(rect, lensH * 0.45f, lensH * 0.45f, fill)
+                    canvas.drawRoundRect(rect, lensH * 0.45f, lensH * 0.45f, stroke)
+                    rect.set(cx + lensW * 0.22f, cy - lensH, cx + lensW * 1.45f, cy + lensH)
+                    canvas.drawRoundRect(rect, lensH * 0.45f, lensH * 0.45f, fill)
+                    canvas.drawRoundRect(rect, lensH * 0.45f, lensH * 0.45f, stroke)
+                    canvas.drawLine(cx - lensW * 0.22f, cy, cx + lensW * 0.22f, cy, stroke)
+                }
+                AtlasPartSlot.ACCESSORY_BODY -> {
+                    // Flowing scarf / collar silhouette
+                    p.reset()
+                    p.moveTo(cx - sw * 0.34f, cy - artH * 0.22f)
+                    p.quadTo(cx, cy + artH * 0.08f, cx + sw * 0.34f, cy - artH * 0.22f)
+                    p.lineTo(cx + sw * 0.30f, cy + artH * 0.28f)
+                    p.quadTo(cx, cy + artH * 0.42f, cx - sw * 0.30f, cy + artH * 0.28f)
+                    p.close()
+                    fill.color = 0x3EFBBF24
+                    stroke.color = 0xB8FCD34D.toInt()
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.L_UPPER_ARM, AtlasPartSlot.L_LOWER_ARM,
                 AtlasPartSlot.R_UPPER_ARM, AtlasPartSlot.R_LOWER_ARM -> {
-                    fill.color = if (slot.name.contains("UPPER")) suitGuide else skinGuide
-                    rect.set(cx - sw * 0.28f, t + sh * 0.10f, cx + sw * 0.28f, b - sh * 0.10f)
-                    canvas.drawRoundRect(rect, sw * 0.25f, sw * 0.25f, fill)
-                    canvas.drawRoundRect(rect, sw * 0.25f, sw * 0.25f, stroke)
+                    val isUpper = slot.name.contains("UPPER")
+                    val topHalf = sw * (if (isUpper) 0.29f else 0.25f)
+                    val botHalf = sw * (if (isUpper) 0.22f else 0.17f)
+                    val topY = artTop + artH * 0.12f
+                    val botY = b - artH * 0.10f
+                    p.reset()
+                    p.moveTo(cx - topHalf, topY + topHalf * 0.5f)
+                    p.cubicTo(cx - topHalf, topY - topHalf * 0.45f, cx + topHalf, topY - topHalf * 0.45f, cx + topHalf, topY + topHalf * 0.5f)
+                    p.lineTo(cx + botHalf, botY - botHalf * 0.4f)
+                    p.cubicTo(cx + botHalf, botY + botHalf * 0.55f, cx - botHalf, botY + botHalf * 0.55f, cx - botHalf, botY - botHalf * 0.4f)
+                    p.close()
+                    fill.color = if (isUpper) suitFill else skinFill
+                    stroke.color = if (isUpper) suitStroke else skinStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                    if (isUpper) {
+                        val cuffY = topY + (botY - topY) * 0.72f
+                        canvas.drawLine(cx - botHalf * 1.05f, cuffY, cx + botHalf * 1.05f, cuffY, stroke)
+                    }
                 }
                 AtlasPartSlot.L_UPPER_LEG, AtlasPartSlot.L_LOWER_LEG,
                 AtlasPartSlot.R_UPPER_LEG, AtlasPartSlot.R_LOWER_LEG -> {
-                    fill.color = legGuide
-                    rect.set(cx - sw * 0.30f, t + sh * 0.10f, cx + sw * 0.30f, b - sh * 0.10f)
-                    canvas.drawRoundRect(rect, sw * 0.24f, sw * 0.24f, fill)
-                    canvas.drawRoundRect(rect, sw * 0.24f, sw * 0.24f, stroke)
+                    val isUpper = slot.name.contains("UPPER")
+                    val topHalf = sw * (if (isUpper) 0.31f else 0.26f)
+                    val botHalf = sw * (if (isUpper) 0.23f else 0.18f)
+                    val topY = artTop + artH * 0.10f
+                    val botY = b - artH * 0.10f
+                    p.reset()
+                    p.moveTo(cx - topHalf, topY + topHalf * 0.45f)
+                    p.cubicTo(cx - topHalf, topY - topHalf * 0.4f, cx + topHalf, topY - topHalf * 0.4f, cx + topHalf, topY + topHalf * 0.45f)
+                    p.cubicTo(cx + topHalf * 1.04f, cy, cx + botHalf * 1.08f, botY - artH * 0.22f, cx + botHalf, botY - botHalf * 0.4f)
+                    p.cubicTo(cx + botHalf, botY + botHalf * 0.55f, cx - botHalf, botY + botHalf * 0.55f, cx - botHalf, botY - botHalf * 0.4f)
+                    p.cubicTo(cx - botHalf * 1.08f, botY - artH * 0.22f, cx - topHalf * 1.04f, cy, cx - topHalf, topY + topHalf * 0.45f)
+                    p.close()
+                    fill.color = legFill
+                    stroke.color = legStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.R_FOOT, AtlasPartSlot.L_FOOT -> {
-                    fill.color = accentGuide
-                    rect.set(cx - sw * 0.36f, cy - sh * 0.20f, cx + sw * 0.36f, cy + sh * 0.22f)
-                    canvas.drawRoundRect(rect, sh * 0.16f, sh * 0.16f, fill)
-                    canvas.drawRoundRect(rect, sh * 0.16f, sh * 0.16f, stroke)
+                    val rw = sw * 0.36f
+                    val rh = artH * 0.26f
+                    p.reset()
+                    p.moveTo(cx - rw * 0.72f, cy - rh)
+                    p.lineTo(cx + rw * 0.18f, cy - rh)
+                    p.cubicTo(cx + rw * 0.52f, cy - rh * 0.2f, cx + rw * 1.05f, cy, cx + rw, cy + rh * 0.65f)
+                    p.quadTo(cx + rw * 0.95f, cy + rh, cx + rw * 0.55f, cy + rh)
+                    p.lineTo(cx - rw * 0.76f, cy + rh)
+                    p.quadTo(cx - rw * 0.96f, cy + rh * 0.9f, cx - rw * 0.92f, cy + rh * 0.1f)
+                    p.close()
+                    fill.color = suitFill
+                    stroke.color = suitStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                    canvas.drawLine(cx - rw * 0.85f, cy + rh * 0.66f, cx + rw * 0.94f, cy + rh * 0.66f, stroke)
                 }
-                AtlasPartSlot.HAND_OPEN, AtlasPartSlot.L_HAND_OPEN, AtlasPartSlot.HAND_FIST, AtlasPartSlot.HAND_POINT,
+                AtlasPartSlot.HAND_OPEN, AtlasPartSlot.L_HAND_OPEN -> {
+                    val rH = min(sw, artH) * 0.36f
+                    p.reset()
+                    p.moveTo(cx - rH * 0.55f, cy - rH * 0.75f)
+                    p.lineTo(cx + rH * 0.55f, cy - rH * 0.75f)
+                    // Thumb
+                    p.quadTo(cx + rH * 1.15f, cy - rH * 0.40f, cx + rH * 0.98f, cy + rH * 0.08f)
+                    p.quadTo(cx + rH * 0.82f, cy + rH * 0.30f, cx + rH * 0.58f, cy + rH * 0.16f)
+                    // Spread fingers fan
+                    p.lineTo(cx + rH * 0.52f, cy + rH * 0.86f)
+                    p.quadTo(cx + rH * 0.24f, cy + rH * 0.98f, cx + rH * 0.14f, cy + rH * 0.52f)
+                    p.lineTo(cx - rH * 0.04f, cy + rH * 0.96f)
+                    p.quadTo(cx - rH * 0.34f, cy + rH * 0.96f, cx - rH * 0.34f, cy + rH * 0.48f)
+                    p.lineTo(cx - rH * 0.62f, cy + rH * 0.74f)
+                    p.quadTo(cx - rH * 0.92f, cy + rH * 0.48f, cx - rH * 0.55f, cy - rH * 0.75f)
+                    p.close()
+                    fill.color = handFill
+                    stroke.color = handStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                }
+                AtlasPartSlot.HAND_FIST -> {
+                    val rH = min(sw, artH) * 0.34f
+                    p.reset()
+                    p.moveTo(cx - rH * 0.62f, cy - rH * 0.65f)
+                    p.lineTo(cx + rH * 0.65f, cy - rH * 0.65f)
+                    p.quadTo(cx + rH * 0.96f, cy - rH * 0.05f, cx + rH * 0.74f, cy + rH * 0.68f)
+                    p.quadTo(cx, cy + rH * 0.96f, cx - rH * 0.72f, cy + rH * 0.68f)
+                    p.quadTo(cx - rH * 0.94f, cy + rH * 0.05f, cx - rH * 0.62f, cy - rH * 0.65f)
+                    p.close()
+                    fill.color = handFill
+                    stroke.color = handStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                    // Knuckle fold line
+                    canvas.drawLine(cx - rH * 0.48f, cy + rH * 0.20f, cx + rH * 0.52f, cy + rH * 0.20f, stroke)
+                }
+                AtlasPartSlot.HAND_POINT -> {
+                    val rH = min(sw, artH) * 0.36f
+                    p.reset()
+                    p.moveTo(cx - rH * 0.50f, cy - rH * 0.75f)
+                    p.lineTo(cx + rH * 0.52f, cy - rH * 0.75f)
+                    p.lineTo(cx + rH * 0.78f, cy - rH * 0.08f)
+                    p.lineTo(cx + rH * 0.30f, cy + rH * 0.14f)
+                    p.lineTo(cx + rH * 0.24f, cy + rH * 0.96f)
+                    p.quadTo(cx, cy + rH * 1.08f, cx - rH * 0.20f, cy + rH * 0.92f)
+                    p.lineTo(cx - rH * 0.22f, cy + rH * 0.22f)
+                    p.quadTo(cx - rH * 0.84f, cy + rH * 0.16f, cx - rH * 0.78f, cy - rH * 0.24f)
+                    p.close()
+                    fill.color = handFill
+                    stroke.color = handStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                }
                 AtlasPartSlot.PROP_HAND_L, AtlasPartSlot.PROP_HAND_R -> {
-                    fill.color = skinGuide
-                    val rHand = min(sw, sh) * 0.30f
-                    canvas.drawCircle(cx, cy + rHand * 0.1f, rHand, fill)
-                    canvas.drawCircle(cx, cy + rHand * 0.1f, rHand, stroke)
+                    val rH = min(sw, artH) * 0.35f
+                    p.reset()
+                    p.moveTo(cx - rH * 0.58f, cy - rH * 0.72f)
+                    p.lineTo(cx + rH * 0.58f, cy - rH * 0.72f)
+                    p.quadTo(cx + rH * 0.95f, cy, cx + rH * 0.62f, cy + rH * 0.72f)
+                    p.quadTo(cx, cy + rH * 0.92f, cx - rH * 0.62f, cy + rH * 0.72f)
+                    p.quadTo(cx - rH * 0.95f, cy, cx - rH * 0.58f, cy - rH * 0.72f)
+                    p.close()
+                    fill.color = handFill
+                    stroke.color = handStroke
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, stroke)
+                    // Prop grip socket ring
+                    canvas.drawCircle(cx, cy + rH * 0.10f, rH * 0.32f, stroke)
                 }
             }
         }
     }
 
     /**
-     * Draws color-coded slot boxes, short slot codes, and joint/pivot alignment dots when Chart is ON.
-     * Zero per-frame Paint, Typeface, or RectF allocations.
+     * Draws color-coded slot boxes, high-contrast auto-fitted readable body part name headers,
+     * selected-slot focus brackets, and joint/pivot alignment crosshairs when Chart is ON.
+     * Zero per-frame Paint, Typeface, Path, or RectF allocations.
      */
     fun drawAtlasChartOverlay(
         canvas: Canvas,
@@ -436,17 +775,20 @@ object SpriteAtlasEngine {
         val scratch = overlayScratchLocal.get()!!
         val borderPaint = scratch.stroke
         val fillPaint = scratch.fill
+        val badgePaint = scratch.badgeFill
         val textPaint = scratch.text
         val pivotPaint = scratch.pivotFill
         val pivotRing = scratch.pivotRing
         val rect = scratch.rect
+        val pillRect = scratch.pillRect
 
-        textPaint.textSize = (minDim * 0.017f).coerceIn(9f, 22f)
-        pivotRing.strokeWidth = (minDim * 0.0022f).coerceAtLeast(1.2f)
-        val dotR = (minDim * 0.0055f).coerceIn(3f, 7f)
-        val cross = dotR * 1.9f
-        val selBorderW = (minDim * 0.0045f).coerceAtLeast(2.4f)
-        val normBorderW = (minDim * 0.0020f).coerceAtLeast(1.1f)
+        pivotRing.strokeWidth = (minDim * 0.0020f).coerceAtLeast(1.1f)
+        val dotR = (minDim * 0.0052f).coerceIn(3.0f, 6.8f)
+        val cross = dotR * 1.85f
+        val selBorderW = (minDim * 0.0044f).coerceAtLeast(2.6f)
+        val normBorderW = (minDim * 0.0018f).coerceAtLeast(1.0f)
+        val cornerR = (minDim * 0.0055f).coerceIn(3f, 8f)
+        val hasSelection = selectedSlot != null
 
         for (slot in AtlasSchemaEngine.slotsForSchema(schema)) {
             val isSelected = slot == selectedSlot
@@ -454,27 +796,92 @@ object SpriteAtlasEngine {
             val color = ProceduralRigRenderer.parseColorSafe(slot.guideColorHex, 0xFF38BDF8.toInt())
             val box = AtlasSchemaEngine.boxForSlot(slot, schema, customBoxes)
             rect.set(box.u0 * width, box.v0 * height, box.u1 * width, box.v1 * height)
+            val sw = rect.width()
+            val sh = rect.height()
 
             val rC = Color.red(color)
             val gC = Color.green(color)
             val bC = Color.blue(color)
-            fillPaint.color = Color.argb(if (isSelected) 48 else if (isLoaded) 18 else 24, rC, gC, bC)
-            canvas.drawRect(rect, fillPaint)
 
-            borderPaint.color = if (isSelected) Color.WHITE else Color.argb(215, rC, gC, bC)
+            // Subtle slot tint (dims unselected slightly so the active slot pops cleanly)
+            val fillAlpha = when {
+                isSelected -> 46
+                isLoaded -> 16
+                hasSelection -> 14
+                else -> 22
+            }
+            fillPaint.color = Color.argb(fillAlpha, rC, gC, bC)
+            canvas.drawRoundRect(rect, cornerR, cornerR, fillPaint)
+
+            // Slot border
+            borderPaint.color = when {
+                isSelected -> 0xFF38BDF8.toInt()
+                hasSelection -> Color.argb(145, rC, gC, bC)
+                else -> Color.argb(200, rC, gC, bC)
+            }
             borderPaint.strokeWidth = if (isSelected) selBorderW else normBorderW
-            canvas.drawRect(rect, borderPaint)
+            canvas.drawRoundRect(rect, cornerR, cornerR, borderPaint)
 
-            textPaint.color = if (isSelected) Color.WHITE else color
-            canvas.drawText(slot.shortCode, rect.left + 4f, rect.top + textPaint.textSize + 2f, textPaint)
+            // High-Contrast Top Label Header Strip (auto-sized & 2-line aware for narrow limb slots!)
+            val displayLabel = atlasDisplayName(slot)
+            val lines = if (displayLabel.contains('\n')) displayLabel.split('\n') else listOf(displayLabel)
+            val padX = (sw * 0.06f).coerceIn(3.5f, 8f)
+            val availTextW = (sw - padX * 2f - 4f).coerceAtLeast(12f)
+            val baseSize = (minDim * (if (lines.size > 1) 0.0185f else 0.0205f)).coerceIn(11f, 26f)
+            var fittedSize = baseSize
+            textPaint.textSize = fittedSize
+            var maxLineW = 0f
+            for (line in lines) {
+                val lw = textPaint.measureText(line)
+                if (lw > maxLineW) maxLineW = lw
+            }
+            if (maxLineW > availTextW && maxLineW > 0.1f) {
+                fittedSize = (fittedSize * (availTextW / maxLineW)).coerceIn(8.5f, baseSize)
+                textPaint.textSize = fittedSize
+            }
+            val lineStep = fittedSize * 1.12f
+            val headerH = (lines.size * lineStep + fittedSize * 0.42f).coerceAtMost(sh * 0.42f)
 
-            val px = rect.left + rect.width() * slot.pivotU
-            val py = rect.top + rect.height() * slot.pivotV
+            pillRect.set(rect.left + 1f, rect.top + 1f, rect.right - 1f, rect.top + headerH)
+            badgePaint.color = if (isSelected) 0xF238BDF8.toInt() else 0xDC0A101B.toInt()
+            canvas.drawRoundRect(pillRect, cornerR * 0.8f, cornerR * 0.8f, badgePaint)
+
+            // Crisp left category color bar inside header strip (when not selected)
+            if (!isSelected) {
+                badgePaint.color = color
+                canvas.drawRect(rect.left + 1.5f, rect.top + 2.5f, rect.left + 4.5f, rect.top + headerH - 2f, badgePaint)
+            }
+
+            // Crisp bold label text (dark obsidian on glowing cyan when selected; bright white on dark pill normally!)
+            textPaint.color = if (isSelected) 0xFF07101C.toInt() else 0xFFF8FAFC.toInt()
+            val textX = rect.left + (if (isSelected) padX else padX + 2.5f)
+            var baselineY = rect.top + fittedSize * 1.02f
+            for (line in lines) {
+                canvas.drawText(line, textX, baselineY, textPaint)
+                baselineY += lineStep
+            }
+
+            // Pivot alignment crosshair (clamped cleanly below header strip so it never collides with text)
+            val px = rect.left + sw * slot.pivotU
+            val rawPy = rect.top + sh * slot.pivotV
+            val py = rawPy.coerceAtLeast(rect.top + headerH + dotR + 3f).coerceAtMost(rect.bottom - dotR - 2f)
             pivotPaint.color = if (isSelected) 0xFFFACC15.toInt() else color
             canvas.drawLine(px - cross, py, px + cross, py, pivotRing)
             canvas.drawLine(px, py - cross, px, py + cross, pivotRing)
             canvas.drawCircle(px, py, dotR, pivotPaint)
             canvas.drawCircle(px, py, dotR, pivotRing)
+
+            // Corner focus brackets on selected slot
+            if (isSelected) {
+                val brLen = (min(sw, sh) * 0.16f).coerceIn(8f, 22f)
+                borderPaint.color = Color.WHITE
+                borderPaint.strokeWidth = (selBorderW * 1.05f).coerceAtLeast(2.8f)
+                // Bottom-left & bottom-right corners (top already highlighted by glowing cyan header)
+                canvas.drawLine(rect.left, rect.bottom - brLen, rect.left, rect.bottom, borderPaint)
+                canvas.drawLine(rect.left, rect.bottom, rect.left + brLen, rect.bottom, borderPaint)
+                canvas.drawLine(rect.right - brLen, rect.bottom, rect.right, rect.bottom, borderPaint)
+                canvas.drawLine(rect.right, rect.bottom - brLen, rect.right, rect.bottom, borderPaint)
+            }
         }
     }
 

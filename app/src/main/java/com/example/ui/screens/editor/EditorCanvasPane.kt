@@ -1,5 +1,6 @@
 package com.example.ui.screens.editor
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -108,11 +109,19 @@ fun EditorCanvasPane(
     var isPoseDragMode by remember { mutableStateOf(false) }
     var poseDragHudText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(isPlaying, isDrawingMode, isCameraKeyMode, isIkPosingMode, isBonePoseMode) {
-        if (isPlaying || isDrawingMode || isCameraKeyMode || isIkPosingMode || isBonePoseMode) {
+    val selectedClip = remember(scene.clips, selectedClipId) { scene.clips.firstOrNull { it.id == selectedClipId } }
+    val isCharacterSelected = selectedClip?.characterId != null
+
+    LaunchedEffect(isPlaying, isDrawingMode, isCameraKeyMode, isIkPosingMode, isBonePoseMode, isCharacterSelected) {
+        if (isPlaying || isDrawingMode || isCameraKeyMode || isIkPosingMode || isBonePoseMode || !isCharacterSelected) {
             isPoseDragMode = false
             poseDragHudText = null
         }
+    }
+
+    BackHandler(enabled = isPoseDragMode) {
+        isPoseDragMode = false
+        poseDragHudText = null
     }
 
     // Local GPU-only pinch zoom & pan preview (zero Compose recompositions during pinch!)
@@ -131,8 +140,6 @@ fun EditorCanvasPane(
 
     val effectiveZoom = (canvasZoom * localPinchZoom).coerceIn(0.45f, 3.5f)
     val latestOnZoomBy by rememberUpdatedState(onZoomBy)
-
-    val selectedClip = remember(scene.clips, selectedClipId) { scene.clips.firstOrNull { it.id == selectedClipId } }
     val selectedEval = remember(selectedClip, currentFrame) {
         selectedClip?.let { KeyframeEvaluator.evaluate(it, currentFrame) }
     }
@@ -426,9 +433,9 @@ fun EditorCanvasPane(
                         }
                     }
                 }
-                if (poseDragHudText != null) {
+                poseDragHudText?.let { hudText ->
                     CanvasStatusPill(
-                        text = poseDragHudText!!,
+                        text = hudText,
                         accent = AmberKeyframe
                     )
                 }
