@@ -1040,7 +1040,12 @@ fun LiveRigPreviewPanel(
                     showJointDebugOverlay = activeShowGuides,
                     leftHandDeg = activeLeftHandDeg,
                     rightHandDeg = activeRightHandDeg,
-                    bypassFrontBackArmClamp = hasPoseTest
+                    bypassFrontBackArmClamp = if (liveSlices.isEmpty()) {
+                        liveRigState?.hasActivePoseTestState?.value
+                            ?: (activePoseOffsets.hasCustomOffsets || activeLeftHandDeg != 0f || activeRightHandDeg != 0f)
+                    } else {
+                        hasPoseTest
+                    }
                 )
                 nc.restore()
             }

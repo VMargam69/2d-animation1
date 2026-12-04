@@ -532,9 +532,87 @@ class ReferenceCharacterVisualMatchTest {
         outFile.parentFile.mkdirs()
         ImageIO.write(sheetOut, "png", outFile)
         println("WROTE COMPARISON SHEET: ${outFile.absolutePath}")
+
+        // Generate 3x Zoomed High-Res Facial Structure Comparison Sheet (all 5 heads side-by-side!)
+        val faceZoomW = 260
+        val faceZoomH = 260
+        val faceSheet = BufferedImage(faceZoomW * 5, faceZoomH * 3 + 32, BufferedImage.TYPE_INT_ARGB)
+        val fg = faceSheet.createGraphics()
+        fg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        fg.color = Color(0xD8DCE4)
+        fg.fillRect(0, 0, faceSheet.width, faceSheet.height)
+        for ((idx, box) in boxes.withIndex()) {
+            val sx0 = idx * tileW + (tileW * 0.20).toInt()
+            val sy0 = 32 + (tileH * 0.01).toInt()
+            val sw = (tileW * 0.60).toInt()
+            val sh = (tileH * 0.34).toInt()
+            val dx = idx * faceZoomW
+            // Row 1: Target Head Zoom
+            fg.drawImage(sheetOut, dx, 32, dx + faceZoomW, 32 + faceZoomH, sx0, sy0, sx0 + sw, sy0 + sh, null)
+            // Row 2: Our 2D Render Head Zoom
+            fg.drawImage(sheetOut, dx, 32 + faceZoomH, dx + faceZoomW, 32 + faceZoomH * 2, sx0, sy0 + tileH, sx0 + sw, sy0 + tileH + sh, null)
+            // Row 3: Pixel Diff Head Zoom
+            fg.drawImage(sheetOut, dx, 32 + faceZoomH * 2, dx + faceZoomW, 32 + faceZoomH * 3, sx0, sy0 + tileH * 2, sx0 + sw, sy0 + tileH * 2 + sh, null)
+            fg.color = Color(0x1E293B)
+            fg.font = Font("SansSerif", Font.BOLD, 13)
+            fg.drawString("${box.orientation.name} HEAD", dx + 10, 22)
+        }
+        fg.dispose()
+        val faceFile = File("build/reports/face_comparison.png")
+        ImageIO.write(faceSheet, "png", faceFile)
+        println("WROTE FACE ZOOM SHEET: ${faceFile.absolutePath}")
+
         org.junit.Assert.assertTrue(
-            "5-view average visual match (${"%.1f".format(avgOverall)}%) should be >= 89.0%",
-            avgOverall >= 89.0
+            "5-view average visual match (${"%.1f".format(avgOverall)}%) should be >= 90.0%",
+            avgOverall >= 90.0
         )
+    }
+
+    @Test
+    fun customBlueprintRendersCleanlyAcrossAllFiveTurnaroundViews() {
+        val customHero = Character2DBlueprints.createCustom(
+            id = "custom_festival_hero",
+            displayName = "Rohan (Teal Kurta)",
+            face = FaceStructureSpec(cheekWidth = 15.2f, eyeRy = 3.1f),
+            outfit = OutfitSpec(hasMandarinCollar = true, hasPlacketEmbroidery = true, buttonCount = 4),
+            body = BodyProportionsSpec(shoulderHalfFront = 22.5f, chestHalfFront = 18.4f, hemHalfFront = 19.6f),
+            palette = Character2DPalette(
+                topLight = 0xFF4CC9C0L,
+                topMid = 0xFF2FA89FL,
+                topShadow = 0xFF1F7F78L,
+                topDeep = 0xFF155B56L
+            )
+        )
+
+        for (orientation in CharacterOrientation.entries) {
+            val frame = Turnaround2DProjection.solve(orientation, customHero)
+            org.junit.Assert.assertTrue("Shoulder half must be positive for $orientation", frame.shoulderHalf > 0f)
+            org.junit.Assert.assertTrue("Hem half must be positive for $orientation", frame.hemHalf > 0f)
+
+            val img = BufferedImage(320, 480, BufferedImage.TYPE_INT_ARGB)
+            val g = img.createGraphics()
+            val canvas = AwtRef2DCanvas(g)
+            canvas.save()
+            canvas.translate(160f, 220f)
+            ReferenceHuman2DRenderer.drawFullReferenceCharacter(
+                canvas = canvas,
+                orientation = orientation,
+                s = 2.0f,
+                blueprint = customHero
+            )
+            canvas.restore()
+            g.dispose()
+
+            var opaquePixels = 0
+            for (y in 0 until img.height) {
+                for (x in 0 until img.width) {
+                    if (((img.getRGB(x, y) ushr 24) and 0xFF) > 128) opaquePixels++
+                }
+            }
+            org.junit.Assert.assertTrue(
+                "Custom blueprint should render rich foreground silhouette for $orientation (got $opaquePixels px)",
+                opaquePixels > 5000
+            )
+        }
     }
 }

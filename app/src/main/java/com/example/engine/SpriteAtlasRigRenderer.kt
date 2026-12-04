@@ -231,8 +231,12 @@ object SpriteAtlasRigRenderer {
         val headPivotY = (if (hasSeparateNeck) -38.5f else -36f) * s + neckOffsetY
 
         val p3dActive = pseudo3D.isActive
+        // Symmetric A-pose/idle arms (e.g., +12° left / -12° right) are NOT locomotion — only flag moving
+        // when legs actually swing or arms swing asymmetrically (walk/run/action)!
         val isMoving = kotlin.math.abs(pose.leftLegDeg - pose.rightLegDeg) > 4f ||
-            kotlin.math.abs(pose.leftArmDeg - pose.rightArmDeg) > 4f ||
+            kotlin.math.abs(pose.leftLegDeg) > 4f ||
+            kotlin.math.abs(pose.rightLegDeg) > 4f ||
+            kotlin.math.abs(pose.leftArmDeg + pose.rightArmDeg) > 6f ||
             isRun
         val limbFX = Pseudo3DRigEngine.computeLimbDepthFX(
             angle = effectiveOrientation,
@@ -407,8 +411,8 @@ object SpriteAtlasRigRenderer {
                 swayDeg = pose.propSwayDeg,
                 swayOffsetX = pose.propSwayOffsetX * s,
                 swayOffsetY = pose.propSwayOffsetY * s,
-                limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY,
+                limbScaleX = if (isGuideIdleAPose) 1f else fx.scaleX,
+                limbScaleY = if (isGuideIdleAPose) 1f else fx.scaleY,
                 rigFit = fit,
                 upperMirrorX = upperMirror,
                 lowerMirrorX = lowerMirror,
@@ -462,8 +466,8 @@ object SpriteAtlasRigRenderer {
                 swayDeg = pose.propSwayDeg,
                 swayOffsetX = pose.propSwayOffsetX * s,
                 swayOffsetY = pose.propSwayOffsetY * s,
-                limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY,
+                limbScaleX = if (isGuideIdleAPose) 1f else fx.scaleX,
+                limbScaleY = if (isGuideIdleAPose) 1f else fx.scaleY,
                 rigFit = fit,
                 handMirrorX = handMirror,
                 handPose = handPose,
@@ -504,8 +508,8 @@ object SpriteAtlasRigRenderer {
                 scratch = scratch,
                 alphaInt = alphaInt,
                 showGuide = showGuide,
-                limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY,
+                limbScaleX = if (isGuideIdleLegs) 1f else fx.scaleX,
+                limbScaleY = if (isGuideIdleLegs) 1f else fx.scaleY,
                 upperMirrorX = upperMirror,
                 lowerMirrorX = if (lowerMirror) -footMirror else footMirror,
                 footMirrorX = if (showGuide && (footBmp == null || footBmp.isRecycled)) -1f else effectiveFootMirror,
@@ -539,8 +543,8 @@ object SpriteAtlasRigRenderer {
                 scratch = scratch,
                 alphaInt = alphaInt,
                 showGuide = showGuide,
-                limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY,
+                limbScaleX = if (isGuideIdleLegs) 1f else fx.scaleX,
+                limbScaleY = if (isGuideIdleLegs) 1f else fx.scaleY,
                 lowerMirrorX = footMirror,
                 footMirrorX = if (showGuide && (rFootBmp == null || rFootBmp.isRecycled)) 1f else footMirror,
                 rigFit = fit,
@@ -928,7 +932,27 @@ object SpriteAtlasRigRenderer {
         }
 
         val hasCustomOrder = fit.layerOrder != null
-        if (p3dActive || hasCustomOrder || fit.armsOverTorso) {
+        if (showGuide && !hasCustomOrder) {
+            // Exact calibrated 5-view reference Z-order ALWAYS wins for blank-atlas 2D guide character
+            // (even when LIVE2D_STUDIO pseudo3D is enabled, so arms never clip behind the kurta torso!)
+            val guideFrame = Turnaround2DProjection.solve(effectiveOrientation)
+            drawHairBack()
+            if (guideFrame.leftArmBehindTorso) drawLeftAtlasArm()
+            if (guideFrame.rightArmBehindTorso) drawRightAtlasArm()
+            if (guideFrame.drawRightLegFirst) {
+                drawRightAtlasLeg()
+                drawLeftAtlasLeg()
+            } else {
+                drawLeftAtlasLeg()
+                drawRightAtlasLeg()
+            }
+            drawNeckPart()
+            drawTorsoPart()
+            drawBodyAccPart()
+            if (!guideFrame.leftArmBehindTorso) drawLeftAtlasArm()
+            if (!guideFrame.rightArmBehindTorso) drawRightAtlasArm()
+            drawHeadGroup()
+        } else if (p3dActive || hasCustomOrder || fit.armsOverTorso) {
             val activeOrder = if (p3dActive && !hasCustomOrder && !fit.armsOverTorso) {
                 limbFX.layerOrder
             } else {
@@ -947,26 +971,6 @@ object SpriteAtlasRigRenderer {
                     Pseudo3DPartLayer.HEAD -> drawHeadGroup()
                 }
             }
-        } else if (showGuide) {
-            // Exact calibrated 5-view reference Z-order (matches ReferenceHuman2DRenderer.drawFullReferenceCharacter)
-            val guideLeftArmBehind = isSide || isThreeQuarterBack
-            val guideRightArmBehind = isThreeQuarterFront
-            drawHairBack()
-            if (guideLeftArmBehind) drawLeftAtlasArm()
-            if (guideRightArmBehind) drawRightAtlasArm()
-            if (isThreeQuarterFront || isThreeQuarterBack) {
-                drawRightAtlasLeg()
-                drawLeftAtlasLeg()
-            } else {
-                drawLeftAtlasLeg()
-                drawRightAtlasLeg()
-            }
-            drawNeckPart()
-            drawTorsoPart()
-            drawBodyAccPart()
-            if (!guideLeftArmBehind) drawLeftAtlasArm()
-            if (!guideRightArmBehind) drawRightAtlasArm()
-            drawHeadGroup()
         } else {
             // 100% Backward-compatible legacy Z-order when Pseudo-3D & custom order are disabled (Guardrail #8)
             drawHairBack()
