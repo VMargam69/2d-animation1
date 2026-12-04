@@ -28,10 +28,11 @@ object SpriteAtlasRigRenderer {
     private class DrawScratch {
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val guideFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val guideStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val guideFill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply { style = Paint.Style.FILL }
+        val guideStroke = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
         val dst = RectF()
         val patchRect = RectF()
@@ -667,8 +668,30 @@ object SpriteAtlasRigRenderer {
                     canvas.restore()
                 }
             } else if (showGuide) {
+                val guideExpr = organicFace?.resolvedExpression ?: pose.facialExpression
+                val baseMouthOpen = (organicFace?.mouthOpen ?: pose.mouthOpen).coerceIn(0f, 1f)
+                val synthesizedTalkWave = if (guideExpr == FacialExpression.TALKING && baseMouthOpen <= 0.005f) {
+                    val w1 = 0.5f + 0.5f * kotlin.math.sin(timeSec * 11.2f)
+                    val w2 = 0.62f + 0.38f * kotlin.math.sin(timeSec * 17.8f + 0.9f)
+                    ((w1 * w2 - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                } else {
+                    baseMouthOpen
+                }
+                val guideMouthWidth = (organicFace?.mouthScaleX ?: 1f).coerceIn(0.72f, 1.25f)
+                val guideMouthSlot = mouthSlotOverride ?: organicFace?.resolvedMouthSlot
                 scratch.refCanvas.bind(canvas)
-                ReferenceHuman2DRenderer.drawHead(scratch.refCanvas, s, effectiveOrientation, isBlinking, pose.facialExpression, alphaInt)
+                ReferenceHuman2DRenderer.drawHead(
+                    canvas = scratch.refCanvas,
+                    s = s,
+                    orientation = effectiveOrientation,
+                    blinkClosed = isBlinking,
+                    facialExpression = guideExpr,
+                    alphaInt = alphaInt,
+                    mouthOpen = synthesizedTalkWave,
+                    mouthWidthScale = guideMouthWidth,
+                    speechPhase = timeSec,
+                    mouthSlotOverride = guideMouthSlot
+                )
             }
 
             // On SIDE profile, ear sits cleanly ON TOP of the side jaw/cranium

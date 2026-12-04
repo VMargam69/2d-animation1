@@ -46,10 +46,11 @@ object ProceduralRigRenderer {
             accessoryFlutterDeg: Float = 0f
         ): PoseAngles {
             val effectiveMouth = when (expression) {
-                FacialExpression.TALKING -> if (mouthOpen > 0.1f) mouthOpen else 0.65f
-                FacialExpression.SHOCKED -> 0.85f
-                FacialExpression.LAUGHING -> 0.72f
-                FacialExpression.NEUTRAL, FacialExpression.SAD, FacialExpression.ANGRY, FacialExpression.SLEEPING -> 0f
+                FacialExpression.TALKING -> if (mouthOpen > 0.001f) mouthOpen else 0f
+                FacialExpression.SHOCKED -> if (mouthOpen > 0.001f) mouthOpen.coerceAtLeast(0.55f) else 0.85f
+                FacialExpression.LAUGHING -> if (mouthOpen > 0.001f) mouthOpen.coerceAtLeast(0.45f) else 0.72f
+                FacialExpression.ANGRY, FacialExpression.SAD -> if (mouthOpen > 0.001f) mouthOpen else 0f
+                FacialExpression.NEUTRAL, FacialExpression.SLEEPING -> 0f
                 FacialExpression.HAPPY, FacialExpression.AUTO -> mouthOpen
             }
             val effectiveSmile = when (expression) {
@@ -1484,7 +1485,9 @@ object ProceduralRigRenderer {
                 blinkClosed = blink
             )
             AnimationPresetType.TALKING -> {
-                val speechEnv = (0.5f + 0.5f * sin(rad * 3f)) * (0.65f + 0.35f * sin(rad * 5f + 0.7f))
+                val rawSpeech = (0.5f + 0.5f * sin(rad * 3f)) * (0.62f + 0.38f * sin(rad * 5f + 0.7f))
+                // Shape syllables with natural crisp closed pauses (<0.08) and lively open vowels (0.25..0.92)
+                val shaped = ((rawSpeech - 0.14f) / 0.86f).coerceIn(0f, 1f)
                 PoseAngles(
                     bodyBobY = s1 * 2.2f,
                     headNodDeg = s2 * 5.5f + s1 * 2f,
@@ -1492,8 +1495,9 @@ object ProceduralRigRenderer {
                     rightArmDeg = -34f - c1 * 20f,
                     leftForearmDeg = -32f + s1 * 12f,
                     rightForearmDeg = 42f - s2 * 16f,
-                    mouthOpen = speechEnv.coerceIn(0f, 1f),
+                    mouthOpen = shaped.coerceAtLeast(0.002f),
                     happySmile = true,
+                    blinkClosed = blink,
                     wingFlapDeg = abs(s2) * 18f
                 )
             }

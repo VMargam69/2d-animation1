@@ -4,6 +4,7 @@ import com.example.model.*
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * Pure-Kotlin 2D vector canvas abstraction shared between:
@@ -152,7 +153,11 @@ object ReferenceHuman2DRenderer {
         facialExpression: FacialExpression = FacialExpression.NEUTRAL,
         handPose: HandPoseType = HandPoseType.OPEN,
         alphaInt: Int = 255,
-        blueprint: Character2DBlueprint = activeBlueprint
+        blueprint: Character2DBlueprint = activeBlueprint,
+        mouthOpen: Float = 0f,
+        mouthWidthScale: Float = 1f,
+        speechPhase: Float = 0f,
+        mouthSlotOverride: AtlasPartSlot? = null
     ) {
         val frame = Turnaround2DProjection.solve(orientation, blueprint)
         val body = blueprint.body
@@ -228,7 +233,19 @@ object ReferenceHuman2DRenderer {
         if (!frame.rightArmBehindTorso) drawArm(isLeft = false)
         canvas.save()
         canvas.translate(0f, -36f * s)
-        drawHead(canvas, s, orientation, blinkClosed, facialExpression, alphaInt, blueprint)
+        drawHead(
+            canvas = canvas,
+            s = s,
+            orientation = orientation,
+            blinkClosed = blinkClosed,
+            facialExpression = facialExpression,
+            alphaInt = alphaInt,
+            blueprint = blueprint,
+            mouthOpen = mouthOpen,
+            mouthWidthScale = mouthWidthScale,
+            speechPhase = speechPhase,
+            mouthSlotOverride = mouthSlotOverride
+        )
         canvas.restore()
     }
 
@@ -506,7 +523,8 @@ object ReferenceHuman2DRenderer {
         }
         canvas.restore()
 
-        canvas.strokePath(tp, scaleAlpha(pal.topEdge, alphaInt), (0.80f * s).coerceAtLeast(0.65f))
+        // Soft bottom/side torso edge (ultra-subtle alpha so zooming 4x never shows harsh sticker outlines)
+        canvas.strokePath(tp, scaleAlpha(0x1C7D5A1F, alphaInt), (0.62f * s).coerceAtLeast(0.50f))
 
         // Mandarin / Band Standing Collar hugging the base of the neck cleanly
         if (outfit.hasMandarinCollar) {
@@ -524,16 +542,21 @@ object ReferenceHuman2DRenderer {
                 intArrayOf(scaleAlpha(pal.topShadow, alphaInt), scaleAlpha(pal.topLight, alphaInt), scaleAlpha(pal.topShadow, alphaInt)),
                 floatArrayOf(0f, 0.48f, 1f)
             )
-            canvas.strokePath(cp, scaleAlpha(pal.topEdge, alphaInt), (0.76f * s).coerceAtLeast(0.62f))
+            // Soft warm collar stitch rim (zero harsh rectangular box line at 4x zoom!)
+            canvas.strokePath(cp, scaleAlpha(0x267D5A1F, alphaInt), (0.52f * s).coerceAtLeast(0.45f))
 
             if (!frame.isBackFacing && !frame.isSide) {
                 val notchP = canvas.detailPath
                 notchP.reset()
-                notchP.moveTo(centerShift - 1.15f * s, collarTopY + 0.9f * s)
-                notchP.lineTo(centerShift, shoulderTopY + 3.0f * s)
-                notchP.lineTo(centerShift + 1.15f * s, collarTopY + 0.9f * s)
+                notchP.moveTo(centerShift - 1.05f * s, collarTopY + 0.85f * s)
+                notchP.quadTo(centerShift - 0.15f * s, shoulderTopY + 2.5f * s, centerShift, shoulderTopY + 2.65f * s)
+                notchP.quadTo(centerShift + 0.15f * s, shoulderTopY + 2.5f * s, centerShift + 1.05f * s, collarTopY + 0.85f * s)
                 notchP.close()
-                canvas.fillPathSolid(notchP, scaleAlpha(pal.skinShadow, alphaInt))
+                canvas.fillPathLinear(
+                    notchP, centerShift, collarTopY + 0.8f * s, centerShift, shoulderTopY + 2.7f * s,
+                    intArrayOf(scaleAlpha(pal.skinMid, alphaInt), scaleAlpha(pal.skinShadow, alphaInt)),
+                    floatArrayOf(0f, 1f)
+                )
             }
         }
     }
@@ -663,16 +686,17 @@ object ReferenceHuman2DRenderer {
                 )
                 canvas.restore()
 
-                val sLight = if (outerSign > 0f) -sleeveBotHalf else sleeveBotHalf
+                // Blend inner sleeve shoulder seamlessly with torso shoulder shade -> smooth natural fabric join at 4x zoom!
+                val sInner = if (outerSign > 0f) -sleeveBotHalf else sleeveBotHalf
                 canvas.fillPathLinear(
-                    sp, sLight, 0f, -sLight, 0f,
+                    sp, sInner, 0f, -sInner, 0f,
                     intArrayOf(
                         tint(pal.topMid, isBackLimb, alphaInt),
                         tint(pal.topLight, isBackLimb, alphaInt),
                         tint(pal.topMid, isBackLimb, alphaInt),
                         tint(pal.topShadow, isBackLimb, alphaInt)
                     ),
-                    floatArrayOf(0f, 0.34f, 0.72f, 1f)
+                    floatArrayOf(0f, 0.36f, 0.78f, 1f)
                 )
 
                 canvas.drawLine(
@@ -958,7 +982,11 @@ object ReferenceHuman2DRenderer {
         blinkClosed: Boolean,
         facialExpression: FacialExpression,
         alphaInt: Int,
-        blueprint: Character2DBlueprint = activeBlueprint
+        blueprint: Character2DBlueprint = activeBlueprint,
+        mouthOpen: Float = 0f,
+        mouthWidthScale: Float = 1f,
+        speechPhase: Float = 0f,
+        mouthSlotOverride: AtlasPartSlot? = null
     ) {
         val pal = blueprint.palette
         val face = blueprint.face
@@ -1150,17 +1178,17 @@ object ReferenceHuman2DRenderer {
                         intArrayOf(scaleAlpha(pal.skinBlush, alphaInt), scaleAlpha(0x00C97056, alphaInt)),
                         floatArrayOf(0f, 1f)
                     )
-                    // Subtle luminous center forehead & chin highlight planes (sculpted 2D feel!)
+                    // Subtle blended center forehead & chin lighting (low-alpha wide soft spread -> zero oval edge at 4x zoom!)
                     canvas.fillOvalRadial(
-                        faceShift - 6.5f * s, -34.5f * s, faceShift + 6.5f * s, -27.5f * s,
-                        faceShift, -31.2f * s, 6.5f * s,
-                        intArrayOf(scaleAlpha(0x32FFE6CC, alphaInt), scaleAlpha(0x00FFE6CC, alphaInt)),
+                        faceShift - 9.5f * s, -36.5f * s, faceShift + 9.5f * s, -26.5f * s,
+                        faceShift, -31.5f * s, 9.5f * s,
+                        intArrayOf(scaleAlpha(0x22FFE6CC, alphaInt), scaleAlpha(0x00FFE6CC, alphaInt)),
                         floatArrayOf(0f, 1f)
                     )
                     canvas.fillOvalRadial(
-                        faceShift - 4.0f * s, -9.8f * s, faceShift + 4.0f * s, -5.2f * s,
-                        faceShift, -7.6f * s, 4.0f * s,
-                        intArrayOf(scaleAlpha(0x38FFE4C8, alphaInt), scaleAlpha(0x00FFE4C8, alphaInt)),
+                        faceShift - 6.2f * s, -10.8f * s, faceShift + 6.2f * s, -4.4f * s,
+                        faceShift, -7.6f * s, 6.2f * s,
+                        intArrayOf(scaleAlpha(0x24FFE4C8, alphaInt), scaleAlpha(0x00FFE4C8, alphaInt)),
                         floatArrayOf(0f, 1f)
                     )
                 } else {
@@ -1177,19 +1205,19 @@ object ReferenceHuman2DRenderer {
                 canvas.fillRectLinear(
                     -19f * s, -39f * s, 19f * s, -29.2f * s,
                     0f, -38f * s, 0f, -29.8f * s,
-                    intArrayOf(scaleAlpha(0x46764128, alphaInt), scaleAlpha(0x00764128, alphaInt)),
+                    intArrayOf(scaleAlpha(0x3A764128, alphaInt), scaleAlpha(0x00764128, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
                 // Soft lower-chin rim shadow grounding chin against neck
                 canvas.fillRectLinear(
                     -16f * s, -8.5f * s, 16f * s, -3.2f * s,
                     0f, -8.0f * s, 0f, -3.5f * s,
-                    intArrayOf(scaleAlpha(0x00754026, alphaInt), scaleAlpha(0x36754026, alphaInt)),
+                    intArrayOf(scaleAlpha(0x00754026, alphaInt), scaleAlpha(0x2C754026, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
                 canvas.restore()
             }
-            canvas.strokePath(p, scaleAlpha(pal.skinEdge, alphaInt), (0.68f * s).coerceAtLeast(0.55f))
+            canvas.strokePath(p, scaleAlpha(0x1E623620, alphaInt), (0.56f * s).coerceAtLeast(0.45f))
         }
 
         // 4. Expressive Sculpted Facial Features (Large Warm Chestnut Eyes, Filled Tapered Brows, Soft Nose & Warm Smile)
@@ -1219,27 +1247,35 @@ object ReferenceHuman2DRenderer {
                     return
                 }
 
-                // Calm friendly almond eye aperture (higher upper arch, gentler flatter lower lid)
+                // Calm friendly almond eye aperture (exact corner coordinates shared with upper lash -> ZERO corner split at 4x zoom!)
+                val innerCornerX = ex - outerDir * rxEye
+                val outerCornerX = ex + outerDir * rxEye
+                val innerCornerY = eyeY + ryEye * 0.24f
+                val outerCornerY = eyeY + ryEye * 0.14f
                 val ep = canvas.detailPath
                 ep.reset()
-                ep.moveTo(ex - rxEye, eyeY + ryEye * 0.22f)
+                ep.moveTo(innerCornerX, innerCornerY)
                 ep.cubicTo(
-                    ex - rxEye * 0.62f, eyeY - ryEye * 1.24f,
-                    ex + rxEye * 0.62f, eyeY - ryEye * 1.24f,
-                    ex + rxEye, eyeY + ryEye * 0.16f
+                    ex - outerDir * rxEye * 0.58f, eyeY - ryEye * 1.24f,
+                    ex + outerDir * rxEye * 0.58f, eyeY - ryEye * 1.24f,
+                    outerCornerX, outerCornerY
                 )
                 ep.cubicTo(
-                    ex + rxEye * 0.62f, eyeY + ryEye * 1.08f,
-                    ex - rxEye * 0.62f, eyeY + ryEye * 1.08f,
-                    ex - rxEye, eyeY + ryEye * 0.22f
+                    ex + outerDir * rxEye * 0.58f, eyeY + ryEye * 1.06f,
+                    ex - outerDir * rxEye * 0.58f, eyeY + ryEye * 1.06f,
+                    innerCornerX, innerCornerY
                 )
                 ep.close()
 
-                // Clean warm shaded sclera so the amber-chestnut iris pops warmly!
+                // Clean warm shaded sclera with subtle corner ambient shading (smooth even at 4x zoom)
                 canvas.fillPathRadial(
-                    ep, ex, eyeY + ryEye * 0.10f, rxEye * 1.22f,
-                    intArrayOf(scaleAlpha(pal.scleraLight, alphaInt), scaleAlpha(pal.scleraShade, alphaInt)),
-                    floatArrayOf(0.54f, 1f)
+                    ep, ex, eyeY + ryEye * 0.08f, rxEye * 1.18f,
+                    intArrayOf(
+                        scaleAlpha(pal.scleraLight, alphaInt),
+                        scaleAlpha(pal.scleraLight, alphaInt),
+                        scaleAlpha(pal.scleraShade, alphaInt)
+                    ),
+                    floatArrayOf(0f, 0.56f, 1f)
                 )
 
                 canvas.save()
@@ -1247,77 +1283,91 @@ object ReferenceHuman2DRenderer {
 
                 // Soft upper eyelid cast shadow across top of sclera
                 canvas.fillRectLinear(
-                    ex - rxEye * 1.1f, eyeY - ryEye * 1.3f, ex + rxEye * 1.1f, eyeY + ryEye * 0.02f,
-                    ex, eyeY - ryEye * 1.2f, ex, eyeY - ryEye * 0.04f,
-                    intArrayOf(scaleAlpha(0x4E6E5A50, alphaInt), scaleAlpha(0x006E5A50, alphaInt)),
+                    ex - rxEye * 1.1f, eyeY - ryEye * 1.3f, ex + rxEye * 1.1f, eyeY + ryEye * 0.08f,
+                    ex, eyeY - ryEye * 1.2f, ex, eyeY + ryEye * 0.04f,
+                    intArrayOf(scaleAlpha(0x466E5A50, alphaInt), scaleAlpha(0x006E5A50, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
 
-                // Luminous warm amber-chestnut iris sized so clean sclera triangles show on both corners!
-                val irisX = ex + gazeOffset
-                val irisY = eyeY + ryEye * 0.04f
-                val irisR = min(rxEye * 0.70f, ryEye * face.irisRadiusRatio)
+                // Luminous velvety amber-chestnut iris (cleanly inset inside foreshortened sclera -> zero rim clipping at 4x zoom!)
+                val irisX = ex + gazeOffset * 0.85f
+                val irisY = eyeY + ryEye * 0.03f
+                val irisR = min(rxEye * 0.65f, ryEye * face.irisRadiusRatio)
                 canvas.fillCircleRadial(
                     irisX, irisY, irisR,
-                    irisX, irisY + irisR * 0.24f, irisR * 1.06f,
+                    irisX, irisY + irisR * 0.22f, irisR * 1.04f,
                     intArrayOf(
                         scaleAlpha(pal.irisGlow, alphaInt),
                         scaleAlpha(pal.irisMid, alphaInt),
                         scaleAlpha(pal.irisLimbal, alphaInt)
                     ),
-                    floatArrayOf(0f, 0.64f, 1f)
+                    floatArrayOf(0f, 0.68f, 1f)
                 )
                 // Soft upper iris shadow under eyelashes
                 canvas.fillOvalRadial(
-                    irisX - irisR, irisY - irisR * 1.1f, irisX + irisR, irisY + irisR * 0.10f,
-                    irisX, irisY - irisR * 0.68f, irisR * 0.92f,
-                    intArrayOf(scaleAlpha(0x5E1A0D08, alphaInt), scaleAlpha(0x001A0D08, alphaInt)),
+                    irisX - irisR, irisY - irisR * 1.1f, irisX + irisR, irisY + irisR * 0.14f,
+                    irisX, irisY - irisR * 0.68f, irisR * 0.94f,
+                    intArrayOf(scaleAlpha(0x521A0D08, alphaInt), scaleAlpha(0x001A0D08, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
-                // Deep pupil
+                // Velvety deep pupil
                 canvas.fillCircleSolid(irisX, irisY - irisR * 0.02f, irisR * face.pupilRadiusRatio, scaleAlpha(pal.pupilColor, alphaInt))
-                // Crisp warm dual studio specular catchlights
-                canvas.fillCircleSolid(
-                    irisX - irisR * 0.30f, irisY - irisR * 0.28f,
-                    (irisR * 0.24f).coerceAtLeast(0.60f),
-                    scaleAlpha(0xF2FFFFFF, alphaInt)
+                // Soft luminous dual studio specular catchlights (soft radial halo + crisp inner glint)
+                val catchX = irisX - irisR * 0.28f
+                val catchY = irisY - irisR * 0.26f
+                val catchR = (irisR * 0.24f).coerceAtLeast(0.60f)
+                canvas.fillCircleRadial(
+                    catchX, catchY, catchR * 1.25f,
+                    catchX, catchY, catchR * 1.25f,
+                    intArrayOf(scaleAlpha(0xF5FFFFFF, alphaInt), scaleAlpha(0xD8FFFFFF, alphaInt), scaleAlpha(0x00FFFFFF, alphaInt)),
+                    floatArrayOf(0f, 0.58f, 1f)
                 )
-                canvas.fillCircleSolid(
-                    irisX + irisR * 0.26f, irisY + irisR * 0.25f,
-                    (irisR * 0.10f).coerceAtLeast(0.32f),
-                    scaleAlpha(0x6CFFE8D4, alphaInt)
+                canvas.fillCircleRadial(
+                    irisX + irisR * 0.26f, irisY + irisR * 0.25f, (irisR * 0.13f).coerceAtLeast(0.36f),
+                    irisX + irisR * 0.26f, irisY + irisR * 0.25f, (irisR * 0.13f).coerceAtLeast(0.36f),
+                    intArrayOf(scaleAlpha(0x74FFEAD8, alphaInt), scaleAlpha(0x00FFEAD8, alphaInt)),
+                    floatArrayOf(0f, 1f)
                 )
                 canvas.restore()
 
-                // Sleek, refined warm-brown tapered upper lash line (not heavy cartoon black!)
+                // Corner-locked sleek upper lash crescent (tapers flush into innerCornerX & outerCornerX -> ZERO split at 4x zoom!)
                 val lashP = canvas.detailPath
                 lashP.reset()
-                val innerX = ex - outerDir * rxEye * 1.00f
-                val outerX = ex + outerDir * rxEye * 1.05f
-                val thickOuter = 0.96f * s
-                val thickMid = 0.78f * s
-                lashP.moveTo(innerX, eyeY + ryEye * 0.22f)
+                val thickOuter = 0.88f * s
+                val thickMid = 0.72f * s
+                lashP.moveTo(innerCornerX, innerCornerY)
                 lashP.cubicTo(
-                    ex - outerDir * rxEye * 0.58f, eyeY - ryEye * 1.32f - thickMid * 0.45f,
-                    ex + outerDir * rxEye * 0.58f, eyeY - ryEye * 1.32f - thickOuter * 0.52f,
-                    outerX, eyeY + ryEye * 0.08f
+                    ex - outerDir * rxEye * 0.58f, eyeY - ryEye * 1.24f - thickMid,
+                    ex + outerDir * rxEye * 0.58f, eyeY - ryEye * 1.24f - thickOuter,
+                    outerCornerX + outerDir * 0.28f * s, outerCornerY - 0.06f * s
+                )
+                lashP.quadTo(
+                    outerCornerX + outerDir * 0.12f * s, outerCornerY + 0.16f * s,
+                    outerCornerX, outerCornerY + 0.06f * s
                 )
                 lashP.cubicTo(
-                    ex + outerDir * rxEye * 0.58f, eyeY - ryEye * 1.12f,
-                    ex - outerDir * rxEye * 0.58f, eyeY - ryEye * 1.12f,
-                    innerX, eyeY + ryEye * 0.22f
+                    ex + outerDir * rxEye * 0.58f, eyeY - ryEye * 1.18f,
+                    ex - outerDir * rxEye * 0.58f, eyeY - ryEye * 1.18f,
+                    innerCornerX, innerCornerY
                 )
                 lashP.close()
                 canvas.fillPathSolid(lashP, scaleAlpha(pal.lashColor, alphaInt))
 
-                // Whisper-soft lower-lid rim & delicate upper eyelid crease fold
-                canvas.strokeArc(
-                    ex - rxEye * 0.86f, eyeY - ryEye * 0.70f, ex + rxEye * 0.86f, eyeY + ryEye * 1.04f,
-                    22f, 136f, scaleAlpha(0x3678442C, alphaInt), (0.58f * s).coerceAtLeast(0.46f)
+                // Soft continuous lower-lid contour locked corner-to-corner with ep bottom curve (zero subpixel seam at 4x zoom!)
+                val lowP = canvas.detailPath
+                lowP.reset()
+                lowP.moveTo(innerCornerX, innerCornerY)
+                lowP.cubicTo(
+                    ex - outerDir * rxEye * 0.58f, eyeY + ryEye * 1.07f,
+                    ex + outerDir * rxEye * 0.58f, eyeY + ryEye * 1.07f,
+                    outerCornerX, outerCornerY
                 )
+                canvas.strokePath(lowP, scaleAlpha(0x4E6E3C26, alphaInt), (0.58f * s).coerceAtLeast(0.46f))
+
+                // Delicate upper eyelid crease fold
                 canvas.strokeArc(
-                    ex - rxEye * 0.84f, eyeY - ryEye * 1.88f, ex + rxEye * 0.84f, eyeY + ryEye * 0.22f,
-                    204f, 132f, scaleAlpha(0x527A452C, alphaInt), (0.60f * s).coerceAtLeast(0.48f)
+                    ex - rxEye * 0.80f, eyeY - ryEye * 1.84f, ex + rxEye * 0.80f, eyeY + ryEye * 0.20f,
+                    206f, 128f, scaleAlpha(0x487A452C, alphaInt), (0.54f * s).coerceAtLeast(0.44f)
                 )
             }
 
@@ -1328,26 +1378,50 @@ object ReferenceHuman2DRenderer {
                 drawExpressiveEye(rx, face.eyeRx * frame.farEyeScaleX * s, face.eyeRy * s, frame.eyeGazeShiftX * 1.12f * s, 1f)
             }
 
-            // Filled Organic Tapered Eyebrows (thicker medial inner bridge tapering cleanly to outer temple!)
+            // Smoothly Rounded Organic Tapered Eyebrows (rounded medial head -> zero flat vertical chop at 4x zoom!)
             val browTilt = when (facialExpression) {
-                FacialExpression.ANGRY -> 1.55f * s
-                FacialExpression.SAD -> -1.25f * s
+                FacialExpression.ANGRY -> 1.65f * s
+                FacialExpression.SAD -> -1.35f * s
+                else -> 0f
+            }
+            val browLiftOffset = when (facialExpression) {
+                FacialExpression.SHOCKED -> -1.45f * s
+                FacialExpression.HAPPY, FacialExpression.LAUGHING -> -0.55f * s
+                FacialExpression.ANGRY -> 0.65f * s
                 else -> 0f
             }
             fun drawTaperedBrow(bx: Float, innerW: Float, outerW: Float, outerDir: Float) {
-                val hMedial = face.browThickness * 0.62f * s
-                val hPeak = face.browThickness * 0.56f * s
+                val hMedial = face.browThickness * 0.56f * s
+                val hPeak = face.browThickness * 0.52f * s
                 val arch = face.browArchHeight * s
                 val innerX = bx - outerDir * innerW
                 val outerX = bx + outerDir * outerW
                 val peakX = bx + outerDir * (outerW * 0.16f)
+                val innerCenterY = browY + browLiftOffset + 0.35f * s + browTilt * 0.65f
+                val outerTipY = browY + browLiftOffset + 0.72f * s - browTilt * 0.35f
+                val roundCap = hMedial * 0.85f
                 val bp = canvas.detailPath
                 bp.reset()
-                bp.moveTo(innerX, browY + 0.35f * s + browTilt * 0.65f - hMedial)
-                bp.quadTo(peakX, browY - arch - hPeak, outerX, browY + 0.70f * s - browTilt * 0.35f)
-                bp.quadTo(peakX, browY - arch + hPeak * 0.85f, innerX, browY + 0.35f * s + browTilt * 0.65f + hMedial)
+                // Smoothly rounded inner nose-side brow head (never a sharp vertical flat edge!)
+                bp.moveTo(innerX + outerDir * roundCap * 0.55f, innerCenterY - hMedial)
+                bp.quadTo(peakX, browY + browLiftOffset - arch - hPeak, outerX, outerTipY - 0.18f * s)
+                bp.quadTo(outerX + outerDir * 0.32f * s, outerTipY + 0.05f * s, outerX - outerDir * 0.18f * s, outerTipY + 0.24f * s)
+                bp.quadTo(peakX, browY + browLiftOffset - arch + hPeak * 0.80f, innerX + outerDir * roundCap * 0.55f, innerCenterY + hMedial)
+                bp.cubicTo(
+                    innerX - outerDir * roundCap * 0.45f, innerCenterY + hMedial * 0.92f,
+                    innerX - outerDir * roundCap * 0.45f, innerCenterY - hMedial * 0.92f,
+                    innerX + outerDir * roundCap * 0.55f, innerCenterY - hMedial
+                )
                 bp.close()
-                canvas.fillPathSolid(bp, scaleAlpha(pal.browColor, alphaInt))
+                canvas.fillPathLinear(
+                    bp, innerX, innerCenterY, outerX, outerTipY,
+                    intArrayOf(
+                        scaleAlpha(pal.browColor, alphaInt),
+                        scaleAlpha(pal.browColor, alphaInt),
+                        withAlpha(pal.browColor, 0xB8, alphaInt)
+                    ),
+                    floatArrayOf(0f, 0.72f, 1f)
+                )
             }
 
             if (frame.isSide) {
@@ -1358,131 +1432,318 @@ object ReferenceHuman2DRenderer {
                 drawTaperedBrow(rx, 3.85f * s * farW, 4.75f * s * farW, 1f)
             }
 
-            // Sculpted 2D Illustrated Button Nose (soft bridge shadow + luminous tip glow + delicate nostril dimples)
+            // Zoom-Proof Seamless Painterly Button Nose (integrated soft shading -> zero floating ovals or dots at 4x zoom!)
             val nx = frame.noseX * s
             if (!frame.isSide) {
                 val nw = face.noseWidth * s
-                // Subtle lateral nasal bridge plane shadow on right side of nose
+                // Soft lateral nose-bridge shading blending smoothly into skin
                 canvas.fillOvalRadial(
-                    nx - nw * 0.25f, eyeY + 1.0f * s, nx + nw * 1.15f, noseY + 0.8f * s,
-                    nx + nw * 0.45f, (eyeY + noseY) * 0.52f, nw * 1.35f,
-                    intArrayOf(scaleAlpha(0x3082492E, alphaInt), scaleAlpha(0x0082492E, alphaInt)),
+                    nx - nw * 0.40f, eyeY + 1.2f * s, nx + nw * 1.45f, noseY + 1.0f * s,
+                    nx + nw * 0.48f, (eyeY + noseY) * 0.52f, nw * 1.55f,
+                    intArrayOf(scaleAlpha(0x2282492E, alphaInt), scaleAlpha(0x0082492E, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
-                // Soft warm nasal bridge & rounded tip highlight
+                // Ultra-soft skin-integrated nose bridge & tip glow (subtle alpha so it never looks like a white pill!)
                 canvas.fillOvalRadial(
-                    nx - nw * 0.92f, noseY - 3.6f * s, nx + nw * 0.88f, noseY + 0.9f * s,
-                    nx - nw * 0.08f, noseY - 1.1f * s, nw * 1.05f,
-                    intArrayOf(scaleAlpha(0x74FFE7D0, alphaInt), scaleAlpha(0x00FFE7D0, alphaInt)),
+                    nx - nw * 1.15f, noseY - 4.4f * s, nx + nw * 1.05f, noseY + 1.1f * s,
+                    nx - nw * 0.08f, noseY - 1.3f * s, nw * 1.35f,
+                    intArrayOf(scaleAlpha(0x42FFE6CE, alphaInt), scaleAlpha(0x18FFE6CE, alphaInt), scaleAlpha(0x00FFE6CE, alphaInt)),
+                    floatArrayOf(0f, 0.52f, 1f)
+                )
+                // Smooth warm shadow underneath nose tip curving gently around the alar wings
+                canvas.fillOvalRadial(
+                    nx - nw * 1.45f, noseY - 0.35f * s, nx + nw * 1.45f, noseY + 2.45f * s,
+                    nx, noseY + 0.95f * s, nw * 1.45f,
+                    intArrayOf(scaleAlpha(0x467E442A, alphaInt), scaleAlpha(0x1E7E442A, alphaInt), scaleAlpha(0x007E442A, alphaInt)),
+                    floatArrayOf(0f, 0.58f, 1f)
+                )
+                // Soft blended nostril indentations (radial falloff instead of hard solid ovals!)
+                canvas.fillOvalRadial(
+                    nx - nw * 0.96f, noseY + 0.05f * s, nx - nw * 0.22f, noseY + 1.05f * s,
+                    nx - nw * 0.58f, noseY + 0.56f * s, nw * 0.44f,
+                    intArrayOf(scaleAlpha(0x5268341E, alphaInt), scaleAlpha(0x0068341E, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
-                // Soft warm shadow underneath rounded nose tip
                 canvas.fillOvalRadial(
-                    nx - nw * 1.22f, noseY - 0.1f * s, nx + nw * 1.22f, noseY + 2.3f * s,
-                    nx, noseY + 1.0f * s, nw * 1.25f,
-                    intArrayOf(scaleAlpha(0x5A854B30, alphaInt), scaleAlpha(0x00854B30, alphaInt)),
+                    nx + nw * 0.22f, noseY + 0.05f * s, nx + nw * 0.96f, noseY + 1.05f * s,
+                    nx + nw * 0.58f, noseY + 0.56f * s, nw * 0.44f,
+                    intArrayOf(scaleAlpha(0x5268341E, alphaInt), scaleAlpha(0x0068341E, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
-                // Subtle delicate nostril wing shadows (soft, zero harsh cartoon U-wire!)
-                canvas.fillOvalSolid(
-                    nx - nw * 0.84f, noseY + 0.15f * s, nx - nw * 0.30f, noseY + 0.95f * s,
-                    scaleAlpha(0x52753E26, alphaInt)
-                )
-                canvas.fillOvalSolid(
-                    nx + nw * 0.30f, noseY + 0.15f * s, nx + nw * 0.84f, noseY + 0.95f * s,
-                    scaleAlpha(0x52753E26, alphaInt)
-                )
+                // Whisper-soft curved lower nasal septum contour
                 val np = canvas.detailPath
                 np.reset()
-                np.moveTo(nx - nw * 0.95f, noseY + 0.15f * s)
-                np.quadTo(nx, noseY + 1.32f * s, nx + nw * 0.95f, noseY + 0.15f * s)
-                canvas.strokePath(np, scaleAlpha(0x3E7A4228, alphaInt), (0.72f * s).coerceAtLeast(0.56f))
+                np.moveTo(nx - nw * 0.92f, noseY + 0.18f * s)
+                np.quadTo(nx, noseY + 1.24f * s, nx + nw * 0.92f, noseY + 0.18f * s)
+                canvas.strokePath(np, scaleAlpha(0x30723C24, alphaInt), (0.58f * s).coerceAtLeast(0.46f))
             } else {
                 // Side-profile soft nose tip highlight & delicate nostril crease
                 canvas.fillOvalRadial(
-                    13.2f * s, noseY - 2.0f * s, 17.2f * s, noseY + 0.4f * s,
-                    15.4f * s, noseY - 0.9f * s, 2.0f * s,
-                    intArrayOf(scaleAlpha(0x5EFFE6CE, alphaInt), scaleAlpha(0x00FFE6CE, alphaInt)),
+                    13.0f * s, noseY - 2.2f * s, 17.4f * s, noseY + 0.5f * s,
+                    15.2f * s, noseY - 0.9f * s, 2.3f * s,
+                    intArrayOf(scaleAlpha(0x3CFFE6CE, alphaInt), scaleAlpha(0x00FFE6CE, alphaInt)),
                     floatArrayOf(0f, 1f)
                 )
                 canvas.strokeArc(
                     12.6f * s, noseY - 0.6f * s, 15.2f * s, noseY + 1.2f * s,
-                    15f, 150f, scaleAlpha(0x647A442A, alphaInt), (0.72f * s).coerceAtLeast(0.56f)
+                    15f, 150f, scaleAlpha(0x547A442A, alphaInt), (0.62f * s).coerceAtLeast(0.50f)
                 )
             }
 
-            // Gentle Warm Youthful Smile (delicate crease + soft corner dimples + lower-lip fullness highlight!)
+            // Expressive Multi-Layer 2D Illustrated Mouth + Smooth Animated Talking Lip-Sync (FRONT, 3/4 FRONT & SIDE!)
             val mx = frame.mouthX * s
             val lipLineC = scaleAlpha(pal.lipLine, alphaInt)
-            when (facialExpression) {
-                FacialExpression.SHOCKED, FacialExpression.TALKING -> {
-                    canvas.fillOvalSolid(mx - 2.5f * s, mouthY - 1.5f * s, mx + 2.5f * s, mouthY + 2.0f * s, scaleAlpha(0xD27A3730, alphaInt))
-                    canvas.strokeOval(mx - 2.5f * s, mouthY - 1.5f * s, mx + 2.5f * s, mouthY + 2.0f * s, lipLineC, (0.95f * s).coerceAtLeast(0.75f))
+            val resolvedOpen = when {
+                mouthSlotOverride == AtlasPartSlot.LIP_SHOCKED -> max(mouthOpen, 0.85f)
+                mouthSlotOverride == AtlasPartSlot.LIP_IDLE -> 0f
+                facialExpression == FacialExpression.SHOCKED -> max(mouthOpen, 0.80f)
+                facialExpression == FacialExpression.LAUGHING -> max(mouthOpen, 0.68f)
+                else -> mouthOpen
+            }.coerceIn(0f, 1f)
+
+            val mHalfBase = face.mouthHalfWidth * frame.mouthScaleX * mouthWidthScale.coerceIn(0.75f, 1.22f) * s
+
+            if (resolvedOpen >= 0.08f) {
+                // Smooth vowel shape variation during speech (alternates organically between wide Ah/Ee and rounder Oh!)
+                val vowelWave = sin(speechPhase * 7.4f)
+                val isShockedO = facialExpression == FacialExpression.SHOCKED || mouthSlotOverride == AtlasPartSlot.LIP_SHOCKED
+                val isLaughOrHappy = facialExpression == FacialExpression.LAUGHING || facialExpression == FacialExpression.HAPPY
+                val isAngry = facialExpression == FacialExpression.ANGRY
+                val isSad = facialExpression == FacialExpression.SAD
+
+                val widthFactor = when {
+                    isShockedO -> 0.56f
+                    isLaughOrHappy -> 1.10f + 0.06f * vowelWave
+                    isAngry -> 0.96f
+                    isSad -> 0.82f
+                    else -> 0.84f + 0.16f * vowelWave
                 }
-                FacialExpression.HAPPY -> {
-                    canvas.strokeArc(mx - 4.8f * s, mouthY - 2.4f * s, mx + 4.8f * s, mouthY + 2.2f * s, 14f, 152f, lipLineC, (1.18f * s).coerceAtLeast(0.92f))
+                val openW = (mHalfBase * widthFactor).coerceAtLeast(1.8f * s)
+                val maxOpenH = if (isShockedO) 3.9f * s else 3.45f * s
+                val openH = (0.45f * s + resolvedOpen * maxOpenH)
+                val upperArchLift = when {
+                    isShockedO -> -0.65f * s
+                    isAngry -> -0.35f * s
+                    isSad -> 0.25f * s
+                    else -> -0.25f * s
                 }
-                FacialExpression.ANGRY, FacialExpression.SAD -> {
-                    canvas.strokeArc(mx - 3.8f * s, mouthY - 0.4f * s, mx + 3.8f * s, mouthY + 2.6f * s, 200f, 140f, lipLineC, (1.12f * s).coerceAtLeast(0.88f))
+                val cornerLift = when {
+                    isLaughOrHappy -> -0.68f * s
+                    isSad -> 0.65f * s
+                    isAngry -> 0.35f * s
+                    else -> -0.22f * s
                 }
-                else -> {
-                    val mHalf = face.mouthHalfWidth * frame.mouthScaleX * s
-                    // Soft warm lip tone wash
+
+                // 1) Soft warm surrounding lip skin tone wash
+                canvas.fillOvalRadial(
+                    mx - openW * 1.25f, mouthY - 1.5f * s,
+                    mx + openW * 1.25f, mouthY + openH + 1.8f * s,
+                    mx, mouthY + openH * 0.42f, max(openW * 1.25f, openH * 1.15f),
+                    intArrayOf(scaleAlpha(0x38AC5B46, alphaInt), scaleAlpha(0x00AC5B46, alphaInt)),
+                    floatArrayOf(0f, 1f)
+                )
+
+                // 2) Sculpted organic mouth opening path (Cupid's-bow upper lip -> smooth dropping lower lip!)
+                val mouthP = canvas.detailPath
+                mouthP.reset()
+                if (frame.isSide) {
+                    val sideBackX = mx - openW * 1.10f
+                    val sideFrontX = min(mx + openW * 0.82f, 14.35f * s)
+                    mouthP.moveTo(sideBackX, mouthY + cornerLift * 0.45f)
+                    mouthP.quadTo(mx + openW * 0.12f, mouthY + upperArchLift - openH * 0.14f, sideFrontX, mouthY - 0.10f * s)
+                    mouthP.cubicTo(
+                        sideFrontX - 0.18f * s, mouthY + openH * 0.58f,
+                        mx + openW * 0.14f, mouthY + openH * 1.00f,
+                        sideBackX, mouthY + cornerLift * 0.45f
+                    )
+                    mouthP.close()
+                } else if (isShockedO) {
+                    mouthP.moveTo(mx - openW, mouthY + openH * 0.35f)
+                    mouthP.cubicTo(
+                        mx - openW, mouthY - openH * 0.48f,
+                        mx + openW, mouthY - openH * 0.48f,
+                        mx + openW, mouthY + openH * 0.35f
+                    )
+                    mouthP.cubicTo(
+                        mx + openW * 0.92f, mouthY + openH * 1.15f,
+                        mx - openW * 0.92f, mouthY + openH * 1.15f,
+                        mx - openW, mouthY + openH * 0.35f
+                    )
+                    mouthP.close()
+                } else {
+                    val leftX = mx - openW
+                    val rightX = mx + openW
+                    val cornerY = mouthY + cornerLift
+                    val topMidY = mouthY + upperArchLift
+                    val botMidY = mouthY + openH
+                    mouthP.moveTo(leftX, cornerY)
+                    mouthP.cubicTo(
+                        mx - openW * 0.52f, topMidY - 0.42f * s,
+                        mx - openW * 0.16f, topMidY - 0.10f * s,
+                        mx, topMidY + 0.08f * s
+                    )
+                    mouthP.cubicTo(
+                        mx + openW * 0.16f, topMidY - 0.10f * s,
+                        mx + openW * 0.52f, topMidY - 0.42f * s,
+                        rightX, cornerY
+                    )
+                    mouthP.cubicTo(
+                        mx + openW * 0.68f, botMidY + 0.25f * s,
+                        mx - openW * 0.68f, botMidY + 0.25f * s,
+                        leftX, cornerY
+                    )
+                    mouthP.close()
+                }
+
+                // Deep warm shaded oral cavity interior (never flat cartoon red/brown!)
+                canvas.fillPathLinear(
+                    mouthP, mx, mouthY - 0.6f * s, mx, mouthY + openH + 0.4f * s,
+                    intArrayOf(
+                        scaleAlpha(0xF03C1518, alphaInt),
+                        scaleAlpha(0xF0582125, alphaInt),
+                        scaleAlpha(0xEC6E2E32, alphaInt)
+                    ),
+                    floatArrayOf(0f, 0.52f, 1f)
+                )
+
+                // Clipped upper teeth arc & warm coral-rose tongue inside oral cavity
+                canvas.save()
+                canvas.clipPath(mouthP)
+
+                // Soft ivory upper teeth row cleanly tucked beneath upper lip
+                if (resolvedOpen >= 0.14f && !isShockedO) {
+                    val teethH = (0.72f + resolvedOpen * 0.42f).coerceAtMost(1.08f) * s
+                    val teethW = openW * 0.86f
+                    val teethTopY = mouthY + upperArchLift - 0.35f * s
                     canvas.fillOvalRadial(
-                        mx - mHalf * 0.92f, mouthY - 1.0f * s, mx + mHalf * 0.92f, mouthY + 2.0f * s,
-                        mx, mouthY + 0.45f * s, mHalf,
-                        intArrayOf(scaleAlpha(pal.lipFill, alphaInt), scaleAlpha(0x00B86B56, alphaInt)),
+                        mx - teethW, teethTopY - teethH * 0.45f,
+                        mx + teethW, teethTopY + teethH,
+                        mx, teethTopY + teethH * 0.35f, teethW * 1.05f,
+                        intArrayOf(
+                            scaleAlpha(0xF5F7F2EC, alphaInt),
+                            scaleAlpha(0xF0E5DBD0, alphaInt)
+                        ),
+                        floatArrayOf(0.55f, 1f)
+                    )
+                }
+
+                // Warm sculpted coral-rose tongue cushion along lower oral floor
+                if (resolvedOpen >= 0.24f) {
+                    val tongueW = openW * 0.72f
+                    val tongueTopY = mouthY + openH * 0.46f
+                    val tongueBotY = mouthY + openH + 1.35f * s
+                    canvas.fillOvalRadial(
+                        mx - tongueW, tongueTopY,
+                        mx + tongueW, tongueBotY,
+                        mx, tongueTopY + (tongueBotY - tongueTopY) * 0.35f, tongueW * 1.05f,
+                        intArrayOf(
+                            scaleAlpha(0xECD47270, alphaInt),
+                            scaleAlpha(0xE8B24F52, alphaInt)
+                        ),
                         floatArrayOf(0f, 1f)
                     )
-                    // Soft lower-lip pillow highlight
-                    canvas.fillOvalRadial(
-                        mx - mHalf * 0.62f, mouthY + 0.55f * s, mx + mHalf * 0.62f, mouthY + 2.15f * s,
-                        mx, mouthY + 1.35f * s, mHalf * 0.65f,
-                        intArrayOf(scaleAlpha(pal.lipLowerGlow, alphaInt), scaleAlpha(0x00F0C2A0, alphaInt)),
+                }
+                canvas.restore()
+
+                // Delicate natural lip outline rim around the opening
+                canvas.strokePath(mouthP, scaleAlpha(0xB87E4030, alphaInt), (0.64f * s).coerceAtLeast(0.52f))
+
+                // Soft lower-lip cushion highlight & subtle chin crease shifting gently downward as jaw opens!
+                canvas.fillOvalRadial(
+                    mx - openW * 0.65f, mouthY + openH + 0.15f * s,
+                    mx + openW * 0.65f, mouthY + openH + 1.55f * s,
+                    mx, mouthY + openH + 0.82f * s, openW * 0.72f,
+                    intArrayOf(scaleAlpha(0x3EE6B290, alphaInt), scaleAlpha(0x00E6B290, alphaInt)),
+                    floatArrayOf(0f, 1f)
+                )
+                canvas.fillOvalRadial(
+                    mx - openW * 0.52f, mouthY + openH + 1.15f * s,
+                    mx + openW * 0.52f, mouthY + openH + 2.30f * s,
+                    mx, mouthY + openH + 1.72f * s, openW * 0.56f,
+                    intArrayOf(scaleAlpha(0x3C7E482E, alphaInt), scaleAlpha(0x007E482E, alphaInt)),
+                    floatArrayOf(0f, 1f)
+                )
+            } else {
+                // Closed Natural Sculpted Lips (Zoom-Proof — ZERO hard corner beads or cartoon wires!)
+                val mHalf = mHalfBase
+                val curveDelta = when (facialExpression) {
+                    FacialExpression.HAPPY, FacialExpression.LAUGHING -> (face.smileDepth + 0.78f) * s
+                    FacialExpression.SAD -> -0.78f * s
+                    FacialExpression.ANGRY -> -0.42f * s
+                    else -> face.smileDepth * s
+                }
+                val cornerY = mouthY - (if (curveDelta > 0f) 0.22f * s else -0.18f * s)
+
+                // Soft warm upper & lower lip fullness wash
+                canvas.fillOvalRadial(
+                    mx - mHalf * 1.05f, mouthY - 1.15f * s, mx + mHalf * 1.05f, mouthY + 2.05f * s,
+                    mx, mouthY + 0.35f * s, mHalf * 1.08f,
+                    intArrayOf(scaleAlpha(pal.lipFill, alphaInt), scaleAlpha(0x00B86B56, alphaInt)),
+                    floatArrayOf(0f, 1f)
+                )
+                // Soft lower-lip pillow highlight
+                canvas.fillOvalRadial(
+                    mx - mHalf * 0.72f, mouthY + 0.45f * s, mx + mHalf * 0.72f, mouthY + 2.15f * s,
+                    mx, mouthY + 1.28f * s, mHalf * 0.75f,
+                    intArrayOf(scaleAlpha(pal.lipLowerGlow, alphaInt), scaleAlpha(0x00F0C2A0, alphaInt)),
+                    floatArrayOf(0f, 1f)
+                )
+                // Tapered sculpted closed lip-part line (slightly fuller in center, delicately fading at corners!)
+                val lipPartP = canvas.detailPath
+                lipPartP.reset()
+                lipPartP.moveTo(mx - mHalf, cornerY)
+                lipPartP.quadTo(mx, mouthY + curveDelta - 0.24f * s, mx + mHalf, cornerY)
+                lipPartP.quadTo(mx, mouthY + curveDelta + 0.40f * s, mx - mHalf, cornerY)
+                lipPartP.close()
+                canvas.fillPathSolid(lipPartP, lipLineC)
+
+                // Ultra-soft radial corner dimple shading (replaces hard solid dots -> buttery smooth at 4x zoom!)
+                if (!frame.isSide) {
+                    val dimpleR = 1.05f * s
+                    canvas.fillCircleRadial(
+                        mx - mHalf, cornerY, dimpleR,
+                        mx - mHalf, cornerY, dimpleR,
+                        intArrayOf(scaleAlpha(0x3C7E442E, alphaInt), scaleAlpha(0x007E442E, alphaInt)),
                         floatArrayOf(0f, 1f)
                     )
-                    // Delicate gentle smile crease
-                    val mp = canvas.detailPath
-                    mp.reset()
-                    mp.moveTo(mx - mHalf, mouthY - 0.25f * s)
-                    mp.quadTo(mx, mouthY + face.smileDepth * s, mx + mHalf, mouthY - 0.25f * s)
-                    canvas.strokePath(mp, lipLineC, (0.96f * s).coerceAtLeast(0.78f))
-                    // Tiny soft mouth-corner dimple shadows (gives genuine youthful smile charm!)
-                    if (!frame.isSide) {
-                        canvas.fillCircleSolid(mx - mHalf, mouthY - 0.25f * s, (0.58f * s).coerceAtLeast(0.45f), scaleAlpha(0x5A7E442E, alphaInt))
-                        canvas.fillCircleSolid(mx + mHalf, mouthY - 0.25f * s, (0.58f * s).coerceAtLeast(0.45f), scaleAlpha(0x5A7E442E, alphaInt))
-                    }
-                    // Soft subtle under-lip chin shadow
-                    canvas.fillOvalRadial(
-                        mx - mHalf * 0.55f, mouthY + 1.85f * s, mx + mHalf * 0.55f, mouthY + 3.05f * s,
-                        mx, mouthY + 2.45f * s, mHalf * 0.58f,
-                        intArrayOf(scaleAlpha(0x4A7E482E, alphaInt), scaleAlpha(0x007E482E, alphaInt)),
+                    canvas.fillCircleRadial(
+                        mx + mHalf, cornerY, dimpleR,
+                        mx + mHalf, cornerY, dimpleR,
+                        intArrayOf(scaleAlpha(0x3C7E442E, alphaInt), scaleAlpha(0x007E442E, alphaInt)),
                         floatArrayOf(0f, 1f)
                     )
                 }
+                // Soft subtle under-lip chin shadow
+                canvas.fillOvalRadial(
+                    mx - mHalf * 0.62f, mouthY + 1.75f * s, mx + mHalf * 0.62f, mouthY + 3.05f * s,
+                    mx, mouthY + 2.40f * s, mHalf * 0.65f,
+                    intArrayOf(scaleAlpha(0x3A7E482E, alphaInt), scaleAlpha(0x007E482E, alphaInt)),
+                    floatArrayOf(0f, 1f)
+                )
             }
         }
 
-        // 5. Rich Sculpted Multi-Lock Midnight-Navy Hair Crown (Feathered Bangs + Organic Downward Waves + Tapered V-Nape!)
+        // 5. Rich Sculpted Multi-Lock Midnight-Navy Hair Crown (Smooth Curved Sideburns + Feathered Bangs + Tapered V-Nape!)
         p.reset()
         when (orientation) {
             CharacterOrientation.FRONT -> {
-                // Sculpted asymmetric side-part crown + smooth diagonal sweeping bangs (matching Row 1 FRONT!)
-                p.moveTo(-17.4f * s, -22.8f * s)
-                p.lineTo(-18.8f * s, -29.0f * s)
+                // Sculpted asymmetric side-part crown + smooth curved temple sideburns (zero sharp spike over ears at 4x zoom!)
+                p.moveTo(-16.6f * s, -23.8f * s)
+                p.cubicTo(-17.8f * s, -26.2f * s, -18.6f * s, -28.0f * s, -18.8f * s, -29.8f * s)
                 p.cubicTo(-20.4f * s, -38.4f * s, -17.8f * s, -46.4f * s, -11.4f * s, -48.6f * s)
                 p.cubicTo(-9.6f * s, -49.6f * s, -8.4f * s, -51.4f * s, -4.8f * s, -52.8f * s)
                 p.cubicTo(1.4f * s, -54.4f * s, 11.2f * s, -52.8f * s, 16.6f * s, -45.8f * s)
-                p.cubicTo(20.0f * s, -40.8f * s, 19.8f * s, -32.2f * s, 18.8f * s, -29.0f * s)
-                p.lineTo(17.4f * s, -22.8f * s)
-                p.lineTo(15.8f * s, -25.6f * s)
+                p.cubicTo(20.0f * s, -40.8f * s, 19.8f * s, -32.2f * s, 18.8f * s, -29.8f * s)
+                p.cubicTo(18.6f * s, -28.0f * s, 17.8f * s, -26.2f * s, 16.6f * s, -23.8f * s)
+                p.quadTo(16.0f * s, -24.4f * s, 15.6f * s, -26.2f * s)
                 // Smooth sweeping diagonal bangs with subtle natural feathering (zero cartoon zig-zags!)
                 p.cubicTo(14.8f * s, -30.0f * s, 12.2f * s, -32.6f * s, 9.2f * s, -32.8f * s)
                 p.quadTo(6.6f * s, -33.2f * s, 4.8f * s, -34.2f * s)
                 p.quadTo(2.4f * s, -34.0f * s, -0.4f * s, -35.6f * s)
                 p.quadTo(-3.4f * s, -35.8f * s, -6.2f * s, -37.2f * s)
                 p.quadTo(-8.4f * s, -38.2f * s, -10.2f * s, -38.2f * s)
-                p.cubicTo(-13.4f * s, -35.2f * s, -15.2f * s, -30.2f * s, -15.8f * s, -25.6f * s)
+                p.cubicTo(-13.4f * s, -35.2f * s, -15.0f * s, -30.2f * s, -15.6f * s, -26.2f * s)
+                p.quadTo(-16.0f * s, -24.4f * s, -16.6f * s, -23.8f * s)
                 p.close()
             }
             CharacterOrientation.THREE_QUARTER_FRONT -> {
@@ -1496,8 +1757,8 @@ object ReferenceHuman2DRenderer {
                 p.quadTo(5.6f * s, -34.2f * s, 3.6f * s, -35.2f * s)
                 p.quadTo(0.8f * s, -35.4f * s, -2.6f * s, -36.8f * s)
                 p.cubicTo(-6.8f * s, -35.6f * s, -10.2f * s, -32.2f * s, -12.4f * s, -26.8f * s)
-                p.lineTo(-13.2f * s, -22.2f * s)
-                p.lineTo(-15.4f * s, -24.4f * s)
+                p.quadTo(-12.9f * s, -24.2f * s, -13.4f * s, -23.2f * s)
+                p.quadTo(-14.6f * s, -23.8f * s, -15.6f * s, -24.5f * s)
                 p.quadTo(-17.8f * s, -25.2f * s, -20.4f * s, -24.2f * s)
                 p.close()
             }
