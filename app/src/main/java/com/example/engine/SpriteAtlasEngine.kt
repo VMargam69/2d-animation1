@@ -330,18 +330,20 @@ object SpriteAtlasEngine {
         val baseStrokeW = (minDim * 0.0024f).coerceAtLeast(1.3f)
         stroke.strokeWidth = baseStrokeW
 
-        val skinFill = 0x3EF4C8A6
-        val skinStroke = 0x8A93C5FD.toInt()
-        val suitFill = 0x3E38BDF8
-        val suitStroke = 0x9438BDF8.toInt()
-        val hairFill = 0x448B5CF6
-        val hairStroke = 0x9AC4B5FD.toInt()
-        val accentFill = 0x42FB7185
-        val accentStroke = 0x98FDA4AF.toInt()
-        val legFill = 0x426366F1
-        val legStroke = 0x94A5B4FC.toInt()
-        val handFill = 0x422DD4BF
-        val handStroke = 0x985EEAD4.toInt()
+        val skinFill = 0x56DFAA84
+        val skinStroke = 0xCCE5B28C.toInt()
+        val suitFill = 0x60D9B25B
+        val suitStroke = 0xCCF0CC72.toInt()
+        val hairFill = 0x721B2131
+        val hairStroke = 0xCC94A3B8.toInt()
+        val accentFill = 0x5AB86B56
+        val accentStroke = 0xCCD8907C.toInt()
+        val legFill = 0x62456487
+        val legStroke = 0xCC85A8CE.toInt()
+        val handFill = 0x56DFAA84
+        val handStroke = 0xCCE5B28C.toInt()
+        val shoeFill = 0x66665145
+        val shoeStroke = 0xCCA89588.toInt()
 
         val xBias = when (pose) {
             AtlasPoseTemplate.FRONT -> 0f
@@ -402,7 +404,7 @@ object SpriteAtlasEngine {
                         canvas.drawOval(rect, stroke)
                     }
                     if (!isBackPose) {
-                        stroke.color = 0x5593C5FD
+                        stroke.color = 0x5ACBD5E1
                         stroke.strokeWidth = baseStrokeW * 0.75f
                         val fx = cx + sw * xBias
                         canvas.drawLine(fx, cy - rad * 0.86f, fx, cy + rad * 0.88f, stroke)
@@ -433,17 +435,13 @@ object SpriteAtlasEngine {
                     canvas.drawArc(rect, 110f, 200f, false, stroke)
                 }
                 AtlasPartSlot.HAIR_FRONT -> {
-                    val rad = min(sw, artH) * 0.40f
+                    val rad = min(sw, artH) * 0.39f
                     p.reset()
-                    p.moveTo(cx - rad * 0.98f, cy + rad * 0.22f)
-                    p.cubicTo(cx - rad * 1.05f, cy - rad * 0.95f, cx + rad * 1.05f, cy - rad * 0.95f, cx + rad * 0.98f, cy + rad * 0.22f)
-                    // Swept layered anime bangs
-                    p.lineTo(cx + rad * 0.62f, cy - rad * 0.16f)
-                    p.lineTo(cx + rad * 0.40f, cy + rad * 0.24f)
-                    p.lineTo(cx + rad * 0.12f, cy - rad * 0.20f)
-                    p.lineTo(cx - rad * 0.15f, cy + rad * 0.30f)
-                    p.lineTo(cx - rad * 0.45f, cy - rad * 0.18f)
-                    p.lineTo(cx - rad * 0.68f, cy + rad * 0.18f)
+                    p.moveTo(cx - rad * 0.96f, cy + rad * 0.24f)
+                    p.cubicTo(cx - rad * 1.04f, cy - rad * 0.96f, cx + rad * 1.04f, cy - rad * 0.96f, cx + rad * 0.96f, cy + rad * 0.24f)
+                    // Natural asymmetric side-part sweep matching calibrated 2D reference hair
+                    p.cubicTo(cx + rad * 0.72f, cy - rad * 0.16f, cx + rad * 0.22f, cy - rad * 0.30f, cx - rad * 0.22f, cy - rad * 0.14f)
+                    p.cubicTo(cx - rad * 0.44f, cy - rad * 0.04f, cx - rad * 0.74f, cy - rad * 0.08f, cx - rad * 0.96f, cy + rad * 0.24f)
                     p.close()
                     fill.color = hairFill
                     stroke.color = hairStroke
@@ -467,64 +465,70 @@ object SpriteAtlasEngine {
                     canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.CHEST_BODY -> {
-                    val halfShoulder = if (isSidePose) sw * 0.24f else sw * 0.35f
-                    val halfWaist = if (isSidePose) sw * 0.19f else sw * 0.25f
-                    val halfHip = if (isSidePose) sw * 0.23f else sw * 0.30f
-                    val topY = artTop + artH * 0.10f
-                    val waistY = artTop + artH * 0.66f
-                    val botY = b - artH * 0.10f
+                    val halfShoulder = if (isSidePose) sw * 0.21f else sw * 0.33f
+                    val halfWaist = if (isSidePose) sw * 0.18f else sw * 0.26f
+                    val halfHem = if (isSidePose) sw * 0.21f else sw * 0.30f
+                    val topY = artTop + artH * 0.09f
+                    val waistY = artTop + artH * 0.58f
+                    val botY = b - artH * 0.08f
                     p.reset()
                     p.moveTo(cx - sw * 0.11f, topY)
-                    p.quadTo(cx, topY + artH * 0.10f, cx + sw * 0.11f, topY)
-                    p.quadTo(cx + halfShoulder * 1.05f, topY + artH * 0.04f, cx + halfShoulder, topY + artH * 0.22f)
+                    p.quadTo(cx, topY + artH * 0.07f, cx + sw * 0.11f, topY)
+                    p.quadTo(cx + halfShoulder * 0.92f, topY + artH * 0.06f, cx + halfShoulder, topY + artH * 0.20f)
                     p.lineTo(cx + halfWaist, waistY)
-                    p.quadTo(cx + halfHip * 1.04f, waistY + artH * 0.14f, cx + halfHip, botY - artH * 0.04f)
-                    p.quadTo(cx, botY + artH * 0.05f, cx - halfHip, botY - artH * 0.04f)
-                    p.quadTo(cx - halfHip * 1.04f, waistY + artH * 0.14f, cx - halfWaist, waistY)
-                    p.lineTo(cx - halfShoulder, topY + artH * 0.22f)
-                    p.quadTo(cx - halfShoulder * 1.05f, topY + artH * 0.04f, cx - sw * 0.11f, topY)
+                    p.lineTo(cx + halfHem, botY - artH * 0.04f)
+                    p.quadTo(cx, botY + artH * 0.02f, cx - halfHem, botY - artH * 0.04f)
+                    p.lineTo(cx - halfWaist, waistY)
+                    p.lineTo(cx - halfShoulder, topY + artH * 0.20f)
+                    p.quadTo(cx - halfShoulder * 0.92f, topY + artH * 0.06f, cx - sw * 0.11f, topY)
                     p.close()
                     fill.color = suitFill
                     stroke.color = suitStroke
                     canvas.drawPath(p, fill)
                     canvas.drawPath(p, stroke)
-                    // Center seam & waist belt
-                    stroke.color = 0x6693C5FD
-                    stroke.strokeWidth = baseStrokeW * 0.75f
-                    canvas.drawLine(cx, topY + artH * 0.10f, cx, waistY, stroke)
-                    canvas.drawLine(cx - halfWaist, waistY, cx + halfWaist, waistY, stroke)
+                    // Mandarin collar V-notch, subtle kurta placket & side hem slits
+                    stroke.color = 0x80F4D788.toInt()
+                    stroke.strokeWidth = baseStrokeW * 0.85f
+                    if (!isBackPose) {
+                        val placketX = cx + sw * xBias * 0.55f
+                        canvas.drawLine(placketX, topY + artH * 0.07f, placketX, topY + artH * 0.44f, stroke)
+                    }
+                    // Side kurta slits near hem
+                    canvas.drawLine(cx - halfHem * 0.94f, botY - artH * 0.20f, cx - halfHem * 0.96f, botY - artH * 0.04f, stroke)
+                    canvas.drawLine(cx + halfHem * 0.94f, botY - artH * 0.20f, cx + halfHem * 0.96f, botY - artH * 0.04f, stroke)
                 }
                 AtlasPartSlot.EYE_WHITE -> {
                     val rx = sw * 0.34f
-                    val ry = artH * 0.30f
+                    val ry = artH * 0.24f
                     p.reset()
                     p.moveTo(cx - rx, cy)
-                    p.quadTo(cx, cy - ry * 1.45f, cx + rx, cy)
-                    p.quadTo(cx, cy + ry * 1.25f, cx - rx, cy)
+                    p.quadTo(cx, cy - ry * 1.40f, cx + rx, cy)
+                    p.quadTo(cx, cy + ry * 1.10f, cx - rx, cy)
                     p.close()
-                    fill.color = 0x52F8FAFC
-                    stroke.color = 0xAAFFFFFF.toInt()
+                    fill.color = 0x66F8FAFC
+                    stroke.color = 0xCCCBD5E1.toInt()
                     canvas.drawPath(p, fill)
                     canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.EYEBALL -> {
-                    val rad = min(sw, artH) * 0.32f
-                    fill.color = 0x6622D3EE
-                    stroke.color = 0xCC67E8F9.toInt()
+                    val rad = min(sw, artH) * 0.30f
+                    fill.color = 0x8C5C4033.toInt()
+                    stroke.color = 0xCCA1816E.toInt()
                     canvas.drawCircle(cx, cy, rad, fill)
                     canvas.drawCircle(cx, cy, rad, stroke)
-                    fill.color = 0xCC0F172A.toInt()
-                    canvas.drawCircle(cx, cy, rad * 0.52f, fill)
+                    fill.color = 0xD8141720.toInt()
+                    canvas.drawCircle(cx, cy, rad * 0.50f, fill)
                     fill.color = 0xE6FFFFFF.toInt()
-                    canvas.drawCircle(cx - rad * 0.28f, cy - rad * 0.28f, rad * 0.22f, fill)
+                    canvas.drawCircle(cx - rad * 0.28f, cy - rad * 0.28f, rad * 0.20f, fill)
                 }
                 AtlasPartSlot.EYELID -> {
                     val rx = sw * 0.34f
-                    val ry = artH * 0.28f
-                    stroke.color = 0xCCF472B6.toInt()
-                    stroke.strokeWidth = baseStrokeW * 1.6f
+                    val ry = artH * 0.26f
+                    stroke.color = 0xCCE2E8F0.toInt()
+                    stroke.strokeWidth = baseStrokeW * 1.55f
                     rect.set(cx - rx, cy - ry, cx + rx, cy + ry)
                     canvas.drawArc(rect, 195f, 150f, false, stroke)
+                    stroke.color = skinStroke
                     stroke.strokeWidth = baseStrokeW * 0.8f
                     rect.set(cx - rx * 0.8f, cy - ry * 1.35f, cx + rx * 0.8f, cy + ry * 0.65f)
                     canvas.drawArc(rect, 205f, 130f, false, stroke)
@@ -628,8 +632,8 @@ object SpriteAtlasEngine {
                 AtlasPartSlot.L_UPPER_ARM, AtlasPartSlot.L_LOWER_ARM,
                 AtlasPartSlot.R_UPPER_ARM, AtlasPartSlot.R_LOWER_ARM -> {
                     val isUpper = slot.name.contains("UPPER")
-                    val topHalf = sw * (if (isUpper) 0.29f else 0.25f)
-                    val botHalf = sw * (if (isUpper) 0.22f else 0.17f)
+                    val topHalf = sw * (if (isUpper) 0.28f else 0.23f)
+                    val botHalf = sw * (if (isUpper) 0.20f else 0.16f)
                     val topY = artTop + artH * 0.12f
                     val botY = b - artH * 0.10f
                     p.reset()
@@ -638,13 +642,23 @@ object SpriteAtlasEngine {
                     p.lineTo(cx + botHalf, botY - botHalf * 0.4f)
                     p.cubicTo(cx + botHalf, botY + botHalf * 0.55f, cx - botHalf, botY + botHalf * 0.55f, cx - botHalf, botY - botHalf * 0.4f)
                     p.close()
-                    fill.color = if (isUpper) suitFill else skinFill
-                    stroke.color = if (isUpper) suitStroke else skinStroke
+                    fill.color = skinFill
+                    stroke.color = skinStroke
                     canvas.drawPath(p, fill)
                     canvas.drawPath(p, stroke)
                     if (isUpper) {
-                        val cuffY = topY + (botY - topY) * 0.72f
-                        canvas.drawLine(cx - botHalf * 1.05f, cuffY, cx + botHalf * 1.05f, cuffY, stroke)
+                        val cuffY = topY + (botY - topY) * 0.62f
+                        val cuffHalf = topHalf * 0.88f
+                        p.reset()
+                        p.moveTo(cx - topHalf * 1.06f, topY + topHalf * 0.45f)
+                        p.cubicTo(cx - topHalf * 1.02f, topY - topHalf * 0.38f, cx + topHalf * 1.02f, topY - topHalf * 0.38f, cx + topHalf * 1.06f, topY + topHalf * 0.45f)
+                        p.lineTo(cx + cuffHalf * 1.08f, cuffY)
+                        p.quadTo(cx, cuffY + artH * 0.04f, cx - cuffHalf * 1.08f, cuffY)
+                        p.close()
+                        fill.color = suitFill
+                        stroke.color = suitStroke
+                        canvas.drawPath(p, fill)
+                        canvas.drawPath(p, stroke)
                     }
                 }
                 AtlasPartSlot.L_UPPER_LEG, AtlasPartSlot.L_LOWER_LEG,
@@ -667,37 +681,46 @@ object SpriteAtlasEngine {
                     canvas.drawPath(p, stroke)
                 }
                 AtlasPartSlot.R_FOOT, AtlasPartSlot.L_FOOT -> {
-                    val rw = sw * 0.36f
-                    val rh = artH * 0.26f
+                    val rw = sw * 0.37f
+                    val rh = artH * 0.22f
                     p.reset()
-                    p.moveTo(cx - rw * 0.72f, cy - rh)
-                    p.lineTo(cx + rw * 0.18f, cy - rh)
-                    p.cubicTo(cx + rw * 0.52f, cy - rh * 0.2f, cx + rw * 1.05f, cy, cx + rw, cy + rh * 0.65f)
-                    p.quadTo(cx + rw * 0.95f, cy + rh, cx + rw * 0.55f, cy + rh)
-                    p.lineTo(cx - rw * 0.76f, cy + rh)
-                    p.quadTo(cx - rw * 0.96f, cy + rh * 0.9f, cx - rw * 0.92f, cy + rh * 0.1f)
+                    p.moveTo(cx - rw * 0.68f, cy - rh)
+                    p.lineTo(cx + rw * 0.08f, cy - rh)
+                    p.cubicTo(cx + rw * 0.44f, cy - rh * 0.15f, cx + rw * 0.94f, cy + rh * 0.10f, cx + rw, cy + rh * 0.62f)
+                    p.quadTo(cx + rw * 0.96f, cy + rh, cx + rw * 0.62f, cy + rh)
+                    p.lineTo(cx - rw * 0.72f, cy + rh)
+                    p.quadTo(cx - rw * 0.92f, cy + rh * 0.88f, cx - rw * 0.88f, cy + rh * 0.12f)
                     p.close()
-                    fill.color = suitFill
-                    stroke.color = suitStroke
+                    fill.color = shoeFill
+                    stroke.color = shoeStroke
                     canvas.drawPath(p, fill)
                     canvas.drawPath(p, stroke)
-                    canvas.drawLine(cx - rw * 0.85f, cy + rh * 0.66f, cx + rw * 0.94f, cy + rh * 0.66f, stroke)
+                    stroke.color = 0xCCE2E8F0.toInt()
+                    canvas.drawLine(cx - rw * 0.72f, cy + rh * 0.78f, cx + rw * 0.84f, cy + rh * 0.78f, stroke)
                 }
                 AtlasPartSlot.HAND_OPEN, AtlasPartSlot.L_HAND_OPEN -> {
-                    val rH = min(sw, artH) * 0.36f
+                    val rH = min(sw, artH) * 0.37f
                     p.reset()
-                    p.moveTo(cx - rH * 0.55f, cy - rH * 0.75f)
-                    p.lineTo(cx + rH * 0.55f, cy - rH * 0.75f)
-                    // Thumb
-                    p.quadTo(cx + rH * 1.15f, cy - rH * 0.40f, cx + rH * 0.98f, cy + rH * 0.08f)
-                    p.quadTo(cx + rH * 0.82f, cy + rH * 0.30f, cx + rH * 0.58f, cy + rH * 0.16f)
-                    // Spread fingers fan
-                    p.lineTo(cx + rH * 0.52f, cy + rH * 0.86f)
-                    p.quadTo(cx + rH * 0.24f, cy + rH * 0.98f, cx + rH * 0.14f, cy + rH * 0.52f)
-                    p.lineTo(cx - rH * 0.04f, cy + rH * 0.96f)
-                    p.quadTo(cx - rH * 0.34f, cy + rH * 0.96f, cx - rH * 0.34f, cy + rH * 0.48f)
-                    p.lineTo(cx - rH * 0.62f, cy + rH * 0.74f)
-                    p.quadTo(cx - rH * 0.92f, cy + rH * 0.48f, cx - rH * 0.55f, cy - rH * 0.75f)
+                    p.moveTo(cx - rH * 0.40f, cy - rH * 0.82f)
+                    p.lineTo(cx + rH * 0.40f, cy - rH * 0.82f)
+                    // Angled thumb
+                    p.lineTo(cx + rH * 0.76f, cy - rH * 0.38f)
+                    p.lineTo(cx + rH * 0.96f, cy + rH * 0.06f)
+                    p.quadTo(cx + rH * 0.84f, cy + rH * 0.22f, cx + rH * 0.64f, cy + rH * 0.10f)
+                    p.lineTo(cx + rH * 0.46f, cy - rH * 0.14f)
+                    // 4 articulated fingers (index, middle, ring, pinky)
+                    p.lineTo(cx + rH * 0.50f, cy + rH * 0.78f)
+                    p.quadTo(cx + rH * 0.36f, cy + rH * 0.90f, cx + rH * 0.24f, cy + rH * 0.74f)
+                    p.lineTo(cx + rH * 0.20f, cy + rH * 0.18f)
+                    p.lineTo(cx + rH * 0.14f, cy + rH * 0.94f)
+                    p.quadTo(cx, cy + rH * 1.04f, cx - rH * 0.12f, cy + rH * 0.92f)
+                    p.lineTo(cx - rH * 0.12f, cy + rH * 0.18f)
+                    p.lineTo(cx - rH * 0.22f, cy + rH * 0.82f)
+                    p.quadTo(cx - rH * 0.36f, cy + rH * 0.92f, cx - rH * 0.46f, cy + rH * 0.76f)
+                    p.lineTo(cx - rH * 0.42f, cy + rH * 0.18f)
+                    p.lineTo(cx - rH * 0.56f, cy + rH * 0.60f)
+                    p.quadTo(cx - rH * 0.72f, cy + rH * 0.64f, cx - rH * 0.74f, cy + rH * 0.46f)
+                    p.lineTo(cx - rH * 0.60f, cy - rH * 0.22f)
                     p.close()
                     fill.color = handFill
                     stroke.color = handStroke

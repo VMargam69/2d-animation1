@@ -46,6 +46,8 @@ object SpriteAtlasRigRenderer {
         )
         val eyeClipPath = Path()
         val guidePath = Path()
+        val detailPath = Path()
+        val refCanvas = AndroidRef2DCanvas(guidePath, detailPath, guideFill, guideStroke, dst)
         val headMeshVerts = FloatArray(32)
         val rigSlots = Pseudo3DRigEngine.MutableRigSlotTransforms()
         // Quantized brightness ColorMatrixColorFilter pool (0.60f..1.40f in 0.02f steps -> 41 slots, zero per-frame alloc)
@@ -340,14 +342,38 @@ object SpriteAtlasRigRenderer {
             }
         }
 
+        val isGuideIdleAPose = showGuide &&
+            !bypassFrontBackArmClamp &&
+            kotlin.math.abs(pose.leftLegDeg) < 3f &&
+            kotlin.math.abs(pose.rightLegDeg) < 3f &&
+            kotlin.math.abs(pose.leftArmDeg) <= 18f &&
+            kotlin.math.abs(pose.rightArmDeg) <= 18f
+        val isGuideIdleLegs = showGuide &&
+            kotlin.math.abs(pose.leftLegDeg) <= 3f &&
+            kotlin.math.abs(pose.rightLegDeg) <= 3f &&
+            kotlin.math.abs(pose.leftKneeDeg) <= 3f &&
+            kotlin.math.abs(pose.rightKneeDeg) <= 3f
+        val guideLeftLegBaseDeg = if (isGuideIdleLegs) ReferenceHuman2DRenderer.guideLeftLegDeg(effectiveOrientation) else 0f
+        val guideRightLegBaseDeg = if (isGuideIdleLegs) ReferenceHuman2DRenderer.guideRightLegDeg(effectiveOrientation) else 0f
+        val guideLeftShX = ReferenceHuman2DRenderer.guideLeftShoulderX(effectiveOrientation) * s - fit.shoulderX * 0.45f * s
+        val guideRightShX = ReferenceHuman2DRenderer.guideRightShoulderX(effectiveOrientation) * s + fit.shoulderX * 0.45f * s
+        val guideShY = ReferenceHuman2DRenderer.guideShoulderY(effectiveOrientation) * s
+        val guideLeftHipX = ReferenceHuman2DRenderer.guideLeftHipX(effectiveOrientation) * s - fit.hipX * 0.40f * s
+        val guideRightHipX = ReferenceHuman2DRenderer.guideRightHipX(effectiveOrientation) * s + fit.hipX * 0.40f * s
+
         fun drawLeftAtlasArm() {
             val fx = limbFX.leftArm
-            val effUpper = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
+            val effUpper = if (isGuideIdleAPose) {
+                val base = ReferenceHuman2DRenderer.guideLeftArmDeg(effectiveOrientation)
+                base + (pose.leftArmDeg - 12f) * (if (isSide) 0.25f else 0.35f)
+            } else if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.leftArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
             } else {
                 pose.leftArmDeg + if (bypassFrontBackArmClamp) 0f else limbFX.armRestCompensationDeg * 0.25f
             }
-            val effLower = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
+            val effLower = if (isGuideIdleAPose) {
+                ReferenceHuman2DRenderer.guideLeftForearmDeg(effectiveOrientation)
+            } else if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.leftForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
             } else {
                 pose.leftForearmDeg
@@ -362,11 +388,11 @@ object SpriteAtlasRigRenderer {
             applyPartBrightness(fx.brightness)
             drawArmChain(
                 canvas = canvas,
-                originX = -shoulderSpread * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -28.5f * s + shoulderOffsetY + leftFollow.offsetY - breathShoulderLiftNorm * 18f * s,
+                originX = (if (showGuide) guideLeftShX else -shoulderSpread) * torsoTx.scaleX + leftFollow.offsetX + torsoTx.dx * 32f * s,
+                originY = (if (showGuide) guideShY else -28.5f * s) + shoulderOffsetY + leftFollow.offsetY - breathShoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
-                handDeg = leftHandDeg,
+                handDeg = if (isGuideIdleAPose) ReferenceHuman2DRenderer.guideHandDropDeg(effectiveOrientation, isLeft = true) + leftHandDeg else leftHandDeg,
                 upperBmp = upperBmp,
                 lowerBmp = lowerBmp,
                 handBmp = handBmp,
@@ -389,19 +415,26 @@ object SpriteAtlasRigRenderer {
                 handMirrorX = handMirror,
                 handPose = handPose,
                 showJointDebugOverlay = showJointDebugOverlay,
-                guideAccentColor = 0xFF38BDF8.toInt()
+                guideAccentColor = 0xFF38BDF8.toInt(),
+                isBackLimbGuide = if (showGuide) (isSide || isThreeQuarterBack) else armLayering.leftArmBehindTorso,
+                limbSideSign = -1f
             )
             paint.colorFilter = baseTintFilter
         }
 
         fun drawRightAtlasArm() {
             val fx = limbFX.rightArm
-            val effUpper = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
+            val effUpper = if (isGuideIdleAPose) {
+                val base = ReferenceHuman2DRenderer.guideRightArmDeg(effectiveOrientation)
+                base + (pose.rightArmDeg + 12f) * (if (isSide) 0.25f else 0.35f)
+            } else if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.rightArmDeg * 0.45f + fx.upperArmAngleDeg).coerceIn(-12f, 12f)
             } else {
                 pose.rightArmDeg + if (bypassFrontBackArmClamp) 0f else limbFX.armRestCompensationDeg * 0.25f
             }
-            val effLower = if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
+            val effLower = if (isGuideIdleAPose) {
+                ReferenceHuman2DRenderer.guideRightForearmDeg(effectiveOrientation)
+            } else if (limbFX.frontBackArmFxApplied && !bypassFrontBackArmClamp) {
                 (pose.rightForearmDeg * 0.45f + fx.lowerArmAngleDeg).coerceIn(-14f, 14f)
             } else {
                 pose.rightForearmDeg
@@ -410,11 +443,11 @@ object SpriteAtlasRigRenderer {
             applyPartBrightness(fx.brightness)
             drawArmChain(
                 canvas = canvas,
-                originX = shoulderSpread * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s,
-                originY = -28.5f * s + shoulderOffsetY + rightFollow.offsetY - breathShoulderLiftNorm * 18f * s,
+                originX = (if (showGuide) guideRightShX else shoulderSpread) * torsoTx.scaleX + rightFollow.offsetX + torsoTx.dx * 32f * s,
+                originY = (if (showGuide) guideShY else -28.5f * s) + shoulderOffsetY + rightFollow.offsetY - breathShoulderLiftNorm * 18f * s,
                 upperDeg = effUpper,
                 lowerDeg = effLower,
-                handDeg = rightHandDeg,
+                handDeg = if (isGuideIdleAPose) ReferenceHuman2DRenderer.guideHandDropDeg(effectiveOrientation, isLeft = false) + rightHandDeg else rightHandDeg,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_ARM],
                 lowerBmp = slices[AtlasPartSlot.R_LOWER_ARM],
                 handBmp = handBmp,
@@ -435,7 +468,9 @@ object SpriteAtlasRigRenderer {
                 handMirrorX = handMirror,
                 handPose = handPose,
                 showJointDebugOverlay = showJointDebugOverlay,
-                guideAccentColor = 0xFFF59E0B.toInt()
+                guideAccentColor = 0xFFF59E0B.toInt(),
+                isBackLimbGuide = if (showGuide) isThreeQuarterFront else armLayering.rightArmBehindTorso,
+                limbSideSign = 1f
             )
             paint.colorFilter = baseTintFilter
         }
@@ -457,9 +492,9 @@ object SpriteAtlasRigRenderer {
             val effectiveFootMirror = if (footMirrorAuto) -footMirror else footMirror
             drawLegChain(
                 canvas = canvas,
-                originX = -hipSpread,
+                originX = if (showGuide) guideLeftHipX else -hipSpread,
                 originY = 23f * s + hipOffsetY,
-                upperDeg = pose.leftLegDeg,
+                upperDeg = guideLeftLegBaseDeg + pose.leftLegDeg,
                 lowerDeg = pose.leftKneeDeg,
                 upperBmp = upperBmp,
                 lowerBmp = lowerBmp,
@@ -473,10 +508,14 @@ object SpriteAtlasRigRenderer {
                 limbScaleY = fx.scaleY,
                 upperMirrorX = upperMirror,
                 lowerMirrorX = if (lowerMirror) -footMirror else footMirror,
-                footMirrorX = effectiveFootMirror,
+                footMirrorX = if (showGuide && (footBmp == null || footBmp.isRecycled)) -1f else effectiveFootMirror,
                 rigFit = fit,
                 showJointDebugOverlay = showJointDebugOverlay,
-                guideAccentColor = 0xFFA78BFA.toInt()
+                guideAccentColor = 0xFFA78BFA.toInt(),
+                isBackLimbGuide = isSide,
+                limbSideSign = -1f,
+                guideOrientation = effectiveOrientation,
+                footCounterRotDeg = if (isGuideIdleLegs) -guideLeftLegBaseDeg else 0f
             )
             paint.colorFilter = baseTintFilter
         }
@@ -485,15 +524,16 @@ object SpriteAtlasRigRenderer {
             val fx = limbFX.rightLeg
             applyPartBrightness(fx.brightness)
             val footMirror = if (p3dActive && effectiveOrientation == CharacterOrientation.THREE_QUARTER_BACK) -1f else 1f
+            val rFootBmp = slices[AtlasPartSlot.R_FOOT]
             drawLegChain(
                 canvas = canvas,
-                originX = hipSpread,
+                originX = if (showGuide) guideRightHipX else hipSpread,
                 originY = 23f * s + hipOffsetY,
-                upperDeg = pose.rightLegDeg,
+                upperDeg = guideRightLegBaseDeg + pose.rightLegDeg,
                 lowerDeg = pose.rightKneeDeg,
                 upperBmp = slices[AtlasPartSlot.R_UPPER_LEG],
                 lowerBmp = slices[AtlasPartSlot.R_LOWER_LEG],
-                footBmp = slices[AtlasPartSlot.R_FOOT],
+                footBmp = rFootBmp,
                 s = s,
                 paint = paint,
                 scratch = scratch,
@@ -502,10 +542,14 @@ object SpriteAtlasRigRenderer {
                 limbScaleX = fx.scaleX,
                 limbScaleY = fx.scaleY,
                 lowerMirrorX = footMirror,
-                footMirrorX = footMirror,
+                footMirrorX = if (showGuide && (rFootBmp == null || rFootBmp.isRecycled)) 1f else footMirror,
                 rigFit = fit,
                 showJointDebugOverlay = showJointDebugOverlay,
-                guideAccentColor = 0xFF34D399.toInt()
+                guideAccentColor = 0xFF34D399.toInt(),
+                isBackLimbGuide = isThreeQuarterFront || isThreeQuarterBack,
+                limbSideSign = 1f,
+                guideOrientation = effectiveOrientation,
+                footCounterRotDeg = if (isGuideIdleLegs) -guideRightLegBaseDeg else 0f
             )
             paint.colorFilter = baseTintFilter
         }
@@ -520,7 +564,8 @@ object SpriteAtlasRigRenderer {
             } else if (showGuide) {
                 canvas.save()
                 canvas.translate(torsoTx.dx * 32f * s, -32f * s + neckOffsetY * 0.45f - breathVerticalLiftNorm * 10f * s)
-                drawGhostNeck(canvas, s, alphaInt, scratch)
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawNeck(scratch.refCanvas, s, effectiveOrientation, alphaInt)
                 canvas.restore()
             }
         }
@@ -556,7 +601,8 @@ object SpriteAtlasRigRenderer {
                 val bodyW = if (isSide) 44f * s else 58f * s
                 drawBitmapAnchored(canvas, bodyBmp, bodyW, 68f * s, 0.50f, 0.54f, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostTorso(canvas, s, isSide, alphaInt, scratch)
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawTorso(scratch.refCanvas, s, effectiveOrientation, alphaInt)
             }
             canvas.restore()
         }
@@ -617,7 +663,8 @@ object SpriteAtlasRigRenderer {
                     canvas.restore()
                 }
             } else if (showGuide) {
-                drawGhostHead(canvas, s, effectiveOrientation, pose, alphaInt, scratch)
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawHead(scratch.refCanvas, s, effectiveOrientation, isBlinking, pose.facialExpression, alphaInt)
             }
 
             // On SIDE profile, ear sits cleanly ON TOP of the side jaw/cranium
@@ -900,6 +947,26 @@ object SpriteAtlasRigRenderer {
                     Pseudo3DPartLayer.HEAD -> drawHeadGroup()
                 }
             }
+        } else if (showGuide) {
+            // Exact calibrated 5-view reference Z-order (matches ReferenceHuman2DRenderer.drawFullReferenceCharacter)
+            val guideLeftArmBehind = isSide || isThreeQuarterBack
+            val guideRightArmBehind = isThreeQuarterFront
+            drawHairBack()
+            if (guideLeftArmBehind) drawLeftAtlasArm()
+            if (guideRightArmBehind) drawRightAtlasArm()
+            if (isThreeQuarterFront || isThreeQuarterBack) {
+                drawRightAtlasLeg()
+                drawLeftAtlasLeg()
+            } else {
+                drawLeftAtlasLeg()
+                drawRightAtlasLeg()
+            }
+            drawNeckPart()
+            drawTorsoPart()
+            drawBodyAccPart()
+            if (!guideLeftArmBehind) drawLeftAtlasArm()
+            if (!guideRightArmBehind) drawRightAtlasArm()
+            drawHeadGroup()
         } else {
             // 100% Backward-compatible legacy Z-order when Pseudo-3D & custom order are disabled (Guardrail #8)
             drawHairBack()
@@ -985,7 +1052,9 @@ object SpriteAtlasRigRenderer {
         handMirrorX: Boolean = false,
         handPose: HandPoseType = HandPoseType.OPEN,
         showJointDebugOverlay: Boolean = false,
-        guideAccentColor: Int = 0xFFF59E0B.toInt()
+        guideAccentColor: Int = 0xFFF59E0B.toInt(),
+        isBackLimbGuide: Boolean = false,
+        limbSideSign: Float = 1f
     ) {
         val upperBoxW = 20f * s
         val upperBoxH = 34f * s
@@ -996,8 +1065,11 @@ object SpriteAtlasRigRenderer {
         val upperPatchRx = (upperBoxW * 0.36f).coerceAtLeast(1.5f)
         val upperPatchRy = (upperBoxW * 0.30f).coerceAtLeast(1.2f)
         val overlapDelta = rigFit.overlap * 0.28f * s
-        val upperLen = (27.5f * s - overlapDelta).coerceIn(upperBoxH * 0.34f, upperBoxH * 0.94f)
-        val lowerLen = (24.5f * s - overlapDelta * 0.85f).coerceIn(lowerBoxH * 0.34f, lowerBoxH * 0.94f)
+        val useCalibratedGuideArmLen = showGuide && (upperBmp == null || upperBmp.isRecycled) && (lowerBmp == null || lowerBmp.isRecycled)
+        val baseUpperLen = if (useCalibratedGuideArmLen) ReferenceHuman2DRenderer.GUIDE_UPPER_ARM_LEN * s else 27.5f * s
+        val baseLowerLen = if (useCalibratedGuideArmLen) ReferenceHuman2DRenderer.GUIDE_LOWER_ARM_LEN * s else 24.5f * s
+        val upperLen = (baseUpperLen - overlapDelta).coerceIn(upperBoxH * 0.34f, upperBoxH * 0.94f)
+        val lowerLen = (baseLowerLen - overlapDelta * 0.85f).coerceIn(lowerBoxH * 0.34f, lowerBoxH * 0.94f)
         val upperPivotV = ((0.14f + (upperAnchorY - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
         val lowerPivotV = ((0.14f + (lowerAnchorY - 0.14f) * 0.65f)).coerceIn(0.10f, 0.26f)
 
@@ -1015,16 +1087,17 @@ object SpriteAtlasRigRenderer {
             if (lowerBmp != null && !lowerBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, lowerBmp, lowerBoxW, lowerBoxH, 0.50f, lowerPivotV, lowerMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostTaperedLimb(
-                    canvas = canvas,
-                    topW = 10.6f * s,
-                    botW = 7.4f * s,
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawLimb(
+                    canvas = scratch.refCanvas,
+                    topW = ReferenceHuman2DRenderer.FOREARM_TOP_W * s,
+                    botW = ReferenceHuman2DRenderer.FOREARM_BOT_W * s,
                     length = lowerLen,
-                    fillArgb = 0x46F4C8A6,
-                    strokeArgb = 0xA8FBBF24,
+                    kind = ReferenceHuman2DRenderer.LimbKind.FOREARM,
+                    sideSign = limbSideSign,
+                    isBackLimb = isBackLimbGuide,
                     alphaInt = alphaInt,
-                    scratch = scratch,
-                    jointRadius = 3.2f * s
+                    s = s
                 )
             }
 
@@ -1042,7 +1115,8 @@ object SpriteAtlasRigRenderer {
             if (handBmp != null && !handBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, handBmp, 18.5f * s, 20f * s, 0.50f, 0.16f, handMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostHand(canvas, s, handPose, handMirrorX, alphaInt, scratch)
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawHand(scratch.refCanvas, s, handPose, limbSideSign > 0f, isBackLimbGuide, alphaInt)
             }
 
             if (propType != CharacterPropType.NONE) {
@@ -1061,17 +1135,17 @@ object SpriteAtlasRigRenderer {
             if (upperBmp != null && !upperBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, upperBmp, upperBoxW, upperBoxH, 0.50f, upperPivotV, upperMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostTaperedLimb(
-                    canvas = canvas,
-                    topW = 13.4f * s,
-                    botW = 10.0f * s,
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawLimb(
+                    canvas = scratch.refCanvas,
+                    topW = ReferenceHuman2DRenderer.UPPER_ARM_TOP_W * s,
+                    botW = ReferenceHuman2DRenderer.UPPER_ARM_BOT_W * s,
                     length = upperLen,
-                    fillArgb = 0x4838BDF8,
-                    strokeArgb = 0xAA60A5FA,
+                    kind = ReferenceHuman2DRenderer.LimbKind.UPPER_ARM,
+                    sideSign = limbSideSign,
+                    isBackLimb = isBackLimbGuide,
                     alphaInt = alphaInt,
-                    scratch = scratch,
-                    jointRadius = 4.2f * s,
-                    drawCuffLine = true
+                    s = s
                 )
             }
         }
@@ -1124,7 +1198,11 @@ object SpriteAtlasRigRenderer {
         footMirrorX: Float = 1f,
         rigFit: RigFitConfig = RigFitConfig(),
         showJointDebugOverlay: Boolean = false,
-        guideAccentColor: Int = 0xFF34D399.toInt()
+        guideAccentColor: Int = 0xFF34D399.toInt(),
+        isBackLimbGuide: Boolean = false,
+        limbSideSign: Float = 1f,
+        guideOrientation: CharacterOrientation = CharacterOrientation.FRONT,
+        footCounterRotDeg: Float = 0f
     ) {
         val hasFoot = footBmp != null && !footBmp.isRecycled
         val upperBoxW = 23f * s
@@ -1156,16 +1234,17 @@ object SpriteAtlasRigRenderer {
             if (lowerBmp != null && !lowerBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, lowerBmp, lowerBoxW, lowerBoxH, 0.50f, lowerPivotV, lowerMirrorX < 0f, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostTaperedLimb(
-                    canvas = canvas,
-                    topW = 12.6f * s,
-                    botW = 8.4f * s,
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawLimb(
+                    canvas = scratch.refCanvas,
+                    topW = ReferenceHuman2DRenderer.CALF_TOP_W * s,
+                    botW = ReferenceHuman2DRenderer.CALF_BOT_W * s,
                     length = lowerLen * 0.92f,
-                    fillArgb = 0x4A6366F1,
-                    strokeArgb = 0xAAA5B4FC,
+                    kind = ReferenceHuman2DRenderer.LimbKind.CALF,
+                    sideSign = limbSideSign,
+                    isBackLimb = isBackLimbGuide,
                     alphaInt = alphaInt,
-                    scratch = scratch,
-                    jointRadius = 3.8f * s
+                    s = s
                 )
             }
             if (showJointDebugOverlay) {
@@ -1181,7 +1260,11 @@ object SpriteAtlasRigRenderer {
                 }
             } else if (showGuide) {
                 canvas.translate(0f, lowerLen * 0.90f)
-                drawGhostFoot(canvas, s, footMirrorX, alphaInt, scratch)
+                if (footCounterRotDeg != 0f) {
+                    canvas.rotate(footCounterRotDeg)
+                }
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawFoot(scratch.refCanvas, s, guideOrientation, footMirrorX, isBackLimbGuide, alphaInt)
             }
             canvas.restore()
         }
@@ -1190,16 +1273,17 @@ object SpriteAtlasRigRenderer {
             if (upperBmp != null && !upperBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, upperBmp, upperBoxW, upperBoxH, 0.50f, upperPivotV, upperMirrorX, paint, scratch.dst)
             } else if (showGuide) {
-                drawGhostTaperedLimb(
-                    canvas = canvas,
-                    topW = 15.8f * s,
-                    botW = 12.0f * s,
+                scratch.refCanvas.bind(canvas)
+                ReferenceHuman2DRenderer.drawLimb(
+                    canvas = scratch.refCanvas,
+                    topW = ReferenceHuman2DRenderer.THIGH_TOP_W * s,
+                    botW = ReferenceHuman2DRenderer.THIGH_BOT_W * s,
                     length = upperLen,
-                    fillArgb = 0x4E4F46E5,
-                    strokeArgb = 0xAA818CF8,
+                    kind = ReferenceHuman2DRenderer.LimbKind.THIGH,
+                    sideSign = limbSideSign,
+                    isBackLimb = isBackLimbGuide,
                     alphaInt = alphaInt,
-                    scratch = scratch,
-                    jointRadius = 4.6f * s
+                    s = s
                 )
             }
         }
@@ -1443,419 +1527,166 @@ object SpriteAtlasRigRenderer {
         canvas.restore()
     }
 
-    private fun scaleAlpha(argb: Long, alphaInt: Int): Int {
-        val c = argb.toInt()
-        val a = ((Color.alpha(c) * alphaInt) / 255).coerceIn(0, 255)
-        return Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
+    private class AndroidRef2DPath(val native: Path) : Ref2DPath {
+        override fun reset() = native.reset()
+        override fun moveTo(x: Float, y: Float) = native.moveTo(x, y)
+        override fun lineTo(x: Float, y: Float) = native.lineTo(x, y)
+        override fun quadTo(cx: Float, cy: Float, x: Float, y: Float) = native.quadTo(cx, cy, x, y)
+        override fun cubicTo(c1x: Float, c1y: Float, c2x: Float, c2y: Float, x: Float, y: Float) =
+            native.cubicTo(c1x, c1y, c2x, c2y, x, y)
+        override fun close() = native.close()
     }
 
-    private fun drawGhostNeck(
-        canvas: Canvas,
-        s: Float,
-        alphaInt: Int,
-        scratch: DrawScratch
-    ) {
-        val p = scratch.guidePath
-        p.reset()
-        p.moveTo(-5.8f * s, -9.5f * s)
-        p.lineTo(5.8f * s, -9.5f * s)
-        p.quadTo(6.8f * s, -1.5f * s, 8.6f * s, 4.5f * s)
-        p.quadTo(0f, 7.5f * s, -8.6f * s, 4.5f * s)
-        p.quadTo(-6.8f * s, -1.5f * s, -5.8f * s, -9.5f * s)
-        p.close()
+    private class AndroidRef2DCanvas(
+        primaryNative: Path,
+        detailNative: Path,
+        private val fillPaint: Paint,
+        private val strokePaint: Paint,
+        private val rect: RectF
+    ) : Ref2DCanvas {
+        private lateinit var canvas: Canvas
+        override val primaryPath: Ref2DPath = AndroidRef2DPath(primaryNative)
+        override val detailPath: Ref2DPath = AndroidRef2DPath(detailNative)
 
-        scratch.guideFill.color = scaleAlpha(0x48F4C8A6, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(0x9E93C5FD, alphaInt)
-        scratch.guideStroke.strokeWidth = (1.35f * s).coerceAtLeast(1.1f)
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
-    }
-
-    private fun drawGhostTorso(
-        canvas: Canvas,
-        s: Float,
-        isSide: Boolean,
-        alphaInt: Int,
-        scratch: DrawScratch
-    ) {
-        val p = scratch.guidePath
-        p.reset()
-        val shoulderHalf = if (isSide) 15.5f * s else 25.5f * s
-        val waistHalf = if (isSide) 12.2f * s else 17.8f * s
-        val hipHalf = if (isSide) 15.0f * s else 21.8f * s
-        val topY = -32.5f * s
-        val waistY = 6.5f * s
-        val botY = 25.5f * s
-
-        p.moveTo(-7.5f * s, topY)
-        p.quadTo(0f, topY + 5.2f * s, 7.5f * s, topY) // collarbone neckline dip
-        p.cubicTo(
-            shoulderHalf * 0.72f, topY - 0.5f * s,
-            shoulderHalf + 1.5f * s, topY + 3.5f * s,
-            shoulderHalf, topY + 11.5f * s
-        )
-        p.cubicTo(
-            shoulderHalf - 1.5f * s, topY + 24f * s,
-            waistHalf + 1.8f * s, waistY - 8f * s,
-            waistHalf, waistY
-        )
-        p.quadTo(hipHalf + 1.5f * s, waistY + 10f * s, hipHalf, botY - 3f * s)
-        p.quadTo(0f, botY + 3.5f * s, -hipHalf, botY - 3f * s)
-        p.quadTo(-hipHalf - 1.5f * s, waistY + 10f * s, -waistHalf, waistY)
-        p.cubicTo(
-            -waistHalf - 1.8f * s, waistY - 8f * s,
-            -shoulderHalf + 1.5f * s, topY + 24f * s,
-            -shoulderHalf, topY + 11.5f * s
-        )
-        p.cubicTo(
-            -shoulderHalf - 1.5f * s, topY + 3.5f * s,
-            -shoulderHalf * 0.72f, topY - 0.5f * s,
-            -7.5f * s, topY
-        )
-        p.close()
-
-        scratch.guideFill.color = scaleAlpha(0x4638BDF8, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(0xB838BDF8, alphaInt)
-        scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.2f)
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
-
-        // Subtle anatomical chest guide, center placket & belt line
-        scratch.guideStroke.color = scaleAlpha(0x6693C5FD, alphaInt)
-        scratch.guideStroke.strokeWidth = (1.1f * s).coerceAtLeast(0.9f)
-        // Center sternum line
-        canvas.drawLine(0f, topY + 5.5f * s, 0f, waistY + 2f * s, scratch.guideStroke)
-        // Waist / belt band
-        scratch.guideFill.color = scaleAlpha(0x440EA5E9, alphaInt)
-        scratch.dst.set(-waistHalf - 0.8f * s, waistY - 1.8f * s, waistHalf + 0.8f * s, waistY + 3.4f * s)
-        canvas.drawRoundRect(scratch.dst, 2f * s, 2f * s, scratch.guideFill)
-        canvas.drawLine(-waistHalf - 0.5f * s, waistY + 0.8f * s, waistHalf + 0.5f * s, waistY + 0.8f * s, scratch.guideStroke)
-    }
-
-    private fun drawGhostTaperedLimb(
-        canvas: Canvas,
-        topW: Float,
-        botW: Float,
-        length: Float,
-        fillArgb: Long,
-        strokeArgb: Long,
-        alphaInt: Int,
-        scratch: DrawScratch,
-        jointRadius: Float,
-        drawCuffLine: Boolean = false
-    ) {
-        val topHalf = topW * 0.5f
-        val botHalf = botW * 0.5f
-        val capTop = topHalf * 0.82f
-        val capBot = botHalf * 0.85f
-        val p = scratch.guidePath
-        p.reset()
-        // Sculpted tapered anatomical limb with rounded ball-joint caps
-        p.moveTo(-topHalf, 0f)
-        p.cubicTo(-topHalf, -capTop * 1.15f, topHalf, -capTop * 1.15f, topHalf, 0f)
-        p.cubicTo(
-            topHalf * 1.06f, length * 0.34f,
-            botHalf * 1.08f, length * 0.70f,
-            botHalf, length
-        )
-        p.cubicTo(botHalf, length + capBot * 1.1f, -botHalf, length + capBot * 1.1f, -botHalf, length)
-        p.cubicTo(
-            -botHalf * 1.08f, length * 0.70f,
-            -topHalf * 1.06f, length * 0.34f,
-            -topHalf, 0f
-        )
-        p.close()
-
-        scratch.guideFill.color = scaleAlpha(fillArgb, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(strokeArgb, alphaInt)
-        scratch.guideStroke.strokeWidth = 1.45f
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
-
-        // Subtle concentric joint socket ring at origin pivot
-        scratch.guideStroke.color = scaleAlpha(0x58E2E8F0, alphaInt)
-        scratch.guideStroke.strokeWidth = 1.0f
-        canvas.drawCircle(0f, 0f, jointRadius, scratch.guideStroke)
-
-        if (drawCuffLine) {
-            val cuffY = length * 0.76f
-            val cuffHalf = topHalf + (botHalf - topHalf) * 0.76f
-            canvas.drawLine(-cuffHalf * 0.92f, cuffY, cuffHalf * 0.92f, cuffY, scratch.guideStroke)
-        }
-    }
-
-    private fun drawGhostHand(
-        canvas: Canvas,
-        s: Float,
-        handPose: HandPoseType,
-        mirrorX: Boolean,
-        alphaInt: Int,
-        scratch: DrawScratch
-    ) {
-        canvas.save()
-        if (mirrorX) canvas.scale(-1f, 1f)
-        val p = scratch.guidePath
-        p.reset()
-        when (handPose) {
-            HandPoseType.FIST -> {
-                // Compact clenched fist + tucked thumb
-                p.moveTo(-4.2f * s, -1.5f * s)
-                p.lineTo(4.4f * s, -1.5f * s)
-                p.quadTo(6.5f * s, 2.5f * s, 5.2f * s, 7.8f * s)
-                p.quadTo(0f, 10.2f * s, -5.0f * s, 7.6f * s)
-                p.quadTo(-6.6f * s, 3.0f * s, -4.2f * s, -1.5f * s)
-                p.close()
-            }
-            HandPoseType.POINT -> {
-                // Palm + extended index finger + thumb
-                p.moveTo(-3.8f * s, -1.5f * s)
-                p.lineTo(3.8f * s, -1.5f * s)
-                p.lineTo(5.6f * s, 4.0f * s)
-                p.lineTo(2.4f * s, 6.2f * s)
-                p.lineTo(1.8f * s, 13.8f * s)
-                p.quadTo(0.2f * s, 15.2f * s, -1.2f * s, 13.6f * s)
-                p.lineTo(-1.4f * s, 7.4f * s)
-                p.quadTo(-5.8f * s, 6.8f * s, -6.2f * s, 2.5f * s)
-                p.close()
-            }
-            else -> {
-                // Sculpted stylized open palm + thumb silhouette
-                p.moveTo(-3.8f * s, -1.5f * s)
-                p.lineTo(3.8f * s, -1.5f * s)
-                // Thumb flaring outward on right side
-                p.quadTo(7.8f * s, 0.5f * s, 7.2f * s, 4.0f * s)
-                p.quadTo(6.4f * s, 6.2f * s, 4.4f * s, 5.2f * s)
-                // Finger fan contour
-                p.quadTo(5.2f * s, 11.4f * s, 1.8f * s, 12.2f * s)
-                p.quadTo(-1.6f * s, 12.6f * s, -4.6f * s, 10.2f * s)
-                p.quadTo(-6.2f * s, 5.2f * s, -3.8f * s, -1.5f * s)
-                p.close()
-            }
-        }
-        scratch.guideFill.color = scaleAlpha(0x522DD4BF, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(0xB85EEAD4, alphaInt)
-        scratch.guideStroke.strokeWidth = (1.35f * s).coerceAtLeast(1.1f)
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
-        canvas.restore()
-    }
-
-    private fun drawGhostFoot(
-        canvas: Canvas,
-        s: Float,
-        footMirrorX: Float,
-        alphaInt: Int,
-        scratch: DrawScratch
-    ) {
-        canvas.save()
-        if (footMirrorX < 0f) canvas.scale(-1f, 1f)
-        val p = scratch.guidePath
-        p.reset()
-        // Sculpted cartoon sneaker silhouette (heel left, rounded toe right)
-        p.moveTo(-4.8f * s, -2.0f * s)
-        p.lineTo(4.2f * s, -2.0f * s)
-        p.cubicTo(7.5f * s, 1.5f * s, 13.8f * s, 2.5f * s, 14.2f * s, 7.6f * s)
-        p.quadTo(14.0f * s, 10.4f * s, 9.8f * s, 10.6f * s)
-        p.lineTo(-5.2f * s, 10.6f * s)
-        p.quadTo(-7.2f * s, 10.2f * s, -6.8f * s, 5.2f * s)
-        p.close()
-
-        scratch.guideFill.color = scaleAlpha(0x5838BDF8, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(0xB87DD3FC, alphaInt)
-        scratch.guideStroke.strokeWidth = (1.4f * s).coerceAtLeast(1.1f)
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
-
-        // Crisp sneaker sole line
-        scratch.guideStroke.color = scaleAlpha(0xA8E0F2FE, alphaInt)
-        scratch.guideStroke.strokeWidth = (1.2f * s).coerceAtLeast(1.0f)
-        canvas.drawLine(-5.8f * s, 8.2f * s, 13.2f * s, 8.2f * s, scratch.guideStroke)
-        canvas.restore()
-    }
-
-    private fun drawGhostHead(
-        canvas: Canvas,
-        s: Float,
-        orientation: CharacterOrientation,
-        pose: ProceduralRigRenderer.PoseAngles,
-        alphaInt: Int,
-        scratch: DrawScratch
-    ) {
-        val isSide = orientation == CharacterOrientation.SIDE
-        val isBack = orientation == CharacterOrientation.BACK || orientation == CharacterOrientation.THREE_QUARTER_BACK
-        val isThreeQuarter = orientation == CharacterOrientation.THREE_QUARTER_FRONT
-        val faceShift = when {
-            isSide -> 7.5f * s
-            isThreeQuarter -> 3.8f * s
-            else -> 0f
-        }
-        val strokeW = (1.6f * s).coerceAtLeast(1.2f)
-
-        // 1. Back Hair Silhouette behind head
-        val p = scratch.guidePath
-        p.reset()
-        p.moveTo(-22.5f * s, -32f * s)
-        p.cubicTo(-25f * s, -52f * s, 25f * s, -52f * s, 22.5f * s, -32f * s)
-        p.quadTo(25.5f * s, -14f * s, 17.5f * s, -6f * s)
-        p.quadTo(0f, -1.5f * s, -17.5f * s, -6f * s)
-        p.quadTo(-25.5f * s, -14f * s, -22.5f * s, -32f * s)
-        p.close()
-        scratch.guideFill.color = scaleAlpha(0x488B5CF6, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(0xA8C4B5FD, alphaInt)
-        scratch.guideStroke.strokeWidth = strokeW * 0.9f
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
-
-        // 2. Ears (behind front/3-4 cranium)
-        scratch.guideFill.color = scaleAlpha(0x48F4C8A6, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(0xA893C5FD, alphaInt)
-        scratch.guideStroke.strokeWidth = strokeW * 0.85f
-        if (!isSide) {
-            scratch.dst.set(-25.2f * s, -28.5f * s, -18.8f * s, -17.5f * s)
-            canvas.drawOval(scratch.dst, scratch.guideFill)
-            canvas.drawOval(scratch.dst, scratch.guideStroke)
-            if (!isThreeQuarter) {
-                scratch.dst.set(18.8f * s, -28.5f * s, 25.2f * s, -17.5f * s)
-                canvas.drawOval(scratch.dst, scratch.guideFill)
-                canvas.drawOval(scratch.dst, scratch.guideStroke)
-            }
+        fun bind(target: Canvas) {
+            canvas = target
         }
 
-        // 3. Anatomically sculpted cartoon cranium + tapered jaw & chin
-        p.reset()
-        if (isSide) {
-            p.moveTo(-18f * s, -28f * s)
-            p.cubicTo(-19f * s, -48f * s, 18f * s, -49f * s, 19.5f * s, -29f * s)
-            p.lineTo(22.5f * s, -21f * s) // subtle nose bridge
-            p.lineTo(19.2f * s, -18.5f * s)
-            p.quadTo(19.5f * s, -8.5f * s, 11.5f * s, -4.5f * s) // chin
-            p.quadTo(-8f * s, -2.5f * s, -16.5f * s, -14f * s) // jawline
-            p.close()
-        } else {
-            p.moveTo(-21.0f * s, -28.5f * s)
-            p.cubicTo(-21.5f * s, -49.5f * s, 21.5f * s, -49.5f * s, 21.0f * s, -28.5f * s)
-            p.cubicTo(20.5f * s, -15.5f * s, 13.5f * s, -6.5f * s, faceShift * 0.25f, -3.2f * s) // tapered chin
-            p.cubicTo(-13.5f * s, -6.5f * s, -20.5f * s, -15.5f * s, -21.0f * s, -28.5f * s)
-            p.close()
-        }
-        scratch.guideFill.color = scaleAlpha(if (isBack) 0x587C3AED else 0x4CF4C8A6, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(if (isBack) 0xB8C4B5FD else 0xB87DD3FC, alphaInt)
-        scratch.guideStroke.strokeWidth = strokeW
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
+        private fun unwrap(p: Ref2DPath): Path = (p as AndroidRef2DPath).native
 
-        // Side ear over profile jaw
-        if (isSide) {
-            scratch.dst.set(-8.5f * s, -27.5f * s, -2.0f * s, -17.0f * s)
-            canvas.drawOval(scratch.dst, scratch.guideFill)
-            canvas.drawOval(scratch.dst, scratch.guideStroke)
+        override fun save() { canvas.save() }
+        override fun restore() { canvas.restore() }
+        override fun translate(dx: Float, dy: Float) { canvas.translate(dx, dy) }
+        override fun rotate(deg: Float) { canvas.rotate(deg) }
+        override fun scale(sx: Float, sy: Float) { canvas.scale(sx, sy) }
+        override fun clipPath(path: Ref2DPath) { canvas.clipPath(unwrap(path)) }
+
+        override fun fillPathSolid(path: Ref2DPath, argb: Int) {
+            fillPaint.shader = null
+            fillPaint.color = argb
+            canvas.drawPath(unwrap(path), fillPaint)
         }
 
-        // 4. Stylized Cartoon Face Features (Front / 3/4 / Side)
-        if (!isBack) {
-            val eyeY = -23.5f * s
-            val eyeSpan = if (isThreeQuarter) 8.2f * s else 9.0f * s
-            val leftEyeX = if (isSide) faceShift + 3.5f * s else faceShift - eyeSpan
-            val rightEyeX = faceShift + eyeSpan
-
-            // Subtle anatomical face crosshair guide (very faint)
-            scratch.guideStroke.color = scaleAlpha(0x3093C5FD, alphaInt)
-            scratch.guideStroke.strokeWidth = (0.9f * s).coerceAtLeast(0.75f)
-            if (!isSide) {
-                canvas.drawLine(faceShift, -44f * s, faceShift, -4.5f * s, scratch.guideStroke)
+        override fun fillPathLinear(
+            path: Ref2DPath,
+            x0: Float, y0: Float,
+            x1: Float, y1: Float,
+            colors: IntArray,
+            stops: FloatArray
+        ) {
+            val dx = x1 - x0
+            val dy = y1 - y0
+            if (dx * dx + dy * dy < 0.001f) {
+                fillPathSolid(path, colors[0])
+                return
             }
-            canvas.drawLine(-17f * s, eyeY, 17f * s, eyeY, scratch.guideStroke)
-
-            // Draw expressive anime/cartoon eyes
-            fun drawGuideEye(ex: Float, rx: Float, ry: Float) {
-                scratch.dst.set(ex - rx, eyeY - ry, ex + rx, eyeY + ry)
-                scratch.guideFill.color = scaleAlpha(0xD8F8FAFC, alphaInt)
-                canvas.drawOval(scratch.dst, scratch.guideFill)
-                // Iris + pupil
-                scratch.guideFill.color = scaleAlpha(0xD838BDF8, alphaInt)
-                canvas.drawCircle(ex + (if (isSide) rx * 0.25f else 0f), eyeY + 0.3f * s, ry * 0.68f, scratch.guideFill)
-                scratch.guideFill.color = scaleAlpha(0xE80F172A, alphaInt)
-                canvas.drawCircle(ex + (if (isSide) rx * 0.3f else 0f), eyeY + 0.3f * s, ry * 0.38f, scratch.guideFill)
-                // Catchlight
-                scratch.guideFill.color = scaleAlpha(0xF0FFFFFF, alphaInt)
-                canvas.drawCircle(ex - rx * 0.2f, eyeY - ry * 0.25f, (1.1f * s).coerceAtLeast(0.8f), scratch.guideFill)
-                // Upper lash arc
-                scratch.guideStroke.color = scaleAlpha(0xD80F172A, alphaInt)
-                scratch.guideStroke.strokeWidth = (1.5f * s).coerceAtLeast(1.1f)
-                canvas.drawArc(scratch.dst, 195f, 150f, false, scratch.guideStroke)
-            }
-
-            if (isSide) {
-                drawGuideEye(leftEyeX, 3.2f * s, 4.2f * s)
-            } else {
-                drawGuideEye(leftEyeX, 4.2f * s, 4.4f * s)
-                drawGuideEye(rightEyeX, 4.2f * s, 4.4f * s)
-            }
-
-            // Sculpted eyebrows
-            scratch.guideStroke.color = scaleAlpha(0xC8A78BFA, alphaInt)
-            scratch.guideStroke.strokeWidth = (1.6f * s).coerceAtLeast(1.2f)
-            val browY = eyeY - 6.6f * s
-            val browTilt = when (pose.facialExpression) {
-                FacialExpression.ANGRY -> 1.8f * s
-                FacialExpression.SAD -> -1.5f * s
-                else -> 0f
-            }
-            if (isSide) {
-                canvas.drawLine(leftEyeX - 3.5f * s, browY - browTilt, leftEyeX + 3.5f * s, browY + browTilt, scratch.guideStroke)
-            } else {
-                canvas.drawLine(leftEyeX - 4.4f * s, browY - browTilt, leftEyeX + 4.0f * s, browY + browTilt, scratch.guideStroke)
-                canvas.drawLine(rightEyeX - 4.0f * s, browY + browTilt, rightEyeX + 4.4f * s, browY - browTilt, scratch.guideStroke)
-            }
-
-            // Subtle nose hint & expressive mouth
-            if (!isSide) {
-                scratch.guideStroke.color = scaleAlpha(0x9094A3B8, alphaInt)
-                scratch.guideStroke.strokeWidth = (1.1f * s).coerceAtLeast(0.9f)
-                canvas.drawLine(faceShift, -18.5f * s, faceShift + 1.2f * s, -16.0f * s, scratch.guideStroke)
-            }
-            val mouthY = -11.5f * s
-            val mouthX = if (isSide) faceShift + 5.5f * s else faceShift
-            scratch.guideStroke.color = scaleAlpha(0xC8FB7185, alphaInt)
-            scratch.guideStroke.strokeWidth = (1.5f * s).coerceAtLeast(1.1f)
-            when (pose.facialExpression) {
-                FacialExpression.SHOCKED, FacialExpression.TALKING -> {
-                    scratch.guideFill.color = scaleAlpha(0x66FB7185, alphaInt)
-                    scratch.dst.set(mouthX - 3.2f * s, mouthY - 2.6f * s, mouthX + 3.2f * s, mouthY + 2.8f * s)
-                    canvas.drawOval(scratch.dst, scratch.guideFill)
-                    canvas.drawOval(scratch.dst, scratch.guideStroke)
-                }
-                FacialExpression.ANGRY, FacialExpression.SAD -> {
-                    scratch.dst.set(mouthX - 5.2f * s, mouthY - 1.2f * s, mouthX + 5.2f * s, mouthY + 4.4f * s)
-                    canvas.drawArc(scratch.dst, 200f, 140f, false, scratch.guideStroke)
-                }
-                else -> {
-                    scratch.dst.set(mouthX - 5.5f * s, mouthY - 3.6f * s, mouthX + 5.5f * s, mouthY + 2.8f * s)
-                    canvas.drawArc(scratch.dst, 18f, 144f, false, scratch.guideStroke)
-                }
-            }
+            fillPaint.shader = LinearGradient(x0, y0, x1, y1, colors, stops, Shader.TileMode.CLAMP)
+            fillPaint.alpha = 255
+            canvas.drawPath(unwrap(path), fillPaint)
+            fillPaint.shader = null
         }
 
-        // 5. Stylized Swept Front Hair Bangs Crown
-        p.reset()
-        p.moveTo(-22.0f * s, -29.5f * s)
-        p.cubicTo(-23.5f * s, -50.5f * s, 23.5f * s, -50.5f * s, 22.0f * s, -29.5f * s)
-        if (!isBack) {
-            // Layered swept anime bangs across forehead
-            p.lineTo(15.5f * s, -35.5f * s)
-            p.lineTo(10.5f * s, -29.0f * s)
-            p.lineTo(4.0f * s, -36.0f * s)
-            p.lineTo(-2.5f * s, -28.0f * s)
-            p.lineTo(-9.5f * s, -35.5f * s)
-            p.lineTo(-15.5f * s, -30.5f * s)
-        } else {
-            p.quadTo(0f, -20f * s, -22.0f * s, -29.5f * s)
+        override fun fillPathRadial(
+            path: Ref2DPath,
+            cx: Float, cy: Float, radius: Float,
+            colors: IntArray,
+            stops: FloatArray
+        ) {
+            val r = radius.coerceAtLeast(0.5f)
+            fillPaint.shader = RadialGradient(cx, cy, r, colors, stops, Shader.TileMode.CLAMP)
+            fillPaint.alpha = 255
+            canvas.drawPath(unwrap(path), fillPaint)
+            fillPaint.shader = null
         }
-        p.close()
-        scratch.guideFill.color = scaleAlpha(0x668B5CF6, alphaInt)
-        scratch.guideStroke.color = scaleAlpha(0xCCC4B5FD, alphaInt)
-        scratch.guideStroke.strokeWidth = strokeW * 0.95f
-        canvas.drawPath(p, scratch.guideFill)
-        canvas.drawPath(p, scratch.guideStroke)
+
+        override fun strokePath(path: Ref2DPath, argb: Int, width: Float) {
+            strokePaint.color = argb
+            strokePaint.strokeWidth = width
+            canvas.drawPath(unwrap(path), strokePaint)
+        }
+
+        override fun fillRectSolid(l: Float, t: Float, r: Float, b: Float, argb: Int) {
+            fillPaint.shader = null
+            fillPaint.color = argb
+            rect.set(l, t, r, b)
+            canvas.drawRect(rect, fillPaint)
+        }
+
+        override fun fillRectLinear(
+            l: Float, t: Float, r: Float, b: Float,
+            x0: Float, y0: Float, x1: Float, y1: Float,
+            colors: IntArray,
+            stops: FloatArray
+        ) {
+            val dx = x1 - x0
+            val dy = y1 - y0
+            if (dx * dx + dy * dy < 0.001f) {
+                fillRectSolid(l, t, r, b, colors[0])
+                return
+            }
+            fillPaint.shader = LinearGradient(x0, y0, x1, y1, colors, stops, Shader.TileMode.CLAMP)
+            fillPaint.alpha = 255
+            rect.set(l, t, r, b)
+            canvas.drawRect(rect, fillPaint)
+            fillPaint.shader = null
+        }
+
+        override fun fillOvalSolid(l: Float, t: Float, r: Float, b: Float, argb: Int) {
+            fillPaint.shader = null
+            fillPaint.color = argb
+            rect.set(l, t, r, b)
+            canvas.drawOval(rect, fillPaint)
+        }
+
+        override fun fillOvalRadial(
+            l: Float, t: Float, r: Float, b: Float,
+            cx: Float, cy: Float, radius: Float,
+            colors: IntArray,
+            stops: FloatArray
+        ) {
+            fillPaint.shader = RadialGradient(cx, cy, radius.coerceAtLeast(0.5f), colors, stops, Shader.TileMode.CLAMP)
+            fillPaint.alpha = 255
+            rect.set(l, t, r, b)
+            canvas.drawOval(rect, fillPaint)
+            fillPaint.shader = null
+        }
+
+        override fun strokeOval(l: Float, t: Float, r: Float, b: Float, argb: Int, width: Float) {
+            strokePaint.color = argb
+            strokePaint.strokeWidth = width
+            rect.set(l, t, r, b)
+            canvas.drawOval(rect, strokePaint)
+        }
+
+        override fun fillCircleSolid(cx: Float, cy: Float, radius: Float, argb: Int) {
+            fillPaint.shader = null
+            fillPaint.color = argb
+            canvas.drawCircle(cx, cy, radius, fillPaint)
+        }
+
+        override fun fillCircleRadial(
+            cx: Float, cy: Float, radius: Float,
+            fx: Float, fy: Float, gradRadius: Float,
+            colors: IntArray,
+            stops: FloatArray
+        ) {
+            fillPaint.shader = RadialGradient(fx, fy, gradRadius.coerceAtLeast(0.5f), colors, stops, Shader.TileMode.CLAMP)
+            fillPaint.alpha = 255
+            canvas.drawCircle(cx, cy, radius, fillPaint)
+            fillPaint.shader = null
+        }
+
+        override fun strokeArc(l: Float, t: Float, r: Float, b: Float, startDeg: Float, sweepDeg: Float, argb: Int, width: Float) {
+            strokePaint.color = argb
+            strokePaint.strokeWidth = width
+            rect.set(l, t, r, b)
+            canvas.drawArc(rect, startDeg, sweepDeg, false, strokePaint)
+        }
+
+        override fun drawLine(x0: Float, y0: Float, x1: Float, y1: Float, argb: Int, width: Float) {
+            strokePaint.color = argb
+            strokePaint.strokeWidth = width
+            canvas.drawLine(x0, y0, x1, y1, strokePaint)
+        }
     }
 }
