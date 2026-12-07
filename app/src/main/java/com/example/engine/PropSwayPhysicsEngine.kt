@@ -132,7 +132,52 @@ object PropSwayPhysicsEngine {
                 lagOffsetScale = 1.3f,
                 idleBreathAmp = 0.9f
             )
-            CharacterPropType.CUSTOM_PNG -> PropPhysicsProfile(
+            CharacterPropType.CROWN -> PropPhysicsProfile(
+                stiffness = 78f,
+                damping = 8.8f,
+                inertiaScale = 0.55f,
+                gravityPendulum = 0.02f,
+                maxAngleDeg = 16f,
+                lagOffsetScale = 0.9f,
+                idleBreathAmp = 0.5f
+            )
+            CharacterPropType.SUNGLASSES -> PropPhysicsProfile(
+                stiffness = 95f,
+                damping = 10.5f,
+                inertiaScale = 0.30f,
+                gravityPendulum = 0.01f,
+                maxAngleDeg = 10f,
+                lagOffsetScale = 0.5f,
+                idleBreathAmp = 0.3f
+            )
+            CharacterPropType.BACKPACK -> PropPhysicsProfile(
+                stiffness = 56f,
+                damping = 7.5f,
+                inertiaScale = 0.75f,
+                gravityPendulum = 0.08f,
+                maxAngleDeg = 18f,
+                lagOffsetScale = 1.4f,
+                idleBreathAmp = 0.8f
+            )
+            CharacterPropType.GUITAR -> PropPhysicsProfile(
+                stiffness = 48f,
+                damping = 6.8f,
+                inertiaScale = 0.85f,
+                gravityPendulum = 0.12f,
+                maxAngleDeg = 24f,
+                lagOffsetScale = 1.6f,
+                idleBreathAmp = 0.9f
+            )
+            CharacterPropType.WINGS -> PropPhysicsProfile(
+                stiffness = 34f,
+                damping = 4.4f,
+                inertiaScale = 1.35f,
+                gravityPendulum = 0.05f,
+                maxAngleDeg = 32f,
+                lagOffsetScale = 2.4f,
+                idleBreathAmp = 2.6f
+            )
+            CharacterPropType.CUSTOM_PNG, CharacterPropType.CUSTOM_SVG -> PropPhysicsProfile(
                 stiffness = 50f,
                 damping = 5.8f,
                 inertiaScale = 1.15f,
@@ -151,15 +196,18 @@ object PropSwayPhysicsEngine {
                 idleBreathAmp = 1.4f
             )
         }
-        // Head-mounted props experience slightly tighter damping so hats/flowers bounce cleanly without flipping
-        return if (attachment == PropAttachmentPoint.HEAD) {
-            base.copy(
-                stiffness = base.stiffness * 1.14f,
-                damping = base.damping * 1.12f,
-                maxAngleDeg = (base.maxAngleDeg * 0.82f).coerceAtMost(38f)
+        return when (attachment) {
+            PropAttachmentPoint.HEAD, PropAttachmentPoint.FACE -> base.copy(
+                stiffness = base.stiffness * 1.18f,
+                damping = base.damping * 1.16f,
+                maxAngleDeg = (base.maxAngleDeg * 0.78f).coerceAtMost(32f)
             )
-        } else {
-            base
+            PropAttachmentPoint.BACK, PropAttachmentPoint.WAIST -> base.copy(
+                stiffness = base.stiffness * 1.08f,
+                damping = base.damping * 1.12f,
+                maxAngleDeg = (base.maxAngleDeg * 0.85f).coerceAtMost(34f)
+            )
+            else -> base
         }
     }
 
@@ -177,7 +225,8 @@ object PropSwayPhysicsEngine {
         val strength = clip.propSwayStrength.coerceIn(0f, 2f)
         if (strength <= 0.005f) return PropSwayState.ZERO
 
-        val hasProp = clip.propType != CharacterPropType.NONE
+        val primarySocketProp = clip.boneSocketProps.firstOrNull { it.isActiveProp && it.swayEnabled }
+        val hasProp = clip.propType != CharacterPropType.NONE || primarySocketProp != null
         val hasDynamicAccessory = rig != null && (
             rig.accessory == CharacterAccessory.CAPE ||
                 rig.accessory == CharacterAccessory.SCARF ||
@@ -192,7 +241,9 @@ object PropSwayPhysicsEngine {
         val safeFps = fps.coerceIn(12, 60).toFloat()
         val dt = 1f / safeFps
         val flipSign = if (clip.flipHorizontal) -1f else 1f
-        val baseProfile = profileFor(clip.propType, clip.propAttachment)
+        val activePropType = primarySocketProp?.propType ?: clip.propType
+        val activeAttachment = primarySocketProp?.socket ?: clip.propAttachment
+        val baseProfile = profileFor(activePropType, activeAttachment)
         val stiffnessScale = (clip.propSwayStiffness.coerceIn(10f, 140f) / 45f)
         val dampingScale = (clip.propSwayDamping.coerceIn(1.0f, 16f) / 5.5f)
         val customMaxAngle = clip.propSwayMaxAngleDeg.coerceIn(5f, 75f)
@@ -256,10 +307,11 @@ object PropSwayPhysicsEngine {
             val basePose = ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, phase, clip.orientation)
             val posed = basePose.withOffsets(offsets, evalBase.expressionOverride ?: clip.facialExpression)
 
-            val socketLocalDeg = when (clip.propAttachment) {
+            val socketLocalDeg = when (activeAttachment) {
                 PropAttachmentPoint.LEFT_HAND -> posed.bodyTiltDeg + posed.leftArmDeg + posed.leftForearmDeg
                 PropAttachmentPoint.RIGHT_HAND -> posed.bodyTiltDeg + posed.rightArmDeg + posed.rightForearmDeg
-                PropAttachmentPoint.HEAD -> posed.bodyTiltDeg + posed.headNodDeg
+                PropAttachmentPoint.HEAD, PropAttachmentPoint.FACE -> posed.bodyTiltDeg + posed.headNodDeg
+                PropAttachmentPoint.BACK, PropAttachmentPoint.WAIST -> posed.bodyTiltDeg
             }
             val socketWorldDeg = evalBase.rotation * flipSign + socketLocalDeg
             lastSocketWorldDeg = socketWorldDeg

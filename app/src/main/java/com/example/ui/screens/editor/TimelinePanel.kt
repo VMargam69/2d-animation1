@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.FacialExpressionEngine
 import com.example.engine.FacialExpressionPreset
+import com.example.ui.components.StudioProTrackSlider
 import com.example.engine.ProceduralRigRenderer
 import com.example.engine.SnapDragMode
 import com.example.engine.TimelineNleEngine
@@ -981,21 +982,18 @@ fun TimelinePanel(
                         fontWeight = FontWeight.SemiBold,
                         color = StudioTextSecondary
                     )
-                    Slider(
+                    StudioProTrackSlider(
                         value = waveformSensitivity.coerceIn(0.4f, 3.0f),
+                        valueRange = 0.4f..3.0f,
                         onValueChange = { raw ->
                             val snapped = (raw * 10f).toInt() / 10f
                             onWaveformSensitivityChange(snapped.coerceIn(0.4f, 3.0f))
                         },
-                        valueRange = 0.4f..3.0f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = EmeraldLayer,
-                            activeTrackColor = EmeraldLayer,
-                            inactiveTrackColor = StudioBorderSubtle
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("timeline_waveform_sensitivity_slider")
+                        defaultValue = 1.0f,
+                        accentColor = EmeraldLayer,
+                        compact = true,
+                        testTag = "timeline_waveform_sensitivity_slider",
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = String.format(Locale.US, "%.1fx", waveformSensitivity),

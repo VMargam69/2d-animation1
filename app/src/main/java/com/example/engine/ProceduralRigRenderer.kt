@@ -126,7 +126,12 @@ object ProceduralRigRenderer {
         pseudo3DHasKeyframedYaw: Boolean = false,
         pseudo3DHasKeyframedPitch: Boolean = false,
         pseudo3DHasKeyframedBodyTurn: Boolean = false,
-        drawGroundShadow: Boolean = true
+        drawGroundShadow: Boolean = true,
+        socketProps: List<BoneSocketAttachment> = emptyList(),
+        clothPhysics: ClothPhysicsConfig = ClothPhysicsConfig(),
+        sceneWindStrength: Float = 0.45f,
+        motionVx: Float = 0f,
+        quadrupedSpecies: QuadrupedSpecies = QuadrupedSpecies.AUTO
     ) {
         val p = ((phase % 1f) + 1f) % 1f
         val isRunPreset = preset == AnimationPresetType.RUNNING ||
@@ -249,7 +254,8 @@ object ProceduralRigRenderer {
                 rigFit = rig.spriteAtlasRig?.rigFit ?: RigFitConfig(),
                 leftHandDeg = pose.leftHandDeg,
                 rightHandDeg = pose.rightHandDeg,
-                bypassFrontBackArmClamp = poseOffsets.hasCustomOffsets
+                bypassFrontBackArmClamp = poseOffsets.hasCustomOffsets,
+                socketProps = socketProps
             )
             canvas.restore()
             return
@@ -270,7 +276,8 @@ object ProceduralRigRenderer {
                         propType = propType,
                         propAttachment = propAttachment,
                         customPropBitmap = customPropBitmap,
-                        propScale = propScale
+                        propScale = propScale,
+                        socketProps = socketProps
                     )
                 } else {
                     HumanRigDrawer.drawSkeletonPngRig(
@@ -284,25 +291,18 @@ object ProceduralRigRenderer {
                         propType = propType,
                         propAttachment = propAttachment,
                         customPropBitmap = customPropBitmap,
-                        propScale = propScale
+                        propScale = propScale,
+                        socketProps = socketProps
                     )
                 }
             } else {
+                val effCustomProps = PropAndModularChartRenderer.resolveEffectiveSocketList(
+                    socketProps, propType, propAttachment, propScale
+                )
+                val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
+                drawSimpleRigSocketsPass(canvas, effCustomProps, true, customPropBitmap, rigScale, pose, alphaInt, headY = -86f)
                 drawCustomSpriteRig(canvas, customBitmap, rigScale, alpha, tintOverlayColor)
-                if (propType != CharacterPropType.NONE) {
-                    val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
-                    canvas.save()
-                    when (propAttachment) {
-                        PropAttachmentPoint.LEFT_HAND -> canvas.translate(-28f * rigScale, 4f * rigScale)
-                        PropAttachmentPoint.RIGHT_HAND -> canvas.translate(28f * rigScale, 4f * rigScale)
-                        PropAttachmentPoint.HEAD -> canvas.translate(0f, -86f * rigScale)
-                    }
-                    PropAndModularChartRenderer.drawPropAtSocket(
-                        canvas, propType, customPropBitmap, rigScale * propScale, pose.propSwayDeg, alphaInt,
-                        pose.propSwayOffsetX * rigScale, pose.propSwayOffsetY * rigScale
-                    )
-                    canvas.restore()
-                }
+                drawSimpleRigSocketsPass(canvas, effCustomProps, false, customPropBitmap, rigScale, pose, alphaInt, headY = -86f)
             }
             if (tearsConfig.isActive) {
                 val alphaIntCustom = (alpha.coerceIn(0f, 1f) * 255).toInt()
@@ -362,65 +362,114 @@ object ProceduralRigRenderer {
                 timeSec = timeSec,
                 drawGroundShadow = drawGroundShadow,
                 bypassFrontBackArmClamp = poseOffsets.hasCustomOffsets,
+                socketProps = socketProps,
+                clothPhysics = clothPhysics,
+                sceneWindStrength = sceneWindStrength,
+                motionVx = motionVx,
                 drawAccessory = { c, acc, sc, acCol, prCol, st, al ->
                     drawHeadAccessory(c, acc, sc, acCol, prCol, st, al)
                 }
             )
             CharacterBodyType.BIRD -> {
-                drawBird(
-                    canvas, rig, orientation, pose, rigScale, alphaInt,
-                    skinColor, primaryColor, secondaryColor, accentColor
+                val effNonHum = PropAndModularChartRenderer.resolveEffectiveSocketList(socketProps, propType, propAttachment, propScale)
+                drawSimpleRigSocketsPass(canvas, effNonHum, true, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
+                CreatureMotion2DEngine.drawArticulatedBird(
+                    canvas = canvas,
+                    rig = rig,
+                    orientation = effectiveOrientation,
+                    preset = preset,
+                    phase = p * 2f * kotlin.math.PI.toFloat(),
+                    timeSec = timeSec,
+                    mouthOpen = pose.mouthOpen,
+                    s = rigScale,
+                    alphaInt = alphaInt,
+                    beakColor = skinColor,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    accentColor = accentColor
                 )
-                drawNonHumanoidPropIfEquipped(canvas, propType, propAttachment, customPropBitmap, rigScale, propScale, pose, alphaInt)
+                drawSimpleRigSocketsPass(canvas, effNonHum, false, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
             }
             CharacterBodyType.QUADRUPED -> {
-                drawQuadruped(
-                    canvas, rig, orientation, pose, rigScale, alphaInt,
-                    skinColor, primaryColor, secondaryColor, accentColor
+                val effNonHum = PropAndModularChartRenderer.resolveEffectiveSocketList(socketProps, propType, propAttachment, propScale)
+                drawSimpleRigSocketsPass(canvas, effNonHum, true, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
+                CreatureMotion2DEngine.drawArticulatedQuadruped(
+                    canvas = canvas,
+                    rig = rig,
+                    explicitSpecies = quadrupedSpecies,
+                    orientation = effectiveOrientation,
+                    preset = preset,
+                    phase = p * 2f * kotlin.math.PI.toFloat(),
+                    timeSec = timeSec,
+                    mouthOpen = pose.mouthOpen,
+                    s = rigScale,
+                    alphaInt = alphaInt,
+                    bellyColor = skinColor,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    accentColor = accentColor
                 )
-                drawNonHumanoidPropIfEquipped(canvas, propType, propAttachment, customPropBitmap, rigScale, propScale, pose, alphaInt)
+                drawSimpleRigSocketsPass(canvas, effNonHum, false, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
             }
             CharacterBodyType.VEHICLE -> {
+                val effNonHum = PropAndModularChartRenderer.resolveEffectiveSocketList(socketProps, propType, propAttachment, propScale)
+                drawSimpleRigSocketsPass(canvas, effNonHum, true, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
                 drawVehicle(
                     canvas, orientation, pose, rigScale, alphaInt,
                     skinColor, primaryColor, secondaryColor, accentColor
                 )
-                drawNonHumanoidPropIfEquipped(canvas, propType, propAttachment, customPropBitmap, rigScale, propScale, pose, alphaInt)
+                drawSimpleRigSocketsPass(canvas, effNonHum, false, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
             }
             CharacterBodyType.SPIRIT -> {
+                val effNonHum = PropAndModularChartRenderer.resolveEffectiveSocketList(socketProps, propType, propAttachment, propScale)
+                drawSimpleRigSocketsPass(canvas, effNonHum, true, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
                 drawSpirit(
                     canvas, rig, orientation, pose, rigScale, alphaInt,
                     skinColor, primaryColor, secondaryColor, accentColor
                 )
-                drawNonHumanoidPropIfEquipped(canvas, propType, propAttachment, customPropBitmap, rigScale, propScale, pose, alphaInt)
+                drawSimpleRigSocketsPass(canvas, effNonHum, false, customPropBitmap, rigScale, pose, alphaInt, headY = -56f)
             }
         }
 
         canvas.restore()
     }
 
-    private fun drawNonHumanoidPropIfEquipped(
+    private fun drawSimpleRigSocketsPass(
         canvas: Canvas,
-        propType: CharacterPropType,
-        propAttachment: PropAttachmentPoint,
+        attachments: List<BoneSocketAttachment>,
+        behindPass: Boolean,
         customPropBitmap: Bitmap?,
         rigScale: Float,
-        propScale: Float,
         pose: PoseAngles,
-        alphaInt: Int
+        alphaInt: Int,
+        headY: Float
     ) {
-        if (propType == CharacterPropType.NONE) return
-        canvas.save()
-        when (propAttachment) {
-            PropAttachmentPoint.LEFT_HAND -> canvas.translate(-32f * rigScale, 4f * rigScale)
-            PropAttachmentPoint.RIGHT_HAND -> canvas.translate(32f * rigScale, 4f * rigScale)
-            PropAttachmentPoint.HEAD -> canvas.translate(0f, -56f * rigScale)
+        if (attachments.isEmpty()) return
+        for (socket in PropAttachmentPoint.entries) {
+            if (attachments.none { it.isActiveProp && it.socket == socket }) continue
+            canvas.save()
+            when (socket) {
+                PropAttachmentPoint.LEFT_HAND -> canvas.translate(-30f * rigScale, 4f * rigScale)
+                PropAttachmentPoint.RIGHT_HAND -> canvas.translate(30f * rigScale, 4f * rigScale)
+                PropAttachmentPoint.HEAD -> canvas.translate(0f, headY * rigScale)
+                PropAttachmentPoint.FACE -> canvas.translate(0f, (headY + 20f) * rigScale)
+                PropAttachmentPoint.BACK -> canvas.translate(0f, -8f * rigScale)
+                PropAttachmentPoint.WAIST -> canvas.translate(0f, 18f * rigScale)
+            }
+            PropAndModularChartRenderer.drawSocketAttachments(
+                canvas = canvas,
+                attachments = attachments,
+                socket = socket,
+                behindPass = behindPass,
+                s = rigScale,
+                swayDeg = pose.propSwayDeg,
+                alphaInt = alphaInt,
+                swayOffsetX = pose.propSwayOffsetX * rigScale,
+                swayOffsetY = pose.propSwayOffsetY * rigScale,
+                fallbackBitmap = customPropBitmap
+            )
+            canvas.restore()
         }
-        PropAndModularChartRenderer.drawPropAtSocket(
-            canvas, propType, customPropBitmap, rigScale * propScale, pose.propSwayDeg, alphaInt,
-            pose.propSwayOffsetX * rigScale, pose.propSwayOffsetY * rigScale
-        )
-        canvas.restore()
     }
 
     private fun drawCustomSpriteRig(

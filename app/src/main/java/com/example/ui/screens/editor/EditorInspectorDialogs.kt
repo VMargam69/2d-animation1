@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.engine.KeyframeEvaluator
 import com.example.model.*
+import com.example.ui.components.StudioProSlider
 import com.example.ui.theme.*
 import java.util.Locale
 
@@ -112,15 +113,14 @@ fun ProjectSettingsDialog(
                     }
                 }
 
-                Text(
-                    "Scene Duration: $duration frames (${String.format(Locale.US, "%.1fs", duration.toFloat() / fps)})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = StudioTextSecondary
-                )
-                Slider(
+                StudioProSlider(
+                    label = "Scene Duration",
                     value = duration.toFloat(),
+                    valueRange = 24f..480f,
+                    valueText = "$duration f (${String.format(Locale.US, "%.1fs", duration.toFloat() / fps)})",
+                    defaultValue = 144f,
                     onValueChange = { duration = it.toInt() },
-                    valueRange = 24f..480f
+                    testTag = "project_duration_slider"
                 )
 
                 Text("Preview Quality Mode", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
@@ -695,6 +695,7 @@ fun CharacterActingAndPropsDialog(
     onFlipHorizontal: () -> Unit = {},
     onFlipVertical: () -> Unit = {},
     onOpenModularControl: () -> Unit = {},
+    onOpenBoneSocketDock: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val eval = remember(clip, currentFrame) { KeyframeEvaluator.evaluate(clip, currentFrame) }
@@ -1065,8 +1066,27 @@ fun CharacterActingAndPropsDialog(
 
                 HorizontalDivider(color = StudioBorderSubtle)
 
-                // 2. Hand & Head Prop Attachment System
-                Text("Attach Prop to Hand or Head", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                // 2. Multi-Socket Bone Prop Attachment System
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Bone-Socket Props (6 Sockets)", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                    FilledTonalButton(
+                        onClick = onOpenBoneSocketDock,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = AmberKeyframe.copy(alpha = 0.18f),
+                            contentColor = AmberKeyframe
+                        ),
+                        modifier = Modifier.testTag("open_bone_socket_dock_from_inspector")
+                    ) {
+                        Icon(Icons.Rounded.Category, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Live 6-Socket Dock", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(CharacterPropType.entries) { prop ->
                         FilterChip(
@@ -1076,6 +1096,8 @@ fun CharacterActingAndPropsDialog(
                                     onImportCustomPropPng { savedPath ->
                                         onUpdateClip { it.copy(propType = CharacterPropType.CUSTOM_PNG, customPropImagePath = savedPath) }
                                     }
+                                } else if (prop == CharacterPropType.CUSTOM_SVG) {
+                                    onOpenBoneSocketDock()
                                 } else {
                                     onUpdateClip { it.copy(propType = prop) }
                                 }
@@ -1088,8 +1110,8 @@ fun CharacterActingAndPropsDialog(
 
                 if (clip.propType != CharacterPropType.NONE) {
                     Text("Attachment Socket", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PropAttachmentPoint.entries.forEach { socket ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(PropAttachmentPoint.entries) { socket ->
                             FilterChip(
                                 selected = clip.propAttachment == socket,
                                 onClick = { onUpdateClip { it.copy(propAttachment = socket) } },
@@ -1377,6 +1399,63 @@ fun CharacterActingAndPropsDialog(
                         ) {
                             Text("Clear", color = CoralPlayhead)
                         }
+                    }
+                }
+
+                HorizontalDivider(color = StudioBorder)
+                Text("2D Verlet Cloth & Hair Physics", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+                val cloth = clip.clothPhysics
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Flowing Hair, Scarf, Cape & Hem", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
+                    Switch(
+                        checked = cloth.enabled,
+                        onCheckedChange = { on ->
+                            onUpdateClip { it.copy(clothPhysics = it.clothPhysics.copy(enabled = on)) }
+                        },
+                        modifier = Modifier.testTag("cloth_physics_enabled_switch")
+                    )
+                }
+                if (cloth.enabled) {
+                    LabeledSlider(
+                        "Cloth Wind Breeze",
+                        cloth.windStrength,
+                        0f..1.5f,
+                        "${(cloth.windStrength * 100).toInt()}%"
+                    ) { v ->
+                        onUpdateClip { it.copy(clothPhysics = it.clothPhysics.copy(windStrength = v)) }
+                    }
+                    LabeledSlider(
+                        "Fabric Flow",
+                        cloth.flowMultiplier,
+                        0f..1.8f,
+                        "${(cloth.flowMultiplier * 100).toInt()}%"
+                    ) { v ->
+                        onUpdateClip { it.copy(clothPhysics = it.clothPhysics.copy(flowMultiplier = v)) }
+                    }
+                    LabeledSlider(
+                        "Stiffness",
+                        cloth.stiffness,
+                        0.1f..1.0f,
+                        "${(cloth.stiffness * 100).toInt()}%"
+                    ) { v ->
+                        onUpdateClip { it.copy(clothPhysics = it.clothPhysics.copy(stiffness = v)) }
+                    }
+                }
+
+                HorizontalDivider(color = StudioBorder)
+                Text("4-Legged Creature Species", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(QuadrupedSpecies.entries) { sp ->
+                        FilterChip(
+                            selected = clip.quadrupedSpecies == sp,
+                            onClick = { onUpdateClip { it.copy(quadrupedSpecies = sp) } },
+                            label = { Text(sp.displayName, style = MaterialTheme.typography.labelMedium) },
+                            modifier = Modifier.testTag("quadruped_species_${sp.name.lowercase()}")
+                        )
                     }
                 }
             }
@@ -1752,21 +1831,17 @@ private fun LabeledSlider(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     valueLabel: String,
+    defaultValue: Float? = null,
     onChange: (Float) -> Unit
 ) {
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-            Text(valueLabel, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-        }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan)
-        )
-    }
+    StudioProSlider(
+        label = label,
+        value = value,
+        valueRange = range,
+        valueText = valueLabel,
+        defaultValue = defaultValue,
+        onValueChange = onChange,
+        accentColor = ElectricCyan,
+        compact = true
+    )
 }

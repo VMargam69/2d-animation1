@@ -37,6 +37,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.engine.*
 import com.example.model.*
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioProTrackSlider
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlin.math.hypot
@@ -1195,20 +1197,15 @@ private fun IkModularActionsTab(
                         }
                     }
 
-                    // Manual Frame-by-Frame Scrub Slider (0%..100%)
-                    Slider(
+                    // Manual Frame-by-Frame Precision Scrub Slider (0%..100%)
+                    StudioProTrackSlider(
                         value = previewProgress,
                         onValueChange = onScrubProgress,
                         valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = AmberKeyframe,
-                            activeTrackColor = AmberKeyframe,
-                            inactiveTrackColor = StudioBorderSubtle
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(28.dp)
-                            .testTag("action_preview_scrub_slider")
+                        defaultValue = 0f,
+                        accentColor = AmberKeyframe,
+                        compact = true,
+                        testTag = "action_preview_scrub_slider"
                     )
 
                     // Insert at Playhead + Cancel Controls (48dp touch targets)
@@ -1534,36 +1531,15 @@ private fun IkTimelineWorkspaceTab(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Head Tilt: ${workingHeadTilt.roundToInt()}°",
-                        color = StudioTextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    TextButton(
-                        onClick = { onHeadTiltChange(0f) },
-                        modifier = Modifier.heightIn(min = 40.dp)
-                    ) {
-                        Text("Center", color = ElectricCyan, fontSize = 11.sp)
-                    }
-                }
-                Slider(
+                StudioProSlider(
+                    label = "Head Tilt",
                     value = workingHeadTilt,
-                    onValueChange = onHeadTiltChange,
                     valueRange = -45f..45f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = ElectricCyan,
-                        activeTrackColor = ElectricCyan,
-                        inactiveTrackColor = StudioBorderSubtle
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ik_head_tilt_slider")
+                    valueText = "${workingHeadTilt.roundToInt()}°",
+                    onValueChange = onHeadTiltChange,
+                    defaultValue = 0f,
+                    accentColor = ElectricCyan,
+                    testTag = "ik_head_tilt_slider"
                 )
             }
         }

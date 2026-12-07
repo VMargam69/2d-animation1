@@ -157,7 +157,25 @@ object FpyApiRegistry {
             "add_prop",
             "add_prop(name='Prop', prop_type='TREE', x=0.5, y=0.65, scale=1.0, start=0.0, duration=0.0, sway=False)",
             CommandCategory.PROPS_TEXT_LAYERS,
-            "Add a built-in prop or attach a hand prop ('LANTERN','UMBRELLA','SWORD','MICROPHONE','BOOK','FLOWER', etc.)."
+            "Add a standalone stage prop ('LANTERN','UMBRELLA','SWORD','MICROPHONE','BOOK','FLOWER', etc.)."
+        ),
+        FpyCommandSpec(
+            "attach_prop",
+            "attach_prop(target='', prop_type='SWORD', socket='RIGHT_HAND', scale=1.0, offset_x=0.0, offset_y=0.0, rotation=0.0, behind=False, start=0.0, end=-1.0)",
+            CommandCategory.PROPS_TEXT_LAYERS,
+            "Attach a prop directly to a character bone socket ('RIGHT_HAND','LEFT_HAND','HEAD','FACE','BACK','WAIST') with offset, rotation, Z-order, and attach/detach window."
+        ),
+        FpyCommandSpec(
+            "set_cloth_physics",
+            "set_cloth_physics(target='', enabled=True, wind=0.5, stiffness=0.5, gravity=0.8, flow=1.0)",
+            CommandCategory.CHARACTER_ACTING,
+            "Configure 2D Verlet cloth & hair secondary physics (flowing hair, scarf/gamcha, cape, kurta hem) on a character clip."
+        ),
+        FpyCommandSpec(
+            "set_ambient_life",
+            "set_ambient_life(birds=4, butterflies=5, fish=3, animals=True, flag_wind=0.6)",
+            CommandCategory.PROJECT_SCENE,
+            "Configure 2D World living ecosystem: flapping sky birds (0..8), meadow butterflies (0..10), river/pond fish (0..6), grazing deer/cows, and Verlet flag wind."
         ),
         FpyCommandSpec(
             "add_svg_asset",
@@ -419,11 +437,15 @@ fpy.talk(hero, "Look at that glowing lantern!", start=1.2, duration=3.2, express
             val kf = clip.keyframes.firstOrNull()
             val startS = clip.startFrame.toFloat() / project.fps.coerceAtLeast(1)
             val durS = clip.durationFrames.toFloat() / project.fps.coerceAtLeast(1)
+            val activeSockets = PropSocketAssetCache.resolveEditableProps(clip)
+                .filter { it.isActiveProp }
+                .joinToString(",") { "${it.socket.name}=${it.propType.name}" }
+            val socketSuffix = if (activeSockets.isNotBlank()) ", props=[$activeSockets]" else ""
             sb.appendLine(
                 "  - \"${clip.name}\" [t=${"%.1f".format(startS)}s..${"%.1f".format(startS + durS)}s, " +
                     "pos=(${"%.2f".format(kf?.x ?: 0.5f)},${"%.2f".format(kf?.y ?: 0.65f)}), " +
                     "scale=${"%.2f".format(kf?.scaleX ?: 1f)}, orient=${clip.orientation.name}, " +
-                    "preset=${clip.animationPresetType.name}, expr=${clip.facialExpression.name}, kfs=${clip.keyframes.size}]"
+                    "preset=${clip.animationPresetType.name}, expr=${clip.facialExpression.name}, kfs=${clip.keyframes.size}$socketSuffix]"
             )
         }
         if (scene.cameraBoxes.isNotEmpty() || scene.cameraKeyframes.isNotEmpty()) {
@@ -454,6 +476,8 @@ fpy.talk(hero, "Look at that glowing lantern!", start=1.2, duration=3.2, express
         appendLine("- weather: NONE, RAIN, FOG, FALLING_LEAVES, FIRE_SPARKS, SMOKE, DUST_MOTES, SNOW")
         appendLine("- vfx style: NONE, RAIN, SNOW, FIREFLIES, PETALS, SPARKLES, CONFETTI, EMBERS")
         appendLine("- color_grade: NONE, GOLDEN_HOUR, MIDNIGHT_BLUE, NOIR_DRAMATIC, NEON_CYBER, WARM_CINEMA")
+        appendLine("- prop_type: NONE, SWORD, SHIELD, CROWN, SUNGLASSES, BACKPACK, GUITAR, WINGS, LANTERN, UMBRELLA, MICROPHONE, MAGIC_WAND, BOOK, FLOWER, COFFEE_MUG, SMARTPHONE")
+        appendLine("- socket: RIGHT_HAND, LEFT_HAND, HEAD, FACE, BACK, WAIST")
         appendLine("- bubble_style: SPEECH, THOUGHT, SHOUT, SUBTITLE, NONE")
         appendLine("- easing: LINEAR, EASE_IN, EASE_OUT, EASE_IN_OUT, BOUNCE")
     }

@@ -40,6 +40,7 @@ import com.example.engine.PngSkeletonProcessor
 import com.example.engine.ProceduralRigRenderer
 import com.example.model.*
 import com.example.ui.components.CharacterPreviewCanvas
+import com.example.ui.components.StudioProSlider
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
@@ -670,12 +671,18 @@ fun CustomCharacterStudioDialog(
                                             Text(if (isCleaningBg) "Cleaning..." else "Remove BG", color = EmeraldLayer)
                                         }
                                     }
-                                    Slider(
+                                    StudioProSlider(
+                                        label = "BG Tolerance",
                                         value = skeleton.bgTolerance.toFloat(),
+                                        valueRange = 10f..100f,
+                                        valueText = "${skeleton.bgTolerance}",
+                                        defaultValue = 35f,
+                                        accentColor = EmeraldLayer,
+                                        compact = true,
+                                        testTag = "custom_char_bg_tolerance_slider",
                                         onValueChange = { v ->
                                             draft = draft.copy(skeletonRig = skeleton.copy(bgTolerance = v.toInt()))
-                                        },
-                                        valueRange = 10f..100f
+                                        }
                                     )
                                 }
                             }

@@ -391,8 +391,14 @@ object ProceduralWorld2DEngine {
                 if (effectiveConfig.cloudDensity > 0.02f) {
                     drawVolumetricClouds(canvas, width, height, horizonY, animTimeSec, effectiveConfig, palette, paint)
                 }
-                if (effectiveConfig.ambientWildlife && palette.daylightFactor > 0.25f) {
-                    drawDistantGlidingBirds(canvas, width, height, horizonY, animTimeSec, effectiveConfig.seed, palette, paint, path)
+                if (effectiveConfig.ambientWildlife) {
+                    if (effectiveConfig.ambientLife.enabled && effectiveConfig.ambientLife.birdCount > 0) {
+                        AmbientLife2DRenderer.drawSkyBirdFlock(
+                            canvas, width, height, horizonY, animTimeSec, effectiveConfig, palette, paint, path
+                        )
+                    } else if (!effectiveConfig.ambientLife.enabled && palette.daylightFactor > 0.25f) {
+                        drawDistantGlidingBirds(canvas, width, height, horizonY, animTimeSec, effectiveConfig.seed, palette, paint, path)
+                    }
                 }
             }
         }
@@ -408,23 +414,25 @@ object ProceduralWorld2DEngine {
             WorldCustomAssetCache.drawCustomLayersForPlane(canvas, width, height, rawTimeSec, effectiveConfig, WorldCustomLayerPlane.FAR_HORIZON, paint)
         }
 
-        // LAYER 4 (0.55x): Studio-Grade Biome Midground Story Set + Custom MID PNG/SVG
+        // LAYER 4 (0.55x): Studio-Grade Biome Midground Story Set + Grazing Wildlife + Custom MID PNG/SVG
         val midScroll = computeParallaxScrollOffsetNorm(effectiveConfig, DEPTH_MIDGROUND, rawTimeSec)
         withParallaxLayer(canvas, width, height, camera, worldCam, DEPTH_MIDGROUND, isDirectorStage) {
             if (hasBiome) {
                 drawHorizontallyScrolled(canvas, width, height, midScroll) {
                     World2DBiomeArtRenderer.drawMidgroundStorySet(canvas, width, height, horizonY, animTimeSec, effectiveConfig, palette, paint, path)
+                    AmbientLife2DRenderer.drawMidgroundWildlife(canvas, width, height, horizonY, animTimeSec, effectiveConfig, palette, paint, path)
                 }
             }
             WorldCustomAssetCache.drawCustomLayersForPlane(canvas, width, height, rawTimeSec, effectiveConfig, WorldCustomLayerPlane.MIDGROUND, paint)
         }
 
-        // LAYER 5 (1.00x): Textured Stage Ground Plane + Custom STAGE PNG/SVG
+        // LAYER 5 (1.00x): Textured Stage Ground Plane + River/Pond Fish + Custom STAGE PNG/SVG
         val groundScroll = computeParallaxScrollOffsetNorm(effectiveConfig, DEPTH_STAGE_GROUND, rawTimeSec)
         withParallaxLayer(canvas, width, height, camera, worldCam, DEPTH_STAGE_GROUND, isDirectorStage) {
             if (hasBiome) {
                 drawHorizontallyScrolled(canvas, width, height, groundScroll) {
                     World2DBiomeArtRenderer.drawRichStageGroundPlane(canvas, width, height, horizonY, effectiveConfig, palette, paint, path)
+                    AmbientLife2DRenderer.drawWaterFish(canvas, width, height, horizonY, animTimeSec, effectiveConfig, palette, paint, path)
                 }
             }
             WorldCustomAssetCache.drawCustomLayersForPlane(canvas, width, height, rawTimeSec, effectiveConfig, WorldCustomLayerPlane.STAGE, paint)
@@ -521,8 +529,14 @@ object ProceduralWorld2DEngine {
                     drawForegroundFraming(canvas, width, height, animTimeSec, effectiveConfig, palette, paint, path)
                 }
             }
-            if (hasBiome && effectiveConfig.ambientWildlife && palette.lampGlowFactor > 0.25f) {
-                drawAmbientNightFireflies(canvas, width, height, animTimeSec, effectiveConfig.seed, palette.lampGlowFactor, paint)
+            if (hasBiome && effectiveConfig.ambientWildlife) {
+                val fgHorizonY = height * effectiveConfig.horizonYNorm.coerceIn(0.42f, 0.84f)
+                AmbientLife2DRenderer.drawMeadowButterflies(
+                    canvas, width, height, fgHorizonY, animTimeSec, effectiveConfig, palette, paint, path
+                )
+                if (palette.lampGlowFactor > 0.25f) {
+                    drawAmbientNightFireflies(canvas, width, height, animTimeSec, effectiveConfig.seed, palette.lampGlowFactor, paint)
+                }
             }
             WorldCustomAssetCache.drawCustomLayersForPlane(canvas, width, height, rawTimeSec, effectiveConfig, WorldCustomLayerPlane.FOREGROUND, paint)
         }

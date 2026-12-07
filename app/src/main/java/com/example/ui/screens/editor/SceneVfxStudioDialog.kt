@@ -34,6 +34,7 @@ import com.example.engine.ProceduralRigRenderer
 import com.example.engine.WorldCustomAssetCache
 import com.example.engine.WorldDragTarget
 import com.example.model.*
+import com.example.ui.components.StudioProSlider
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -145,6 +146,7 @@ fun SceneVfxInlineDock(
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(StudioObsidian)
+                        .horizontalScroll(rememberScrollState())
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
@@ -154,7 +156,6 @@ fun SceneVfxInlineDock(
                         selected = activeTab == 0,
                         accent = ElectricCyan,
                         testTag = "vfx_tab_world",
-                        modifier = Modifier.weight(1f),
                         onClick = { activeTab = 0 }
                     )
                     DockTabChip(
@@ -163,9 +164,19 @@ fun SceneVfxInlineDock(
                         selected = activeTab == 1,
                         accent = EmeraldLayer,
                         testTag = "vfx_tab_animate",
-                        modifier = Modifier.weight(1.08f),
                         onClick = {
                             activeTab = 1
+                            onSelectDragTarget(null)
+                        }
+                    )
+                    DockTabChip(
+                        title = "Life",
+                        icon = Icons.Rounded.Pets,
+                        selected = activeTab == 4,
+                        accent = Color(0xFF34D399),
+                        testTag = "vfx_tab_life",
+                        onClick = {
+                            activeTab = 4
                             onSelectDragTarget(null)
                         }
                     )
@@ -175,7 +186,6 @@ fun SceneVfxInlineDock(
                         selected = activeTab == 2,
                         accent = AmberKeyframe,
                         testTag = "vfx_tab_layers",
-                        modifier = Modifier.weight(1.12f),
                         onClick = { activeTab = 2 }
                     )
                     DockTabChip(
@@ -184,7 +194,6 @@ fun SceneVfxInlineDock(
                         selected = activeTab == 3,
                         accent = VioletLayer,
                         testTag = "vfx_tab_effects",
-                        modifier = Modifier.weight(0.82f),
                         onClick = {
                             activeTab = 3
                             onSelectDragTarget(null)
@@ -274,6 +283,14 @@ fun SceneVfxInlineDock(
                         onUploadSvg = {
                             svgPicker.launch(arrayOf("image/svg+xml", "text/xml", "*/*"))
                         },
+                        onUpdateWorld = { transform ->
+                            onUpdateVfx { cfg -> cfg.copy(worldConfig = transform(cfg.worldConfig)) }
+                        }
+                    )
+                    4 -> WorldAmbientLifeTab(
+                        worldConfig = vfxConfig.worldConfig,
+                        isPlaying = isPlaying,
+                        onTogglePlayback = onTogglePlayback,
                         onUpdateWorld = { transform ->
                             onUpdateVfx { cfg -> cfg.copy(worldConfig = transform(cfg.worldConfig)) }
                         }
@@ -1761,32 +1778,16 @@ private fun VfxSliderRow(
     testTag: String,
     onValueChange: (Float) -> Unit
 ) {
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = label, fontSize = 11.sp, color = StudioTextSecondary)
-            Text(
-                text = valueText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = accent
-            )
-        }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = accent,
-                activeTrackColor = accent,
-                inactiveTrackColor = StudioBorder
-            ),
-            modifier = Modifier.height(32.dp).testTag(testTag)
-        )
-    }
+    StudioProSlider(
+        label = label,
+        value = value,
+        valueRange = range,
+        valueText = valueText,
+        onValueChange = onValueChange,
+        accentColor = accent,
+        compact = true,
+        testTag = testTag
+    )
 }
 
 private fun formatClock24(hours: Float): String {

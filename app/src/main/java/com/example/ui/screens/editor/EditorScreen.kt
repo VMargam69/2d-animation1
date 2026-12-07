@@ -202,6 +202,7 @@ fun EditorScreen(
     var canvasSplitFraction by remember { mutableFloatStateOf(0.52f) }
     var isDraggingSplitHandle by remember { mutableStateOf(false) }
     var isBonePoseMode by remember { mutableStateOf(false) }
+    var isBoneSocketDockOpen by remember { mutableStateOf(false) }
     var bonePoseAutoKey by remember { mutableStateOf(true) }
     val bonePoseState = remember { EditorBonePoseState() }
 
@@ -221,6 +222,9 @@ fun EditorScreen(
             isBonePoseMode = false
             bonePoseState.isActiveState.value = false
             bonePoseState.targetClipIdState.value = null
+        }
+        if (state.isDrawingMode || state.isCameraKeyMode || state.isIkPosingMode || selectedCharacterClip == null) {
+            isBoneSocketDockOpen = false
         }
     }
 
@@ -305,12 +309,18 @@ fun EditorScreen(
     LaunchedEffect(isWorldVfxDockOpen) {
         if (!isWorldVfxDockOpen) {
             activeWorldDragTarget = null
+        } else {
+            isBoneSocketDockOpen = false
         }
     }
 
     androidx.activity.compose.BackHandler(enabled = isWorldVfxDockOpen) {
         activeWorldDragTarget = null
         onCloseSheet()
+    }
+
+    androidx.activity.compose.BackHandler(enabled = isBoneSocketDockOpen) {
+        isBoneSocketDockOpen = false
     }
 
     val handleWorldDragDelta: (Float, Float) -> Unit = { dxNorm, dyNorm ->
@@ -462,6 +472,22 @@ fun EditorScreen(
                                     onCommitIkPose(selectedCharacterClip.id, offsets)
                                 },
                                 onDone = { isBonePoseMode = false },
+                                modifier = Modifier
+                                    .weight(0.42f)
+                                    .fillMaxHeight()
+                            )
+                        } else if (isBoneSocketDockOpen && selectedCharacterClip != null) {
+                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
+                                ?: selectedCharacterClip.name
+                            BoneSocketPropDock(
+                                clip = selectedCharacterClip,
+                                characterName = charLabel,
+                                currentFrame = state.currentFrame,
+                                fps = state.project.fps,
+                                isPlaying = state.isPlaying,
+                                onTogglePlayback = onTogglePlayback,
+                                onUpdateClip = onUpdateSelectedClip,
+                                onDone = { isBoneSocketDockOpen = false },
                                 modifier = Modifier
                                     .weight(0.42f)
                                     .fillMaxHeight()
@@ -682,6 +708,22 @@ fun EditorScreen(
                                     .weight(1f - canvasSplitFraction)
                                     .fillMaxWidth()
                             )
+                        } else if (isBoneSocketDockOpen && selectedCharacterClip != null) {
+                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
+                                ?: selectedCharacterClip.name
+                            BoneSocketPropDock(
+                                clip = selectedCharacterClip,
+                                characterName = charLabel,
+                                currentFrame = state.currentFrame,
+                                fps = state.project.fps,
+                                isPlaying = state.isPlaying,
+                                onTogglePlayback = onTogglePlayback,
+                                onUpdateClip = onUpdateSelectedClip,
+                                onDone = { isBoneSocketDockOpen = false },
+                                modifier = Modifier
+                                    .weight(1f - canvasSplitFraction)
+                                    .fillMaxWidth()
+                            )
                         } else {
                             TimelinePanel(
                             project = state.project,
@@ -867,6 +909,12 @@ fun EditorScreen(
                 onOpenColorAdjust = { onOpenSheet(ActiveEditorSheet.COLOR_ADJUST_INSPECTOR) },
                 onOpenMaskInspector = { onOpenSheet(ActiveEditorSheet.MASK_INSPECTOR) },
                 onOpenPseudo3D = { onOpenSheet(ActiveEditorSheet.PSEUDO_3D_INSPECTOR) },
+                isBoneSocketDockOpen = isBoneSocketDockOpen,
+                onOpenBoneSocketDock = {
+                    if (isWorldVfxDockOpen) onCloseSheet()
+                    isBonePoseMode = false
+                    isBoneSocketDockOpen = !isBoneSocketDockOpen
+                },
                 canBringSelectedLayerForward = run {
                     val selLayerId = state.selectedClip?.layerId ?: state.selectedLayerId
                     val sortedTopDown = activeScene.layers.sortedByDescending { it.orderIndex }
@@ -973,6 +1021,11 @@ fun EditorScreen(
                     onFlipHorizontal = { onFlipClip(true) },
                     onFlipVertical = { onFlipClip(false) },
                     onOpenModularControl = { onOpenIkStudio(1) },
+                    onOpenBoneSocketDock = {
+                        onCloseSheet()
+                        isBonePoseMode = false
+                        isBoneSocketDockOpen = true
+                    },
                     onDismiss = onCloseSheet
                 )
             }

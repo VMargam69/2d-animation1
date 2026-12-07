@@ -36,6 +36,7 @@ import com.example.engine.FullBodyAnimationDef
 import com.example.model.*
 import com.example.ui.components.CharacterPreviewCanvas
 import com.example.ui.components.FullBodySilhouetteCanvas
+import com.example.ui.components.StudioProSlider
 import com.example.ui.components.StudioSilhouettePalette
 import com.example.ui.theme.*
 import java.util.Locale
@@ -272,38 +273,30 @@ fun AnimationLibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Duration: ${durationFrames}F",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = StudioTextSecondary
-                                )
-                                Slider(
-                                    value = durationFrames.toFloat(),
-                                    onValueChange = { durationFrames = it.toInt() },
-                                    valueRange = 24f..240f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = ElectricCyan,
-                                        activeTrackColor = ElectricCyan
-                                    )
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Speed: ${String.format(Locale.US, "%.1fx", speedMultiplier)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = StudioTextSecondary
-                                )
-                                Slider(
-                                    value = speedMultiplier,
-                                    onValueChange = { speedMultiplier = (it * 10f).toInt() / 10f },
-                                    valueRange = 0.4f..2.5f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = AmberKeyframe,
-                                        activeTrackColor = AmberKeyframe
-                                    )
-                                )
-                            }
+                            StudioProSlider(
+                                label = "Duration",
+                                value = durationFrames.toFloat(),
+                                valueRange = 24f..240f,
+                                valueText = "${durationFrames}F",
+                                defaultValue = 72f,
+                                accentColor = ElectricCyan,
+                                compact = true,
+                                testTag = "anim_duration_slider",
+                                onValueChange = { durationFrames = it.toInt() },
+                                modifier = Modifier.weight(1f)
+                            )
+                            StudioProSlider(
+                                label = "Speed",
+                                value = speedMultiplier,
+                                valueRange = 0.4f..2.5f,
+                                valueText = String.format(Locale.US, "%.1fx", speedMultiplier),
+                                defaultValue = 1.0f,
+                                accentColor = AmberKeyframe,
+                                compact = true,
+                                testTag = "anim_speed_slider",
+                                onValueChange = { speedMultiplier = (it * 10f).toInt() / 10f },
+                                modifier = Modifier.weight(1f)
+                            )
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("Loop", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
                                 Switch(

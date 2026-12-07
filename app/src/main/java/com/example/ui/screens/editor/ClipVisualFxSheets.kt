@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.engine.ProceduralRigRenderer
 import com.example.model.*
+import com.example.ui.components.StudioProSlider
 import com.example.ui.theme.*
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -131,29 +132,16 @@ private fun FxLabeledSlider(
     onValueChange: (Float) -> Unit,
     testTag: String
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = StudioTextPrimary)
-            Text(valueText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
-        }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = accent,
-                activeTrackColor = accent,
-                inactiveTrackColor = StudioBorder
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(testTag)
-        )
-    }
+    StudioProSlider(
+        label = label,
+        value = value,
+        valueRange = valueRange,
+        valueText = valueText,
+        onValueChange = onValueChange,
+        accentColor = accent,
+        compact = true,
+        testTag = testTag
+    )
 }
 
 /**

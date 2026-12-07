@@ -30,6 +30,7 @@ import com.example.data.BuiltInCatalog
 import com.example.engine.ProVideoRenderEngine
 import com.example.engine.ProceduralRigRenderer
 import com.example.model.*
+import com.example.ui.components.StudioProSlider
 import com.example.ui.theme.*
 import com.example.viewmodel.ExportUiState
 import java.util.Locale
@@ -147,8 +148,16 @@ fun AddTextDialog(
                     }
                 }
 
-                Text("Text Size: ${sizeSp.toInt()}sp", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                Slider(value = sizeSp, onValueChange = { sizeSp = it }, valueRange = 18f..68f)
+                StudioProSlider(
+                    label = "Text Size",
+                    value = sizeSp,
+                    valueRange = 18f..68f,
+                    valueText = "${sizeSp.toInt()}sp",
+                    defaultValue = 36f,
+                    onValueChange = { sizeSp = it },
+                    compact = true,
+                    testTag = "add_text_size_slider"
+                )
 
                 Text("Text Color", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -596,11 +605,16 @@ fun OfflineExportDialog(
                             }
                         }
 
-                        Text("Export Frames: $durationFrames / ${project.activeScene.durationFrames}", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                        Slider(
+                        val maxExportFrames = project.activeScene.durationFrames.coerceAtLeast(24).toFloat()
+                        StudioProSlider(
+                            label = "Export Frames",
                             value = durationFrames.toFloat(),
+                            valueRange = 12f..maxExportFrames,
+                            valueText = "$durationFrames / ${project.activeScene.durationFrames}",
+                            defaultValue = maxExportFrames,
                             onValueChange = { durationFrames = it.toInt() },
-                            valueRange = 12f..project.activeScene.durationFrames.coerceAtLeast(24).toFloat()
+                            compact = true,
+                            testTag = "export_frames_slider"
                         )
                     }
                 }

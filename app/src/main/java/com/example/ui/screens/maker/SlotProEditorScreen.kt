@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.LocalAssetStorage
 import com.example.engine.*
 import com.example.model.AtlasPartSlot
+import com.example.ui.components.StudioProTrackSlider
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -499,13 +500,14 @@ fun SlotProEditorScreen(
                             Text(if (refBitmap == null) "Load Ref" else "Swap Ref", style = MaterialTheme.typography.labelSmall)
                         }
                         Text("Ref ${(refOpacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                        Slider(
+                        StudioProTrackSlider(
                             value = refOpacity,
-                            onValueChange = { refOpacity = it },
                             valueRange = 0.10f..0.80f,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(26.dp)
+                            onValueChange = { refOpacity = it },
+                            defaultValue = 0.35f,
+                            compact = true,
+                            testTag = "slot_pro_ref_opacity_slider",
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -921,22 +923,26 @@ fun SlotProEditorScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Scale ${(lasso.scale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                            Slider(
+                            StudioProTrackSlider(
                                 value = lasso.scale,
-                                onValueChange = { activeLasso = lasso.copy(scale = it) },
                                 valueRange = 0.45f..1.75f,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(26.dp)
+                                onValueChange = { activeLasso = lasso.copy(scale = it) },
+                                defaultValue = 1.0f,
+                                accentColor = EmeraldLayer,
+                                compact = true,
+                                testTag = "slot_pro_lasso_scale_slider",
+                                modifier = Modifier.weight(1f)
                             )
                             Text("Rot ${lasso.rotationDeg.roundToInt()}°", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                            Slider(
+                            StudioProTrackSlider(
                                 value = lasso.rotationDeg,
-                                onValueChange = { activeLasso = lasso.copy(rotationDeg = it) },
                                 valueRange = -90f..90f,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(26.dp)
+                                onValueChange = { activeLasso = lasso.copy(rotationDeg = it) },
+                                defaultValue = 0f,
+                                accentColor = EmeraldLayer,
+                                compact = true,
+                                testTag = "slot_pro_lasso_rot_slider",
+                                modifier = Modifier.weight(1f)
                             )
                         }
                         Row(
@@ -1062,13 +1068,14 @@ fun SlotProEditorScreen(
                                 }
                                 Spacer(Modifier.width(4.dp))
                                 Text("Sz ${brushSize.roundToInt()}", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                Slider(
+                                StudioProTrackSlider(
                                     value = brushSize,
-                                    onValueChange = { brushSize = it },
                                     valueRange = 2f..64f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(26.dp)
+                                    onValueChange = { brushSize = it },
+                                    defaultValue = 12f,
+                                    compact = true,
+                                    testTag = "slot_pro_brush_size_slider",
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -1110,22 +1117,26 @@ fun SlotProEditorScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text("Size ${liquifySize.roundToInt()}", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                    Slider(
+                                    StudioProTrackSlider(
                                         value = liquifySize,
-                                        onValueChange = { liquifySize = it },
                                         valueRange = 16f..96f,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(26.dp)
+                                        onValueChange = { liquifySize = it },
+                                        defaultValue = 44f,
+                                        accentColor = ElectricCyan,
+                                        compact = true,
+                                        testTag = "slot_pro_liquify_size_slider",
+                                        modifier = Modifier.weight(1f)
                                     )
                                     Text("Pwr ${(liquifyPower * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                    Slider(
+                                    StudioProTrackSlider(
                                         value = liquifyPower,
-                                        onValueChange = { liquifyPower = it },
                                         valueRange = 0.15f..1.0f,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(26.dp)
+                                        onValueChange = { liquifyPower = it },
+                                        defaultValue = 0.50f,
+                                        accentColor = ElectricCyan,
+                                        compact = true,
+                                        testTag = "slot_pro_liquify_power_slider",
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             } else {
@@ -1152,22 +1163,24 @@ fun SlotProEditorScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text("TiltX", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                Slider(
+                                StudioProTrackSlider(
                                     value = tiltX,
-                                    onValueChange = { updateParametricQuad(nx = it) },
                                     valueRange = -0.45f..0.45f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(24.dp)
+                                    onValueChange = { updateParametricQuad(nx = it) },
+                                    defaultValue = 0f,
+                                    compact = true,
+                                    testTag = "slot_pro_tilt_x_slider",
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text("Rot ${perspRot.roundToInt()}°", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                Slider(
+                                StudioProTrackSlider(
                                     value = perspRot,
-                                    onValueChange = { updateParametricQuad(nr = it) },
                                     valueRange = -45f..45f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(24.dp)
+                                    onValueChange = { updateParametricQuad(nr = it) },
+                                    defaultValue = 0f,
+                                    compact = true,
+                                    testTag = "slot_pro_persp_rot_slider",
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                             Row(
@@ -1176,13 +1189,14 @@ fun SlotProEditorScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text("Scale ${(perspScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                Slider(
+                                StudioProTrackSlider(
                                     value = perspScale,
-                                    onValueChange = { updateParametricQuad(ns = it) },
                                     valueRange = 0.5f..1.6f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(24.dp)
+                                    onValueChange = { updateParametricQuad(ns = it) },
+                                    defaultValue = 1.0f,
+                                    compact = true,
+                                    testTag = "slot_pro_persp_scale_slider",
+                                    modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = {
                                     perspectiveBasePixels?.let { refreshBitmap(it.copyOf()) }
@@ -1225,31 +1239,37 @@ fun SlotProEditorScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text("Bri", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                Slider(
+                                StudioProTrackSlider(
                                     value = colorParams.brightness,
-                                    onValueChange = { previewColor(colorParams.copy(brightness = it)) },
                                     valueRange = -100f..100f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(24.dp)
+                                    onValueChange = { previewColor(colorParams.copy(brightness = it)) },
+                                    defaultValue = 0f,
+                                    accentColor = AmberKeyframe,
+                                    compact = true,
+                                    testTag = "slot_pro_brightness_slider",
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text("Sat", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                Slider(
+                                StudioProTrackSlider(
                                     value = colorParams.saturation,
-                                    onValueChange = { previewColor(colorParams.copy(saturation = it)) },
                                     valueRange = -100f..100f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(24.dp)
+                                    onValueChange = { previewColor(colorParams.copy(saturation = it)) },
+                                    defaultValue = 0f,
+                                    accentColor = AmberKeyframe,
+                                    compact = true,
+                                    testTag = "slot_pro_saturation_slider",
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text("Hue", style = MaterialTheme.typography.labelSmall, color = StudioTextSecondary)
-                                Slider(
+                                StudioProTrackSlider(
                                     value = colorParams.hueDeg,
-                                    onValueChange = { previewColor(colorParams.copy(hueDeg = it)) },
                                     valueRange = -180f..180f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(24.dp)
+                                    onValueChange = { previewColor(colorParams.copy(hueDeg = it)) },
+                                    defaultValue = 0f,
+                                    accentColor = AmberKeyframe,
+                                    compact = true,
+                                    testTag = "slot_pro_hue_slider",
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                             // 1-Click 24-Angle Outline, Magic Swap & File Actions (Upload / BG / Flip / Download PNG)

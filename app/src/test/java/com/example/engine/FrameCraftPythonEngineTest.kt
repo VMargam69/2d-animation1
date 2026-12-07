@@ -39,7 +39,7 @@ class FrameCraftPythonEngineTest {
         val cppBindings = bindRegex.findAll(jniSrc).map { it.groupValues[1] }.toList()
         val cppCmdNames = cppBindings.map { it.substringBefore("(").trim() }
 
-        assertEquals("Expected 34 PocketPy py_bind entries in pocketpy_jni.cpp", 34, cppBindings.size)
+        assertEquals("Expected 37 PocketPy py_bind entries in pocketpy_jni.cpp", 37, cppBindings.size)
         assertEquals("Duplicate command detected in pocketpy_jni.cpp", cppCmdNames.size, cppCmdNames.toSet().size)
         assertEquals(
             "4-Way Sync mismatch: pocketpy_jni.cpp vs FpyApiRegistry",
@@ -113,18 +113,27 @@ class FrameCraftPythonEngineTest {
             assertTrue("FrameCraftPythonEngine missing handler for '$cmd'", engineSrc.contains("\"$cmd\" ->"))
         }
 
-        // 6. Verify trademark hygiene & zero blur in FpyApiRegistry, DirectorScriptDialog & SceneVfxStudioDialog
+        // 6. Verify trademark hygiene & zero blur in FpyApiRegistry, DirectorScriptDialog, SceneVfxStudioDialog, WorldAmbientLifeTab, BoneSocketPropDock & StudioProSlider
         val uiSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/DirectorScriptDialog.kt").readText()
         val vfxUiSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/SceneVfxStudioDialog.kt").readText()
+        val lifeUiSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/WorldAmbientLifeTab.kt").readText()
+        val socketUiSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/BoneSocketPropDock.kt").readText()
+        val sliderUiSrc = resolveAppFile("src/main/java/com/example/ui/components/StudioProSlider.kt").readText()
         val regSrc = resolveAppFile("src/main/java/com/example/engine/FpyApiRegistry.kt").readText()
         val forbiddenBrands = listOf("Gemini", "ChatGPT", "Blender", "Prisma3D", "Pixar", "Maya", "Mixamo")
         for (brand in forbiddenBrands) {
             assertFalse("Forbidden brand '$brand' in DirectorScriptDialog.kt", uiSrc.contains(brand, ignoreCase = true))
             assertFalse("Forbidden brand '$brand' in SceneVfxStudioDialog.kt", vfxUiSrc.contains(brand, ignoreCase = true))
+            assertFalse("Forbidden brand '$brand' in WorldAmbientLifeTab.kt", lifeUiSrc.contains(brand, ignoreCase = true))
+            assertFalse("Forbidden brand '$brand' in BoneSocketPropDock.kt", socketUiSrc.contains(brand, ignoreCase = true))
+            assertFalse("Forbidden brand '$brand' in StudioProSlider.kt", sliderUiSrc.contains(brand, ignoreCase = true))
             assertFalse("Forbidden brand '$brand' in FpyApiRegistry.kt", regSrc.contains(brand, ignoreCase = true))
         }
         assertFalse("Zero-blur violation in DirectorScriptDialog.kt", uiSrc.contains(".blur("))
         assertFalse("Zero-blur violation in SceneVfxStudioDialog.kt", vfxUiSrc.contains(".blur("))
+        assertFalse("Zero-blur violation in WorldAmbientLifeTab.kt", lifeUiSrc.contains(".blur("))
+        assertFalse("Zero-blur violation in BoneSocketPropDock.kt", socketUiSrc.contains(".blur("))
+        assertFalse("Zero-blur violation in StudioProSlider.kt", sliderUiSrc.contains(".blur("))
     }
 
     @Test
@@ -156,8 +165,12 @@ class FrameCraftPythonEngineTest {
                 {"op":"add_scene","args":{"name":"Courtyard","duration":8.0,"bg_top":"#122038","bg_bottom":"#283D5C","bg_asset":""}},
                 {"op":"set_world","args":{"biome":"VILLAGE_COURTYARD","time_of_day":17.2,"seed":99,"clouds":0.6,"god_rays":0.7,"wind":0.45,"foreground":true}},
                 {"op":"set_world_anim","args":{"scroll":"SCROLL_LEFT","scroll_speed":0.42,"motion_speed":1.35,"timelapse":true,"end_hour":22.0,"drift_zoom":0.18}},
+                {"op":"set_ambient_life","args":{"birds":6,"butterflies":7,"fish":4,"animals":true,"flag_wind":0.95}},
                 {"op":"set_weather","args":{"style":"RAIN","intensity":0.75}},
                 {"op":"add_character","args":{"name":"Aarav","x":0.30,"y":0.66,"scale":1.05,"orientation":"SIDE","preset":"WALK","expression":"HAPPY","start":0.0,"duration":0.0,"character_id":""}},
+                {"op":"set_cloth_physics","args":{"target":"Aarav","enabled":true,"wind":0.85,"stiffness":0.40,"gravity":0.90,"flow":1.35}},
+                {"op":"attach_prop","args":{"target":"Aarav","prop_type":"SWORD","socket":"RIGHT_HAND","scale":1.15,"offset_x":4.0,"offset_y":-2.0,"rotation":12.0,"behind":false,"start":0.0,"end":-1.0}},
+                {"op":"attach_prop","args":{"target":"Aarav","prop_type":"CROWN","socket":"HEAD","scale":0.95,"offset_x":0.0,"offset_y":0.0,"rotation":0.0,"behind":false,"start":0.0,"end":4.0}},
                 {"op":"walk_to","args":{"target":"Aarav","to_x":0.44,"to_y":0.66,"start":0.0,"duration":2.0,"orientation":"SIDE","preset":"WALK"}},
                 {"op":"talk","args":{"target":"Aarav","text":"ନମସ୍କାର ସାଙ୍ଗ!","start":2.2,"duration":3.0,"expression":"TALKING","orientation":"FRONT","bubble_style":"SPEECH","camera_shot":"CLOSE_UP"}},
                 {"op":"add_svg_asset","args":{"name":"Lantern","asset_type":"PROP","svg_xml":"<svg viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"20\" fill=\"#F59E0B\"/></svg>","x":0.75,"y":0.30,"scale":0.7,"start":0.0,"duration":0.0}},
@@ -194,6 +207,13 @@ class FrameCraftPythonEngineTest {
         assertTrue("set_world_anim timelapse should be enabled", wa.timelapseEnabled)
         assertEquals(22.0f, wa.timelapseEndHour, 0.01f)
         assertEquals(0.18f, wa.driftZoomAmount, 0.01f)
+        val life = scene.vfxConfig.worldConfig.ambientLife
+        assertTrue("set_ambient_life should enable ambientLife", life.enabled)
+        assertEquals(6, life.birdCount)
+        assertEquals(7, life.butterflyCount)
+        assertEquals(4, life.fishCount)
+        assertTrue(life.grazingAnimalsEnabled)
+        assertEquals(0.95f, life.flagWindStrength, 0.01f)
         assertEquals(WeatherParticleStyle.RAIN, scene.vfxConfig.weatherConfig.style)
         // Beat-split algorithm produces: Aarav (SIDE WALK beat) + Aarav (FRONT TALK beat) + Lantern SVG = 3 clips
         assertEquals(3, scene.clips.size)
@@ -208,6 +228,18 @@ class FrameCraftPythonEngineTest {
         assertEquals("rig_aarav", walkBeat.characterId)
         assertEquals(CharacterOrientation.SIDE, walkBeat.orientation)
         assertEquals(AnimationPresetType.WALK, walkBeat.animationPresetType)
+        assertTrue(walkBeat.clothPhysics.enabled)
+        assertEquals(0.85f, walkBeat.clothPhysics.windStrength, 0.01f)
+        assertEquals(0.40f, walkBeat.clothPhysics.stiffness, 0.01f)
+        assertEquals(1.35f, walkBeat.clothPhysics.flowMultiplier, 0.01f)
+        assertEquals(2, walkBeat.boneSocketProps.size)
+        val swordAtt = walkBeat.boneSocketProps.first { it.socket == PropAttachmentPoint.RIGHT_HAND }
+        assertEquals(CharacterPropType.SWORD, swordAtt.propType)
+        assertEquals(1.15f, swordAtt.scale, 0.01f)
+        assertEquals(4.0f, swordAtt.offsetX, 0.01f)
+        val crownAtt = walkBeat.boneSocketProps.first { it.socket == PropAttachmentPoint.HEAD }
+        assertEquals(CharacterPropType.CROWN, crownAtt.propType)
+        assertEquals(96, crownAtt.endLocalFrame)
         assertTrue("walk_to should emit >= 2 keyframes", walkBeat.keyframes.size >= 2)
         assertEquals(53, walkBeat.endFrame) // trimmed cleanly at talk start (2.2s * 24fps = 53f)
 

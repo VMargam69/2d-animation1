@@ -810,6 +810,100 @@ object FrameCraftPythonEngine {
                     }
                 }
 
+                "attach_prop" -> {
+                    val target = op.str("target")
+                    val propType = parsePropType(op.str("prop_type", "SWORD"))
+                    val socket = parsePropSocket(op.str("socket", "RIGHT_HAND"))
+                    val scale = op.num("scale", 1.0f).coerceIn(0.25f, 3.0f)
+                    val offsetX = op.num("offset_x", 0f).coerceIn(-60f, 60f)
+                    val offsetY = op.num("offset_y", 0f).coerceIn(-60f, 60f)
+                    val rotation = op.num("rotation", 0f).coerceIn(-180f, 180f)
+                    val behind = op.bool("behind", false)
+                    val startS = op.num("start", 0f).coerceAtLeast(0f)
+                    val endS = op.num("end", -1f)
+
+                    updateActiveScene { sc ->
+                        val idx = findClipIndex(sc, target)
+                        if (idx < 0) sc else {
+                            val clip = sc.clips[idx]
+                            val updated = if (propType == CharacterPropType.NONE) {
+                                PropSocketAssetCache.updateSocketOnClip(clip, socket, null)
+                            } else {
+                                val startLocal = (secToFrame(startS) - clip.startFrame).coerceAtLeast(0)
+                                val endLocal = if (endS >= 0f) {
+                                    (secToFrame(endS) - clip.startFrame).coerceAtLeast(startLocal)
+                                } else {
+                                    -1
+                                }
+                                val att = BoneSocketAttachment(
+                                    id = "fpy_${socket.name.lowercase()}",
+                                    socket = socket,
+                                    propType = propType,
+                                    scale = scale,
+                                    offsetX = offsetX,
+                                    offsetY = offsetY,
+                                    rotationDeg = rotation,
+                                    zOrder = if (behind) PropSocketZOrder.BEHIND else PropSocketZOrder.AUTO,
+                                    startLocalFrame = startLocal,
+                                    endLocalFrame = endLocal
+                                )
+                                PropSocketAssetCache.updateSocketOnClip(clip, socket, att)
+                            }
+                            sc.copy(clips = sc.clips.toMutableList().apply { this[idx] = updated })
+                        }
+                    }
+                }
+
+                "set_cloth_physics" -> {
+                    val target = op.str("target")
+                    val enabled = op.bool("enabled", true)
+                    val wind = op.num("wind", 0.5f).coerceIn(0f, 1.5f)
+                    val stiffness = op.num("stiffness", 0.5f).coerceIn(0.1f, 1.0f)
+                    val gravity = op.num("gravity", 0.8f).coerceIn(0.2f, 1.5f)
+                    val flow = op.num("flow", 1.0f).coerceIn(0f, 1.8f)
+
+                    updateActiveScene { sc ->
+                        val idx = findClipIndex(sc, target)
+                        if (idx < 0) sc else {
+                            val updated = sc.clips[idx].copy(
+                                clothPhysics = ClothPhysicsConfig(
+                                    enabled = enabled,
+                                    windStrength = wind,
+                                    stiffness = stiffness,
+                                    gravity = gravity,
+                                    flowMultiplier = flow
+                                )
+                            )
+                            sc.copy(clips = sc.clips.toMutableList().apply { this[idx] = updated })
+                        }
+                    }
+                }
+
+                "set_ambient_life" -> {
+                    val birds = op.num("birds", 4f).toInt().coerceIn(0, 8)
+                    val butterflies = op.num("butterflies", 5f).toInt().coerceIn(0, 10)
+                    val fish = op.num("fish", 3f).toInt().coerceIn(0, 6)
+                    val animals = op.bool("animals", true)
+                    val flagWind = op.num("flag_wind", 0.6f).coerceIn(0f, 1.5f)
+                    val anyActive = birds > 0 || butterflies > 0 || fish > 0 || animals
+
+                    updateActiveScene { sc ->
+                        val world = sc.vfxConfig.worldConfig
+                        val updatedWorld = world.copy(
+                            ambientWildlife = anyActive,
+                            ambientLife = world.ambientLife.copy(
+                                enabled = anyActive,
+                                birdCount = birds,
+                                butterflyCount = butterflies,
+                                fishCount = fish,
+                                grazingAnimalsEnabled = animals,
+                                flagWindStrength = flagWind
+                            )
+                        )
+                        sc.copy(vfxConfig = sc.vfxConfig.copy(worldConfig = updatedWorld))
+                    }
+                }
+
                 "add_svg_asset" -> {
                     val name = op.str("name", "SvgProp").ifBlank { "SvgProp" }
                     val type = parseSvgAssetType(op.str("asset_type", "PROP"))
@@ -1515,8 +1609,31 @@ object FrameCraftPythonEngine {
     }
 
     private fun parsePropType(raw: String): CharacterPropType {
-        val norm = raw.trim().uppercase().replace(" ", "_")
-        return CharacterPropType.entries.firstOrNull { it.name == norm } ?: CharacterPropType.LANTERN
+        val norm = raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+        return when (norm) {
+            "NONE", "OFF", "CLEAR", "DETACH" -> CharacterPropType.NONE
+            "GLASSES", "SHADES", "GOGGLES" -> CharacterPropType.SUNGLASSES
+            "BAG", "SCHOOL_BAG", "PACK" -> CharacterPropType.BACKPACK
+            "WAND" -> CharacterPropType.MAGIC_WAND
+            "MIC" -> CharacterPropType.MICROPHONE
+            "MUG", "COFFEE", "CUP" -> CharacterPropType.COFFEE_MUG
+            "PHONE", "MOBILE" -> CharacterPropType.SMARTPHONE
+            "WING", "ANGEL_WINGS", "FAIRY_WINGS" -> CharacterPropType.WINGS
+            else -> CharacterPropType.entries.firstOrNull { it.name == norm } ?: CharacterPropType.LANTERN
+        }
+    }
+
+    private fun parsePropSocket(raw: String): PropAttachmentPoint {
+        val norm = raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+        return when (norm) {
+            "RIGHT_HAND", "R_HAND", "RIGHT", "HAND" -> PropAttachmentPoint.RIGHT_HAND
+            "LEFT_HAND", "L_HAND", "LEFT" -> PropAttachmentPoint.LEFT_HAND
+            "HEAD", "TOP", "CROWN", "HAT" -> PropAttachmentPoint.HEAD
+            "FACE", "EYES", "MASK" -> PropAttachmentPoint.FACE
+            "BACK", "SPINE", "SHOULDERS" -> PropAttachmentPoint.BACK
+            "WAIST", "HIP", "BELT" -> PropAttachmentPoint.WAIST
+            else -> PropAttachmentPoint.entries.firstOrNull { it.name == norm } ?: PropAttachmentPoint.RIGHT_HAND
+        }
     }
 
     private fun parseSvgAssetType(raw: String): InlineSvgAssetType {

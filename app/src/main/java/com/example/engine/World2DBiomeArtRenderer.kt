@@ -304,12 +304,13 @@ internal object World2DBiomeArtRenderer {
             canvas.translate(-w * 0.5f, -horizonY)
         }
 
+        val effFlagWind = max(config.windStrength, config.ambientLife.flagWindStrength)
         when (config.biome) {
-            World2DBiome.VILLAGE_COURTYARD -> drawRichVillageMidground(canvas, w, h, horizonY, timeSec, sway, rng, palette, paint, path)
+            World2DBiome.VILLAGE_COURTYARD -> drawRichVillageMidground(canvas, w, h, horizonY, timeSec, sway, effFlagWind, rng, palette, paint, path)
             World2DBiome.FOREST_RIVER -> drawRichForestRiverMidground(canvas, w, h, horizonY, timeSec, sway, rng, palette, paint, path)
             World2DBiome.MOUNTAIN_DAWN -> drawRichMountainDawnMidground(canvas, w, h, horizonY, timeSec, sway, rng, palette, paint, path)
             World2DBiome.CITY_NIGHT -> drawRichCityNightMidground(canvas, w, h, horizonY, timeSec, rng, palette, paint, path)
-            World2DBiome.TEMPLE_FESTIVAL -> drawRichTempleFestivalMidground(canvas, w, h, horizonY, timeSec, sway, rng, palette, paint, path)
+            World2DBiome.TEMPLE_FESTIVAL -> drawRichTempleFestivalMidground(canvas, w, h, horizonY, timeSec, sway, effFlagWind, rng, palette, paint, path)
             World2DBiome.DESERT_DUNES -> drawRichDesertDunesMidground(canvas, w, h, horizonY, sway, rng, palette, paint, path)
             World2DBiome.NONE -> Unit
         }
@@ -324,6 +325,7 @@ internal object World2DBiomeArtRenderer {
         horizonY: Float,
         timeSec: Float,
         sway: Float,
+        flagWind: Float,
         rng: SeedRng,
         palette: WorldSkyPalette,
         paint: Paint,
@@ -415,8 +417,50 @@ internal object World2DBiomeArtRenderer {
         drawClayPot(canvas, w * 0.34f, horizonY + h * 0.016f, h * 0.022f, potColor, potRim, paint)
         drawClayPot(canvas, w * 0.362f, horizonY + h * 0.018f, h * 0.016f, potColor, potRim, paint)
 
-        // Hanging warm glowing courtyard lanterns
+        // Hanging warm glowing courtyard lanterns + Verlet swaying veranda lanterns & bamboo pennant
         drawGlowingGarlandString(canvas, w * 0.32f, horizonY - h * 0.115f, w * 0.74f, horizonY - h * 0.13f, 8, palette.lampGlowFactor, timeSec, sway * 0.28f, paint, path)
+        VerletCloth2DEngine.drawVerletHangingLantern(
+            canvas = canvas,
+            anchorX = w * 0.255f,
+            anchorY = horizonY - h * 0.105f,
+            cordLen = h * 0.032f,
+            lanternRadius = (h * 0.011f).coerceIn(5f, 12f),
+            timeSec = timeSec,
+            windStrength = flagWind,
+            glowAlpha = max(0.35f, palette.lampGlowFactor),
+            seed = 107
+        )
+        VerletCloth2DEngine.drawVerletHangingLantern(
+            canvas = canvas,
+            anchorX = w * 0.765f,
+            anchorY = horizonY - h * 0.120f,
+            cordLen = h * 0.036f,
+            lanternRadius = (h * 0.011f).coerceIn(5f, 12f),
+            timeSec = timeSec,
+            windStrength = flagWind,
+            glowAlpha = max(0.35f, palette.lampGlowFactor),
+            seed = 131
+        )
+        // Village bamboo courtyard flag pole + Verlet fluttering flag
+        val poleX = w * 0.635f
+        val poleTopY = horizonY - h * 0.205f
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.6f
+        paint.color = lerpColorRgb(0xFF4A3628.toInt(), 0xFF8C6B43.toInt(), day)
+        canvas.drawLine(poleX, horizonY + h * 0.01f, poleX, poleTopY, paint)
+        VerletCloth2DEngine.drawVerletFlag(
+            canvas = canvas,
+            poleX = poleX,
+            poleTopY = poleTopY,
+            flagLen = w * 0.068f,
+            flagHeight = h * 0.032f,
+            timeSec = timeSec,
+            windStrength = flagWind,
+            primaryColor = 0xFFFF7034.toInt(),
+            stripeColor = 0xFFFFD166.toInt(),
+            swallowtail = true,
+            seed = 73
+        )
     }
 
     private fun drawDetailedVillageHut(
@@ -830,6 +874,7 @@ internal object World2DBiomeArtRenderer {
         horizonY: Float,
         timeSec: Float,
         sway: Float,
+        flagWind: Float,
         rng: SeedRng,
         palette: WorldSkyPalette,
         paint: Paint,
@@ -888,20 +933,47 @@ internal object World2DBiomeArtRenderer {
         paint.color = 0xFFFFD166.toInt()
         canvas.drawCircle(tx, crownY - h * 0.036f, h * 0.016f, paint)
 
-        // Fluttering saffron Pataka banner
+        // Fluttering saffron Pataka banner (Verlet cloth physics!) + swaying sanctum brass lanterns
         val flagTop = crownY - h * 0.105f
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2.8f
         paint.color = 0xFFFFD166.toInt()
         canvas.drawLine(tx, crownY - h * 0.036f, tx, flagTop, paint)
-        paint.style = Paint.Style.FILL
-        paint.color = 0xFFFF5E2B.toInt()
-        path.reset()
-        path.moveTo(tx, flagTop)
-        path.quadTo(tx + w * 0.05f, flagTop + h * 0.004f + sway * 0.35f, tx + w * 0.105f, flagTop + h * 0.018f + sway * 0.65f)
-        path.lineTo(tx, flagTop + h * 0.036f)
-        path.close()
-        canvas.drawPath(path, paint)
+        VerletCloth2DEngine.drawVerletFlag(
+            canvas = canvas,
+            poleX = tx,
+            poleTopY = flagTop,
+            flagLen = w * 0.12f,
+            flagHeight = h * 0.044f,
+            timeSec = timeSec,
+            windStrength = flagWind,
+            primaryColor = 0xFFFF5E2B.toInt(),
+            stripeColor = 0xFFFFD166.toInt(),
+            swallowtail = true,
+            seed = 89
+        )
+        VerletCloth2DEngine.drawVerletHangingLantern(
+            canvas = canvas,
+            anchorX = tx - baseW * 0.24f,
+            anchorY = horizonY - h * 0.135f,
+            cordLen = h * 0.034f,
+            lanternRadius = (h * 0.011f).coerceIn(5f, 12f),
+            timeSec = timeSec,
+            windStrength = flagWind,
+            glowAlpha = max(0.55f, palette.lampGlowFactor),
+            seed = 149
+        )
+        VerletCloth2DEngine.drawVerletHangingLantern(
+            canvas = canvas,
+            anchorX = tx + baseW * 0.24f,
+            anchorY = horizonY - h * 0.135f,
+            cordLen = h * 0.034f,
+            lanternRadius = (h * 0.011f).coerceIn(5f, 12f),
+            timeSec = timeSec,
+            windStrength = flagWind,
+            glowAlpha = max(0.55f, palette.lampGlowFactor),
+            seed = 163
+        )
 
         // Glowing Sanctum Garbhagriha Archway
         paint.shader = RadialGradient(

@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.CharacterPropType
 import com.example.model.ClipMaskType
 import com.example.model.TimelineClip
 import com.example.ui.theme.*
@@ -130,6 +131,8 @@ fun BottomEditingToolbar(
     onOpenColorAdjust: () -> Unit = {},
     onOpenMaskInspector: () -> Unit = {},
     onOpenPseudo3D: () -> Unit = {},
+    isBoneSocketDockOpen: Boolean = false,
+    onOpenBoneSocketDock: () -> Unit = {},
     canBringSelectedLayerForward: Boolean = true,
     canSendSelectedLayerBackward: Boolean = true,
     onBringSelectedLayerToFront: () -> Unit = {},
@@ -242,6 +245,15 @@ fun BottomEditingToolbar(
             else -> listOf(
                 DockToolAction("pose", "Pose", Icons.Rounded.Hub, isActive = isIkPosingMode, onClick = { activeSubMenu = DockSubMenu.CHAR_POSE }),
                 DockToolAction("presets", "Presets", Icons.AutoMirrored.Rounded.DirectionsRun, onClick = onOpenPresetsForSelectedChar),
+                DockToolAction(
+                    "bone_sockets",
+                    "Props",
+                    Icons.Rounded.Category,
+                    isActive = isBoneSocketDockOpen || selectedClip.propType != CharacterPropType.NONE || selectedClip.boneSocketProps.any { it.isActiveProp },
+                    accentTint = if (isBoneSocketDockOpen || selectedClip.propType != CharacterPropType.NONE || selectedClip.boneSocketProps.any { it.isActiveProp }) AmberKeyframe else null,
+                    customTestTag = "bone_sockets_dock_button",
+                    onClick = onOpenBoneSocketDock
+                ),
                 DockToolAction(
                     "pseudo3d",
                     "2.5D",

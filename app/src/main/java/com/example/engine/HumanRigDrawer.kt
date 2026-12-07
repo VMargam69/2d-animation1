@@ -83,8 +83,25 @@ internal object HumanRigDrawer {
         timeSec: Float = 0f,
         drawGroundShadow: Boolean = true,
         bypassFrontBackArmClamp: Boolean = false,
+        socketProps: List<BoneSocketAttachment> = emptyList(),
+        clothPhysics: ClothPhysicsConfig = ClothPhysicsConfig(),
+        sceneWindStrength: Float = 0.45f,
+        motionVx: Float = 0f,
         drawAccessory: (Canvas, CharacterAccessory, Float, Int, Int, Paint, Int) -> Unit
     ) {
+        val clothActive = clothPhysics.enabled && clothPhysics.flowMultiplier > 0.01f
+        val effClothWind = VerletCloth2DEngine.effectiveWind(
+            cloth = clothPhysics,
+            sceneWindStrength = sceneWindStrength,
+            facingDir = if (orientation == CharacterOrientation.SIDE) -1f else 1f
+        )
+        val effMotionVx = motionVx + pose.accessoryFlutterDeg * 1.4f
+        val effSocketProps = PropAndModularChartRenderer.resolveEffectiveSocketList(
+            socketProps = socketProps,
+            legacyPropType = propType,
+            legacyAttachment = propAttachment,
+            legacyScale = propScale
+        )
         val scratch = scratchLocal.get()!!
         val fill = scratch.fill
         val clothOutline = scratch.clothOutline
@@ -174,30 +191,91 @@ internal object HumanRigDrawer {
             canvas.restore()
         }
 
-        // 2. Cape behind body if equipped (with physical sway flutter)
+        // 2. Cape behind body if equipped (Verlet cloth physics + physical sway)
         if (rig.accessory == CharacterAccessory.CAPE && !isBack) {
-            drawHumanCape(canvas, s, accent, alphaInt, pose.accessoryFlutterDeg, scratch)
+            drawHumanCape(
+                canvas = canvas,
+                s = s,
+                color = accent,
+                alphaInt = alphaInt,
+                flutterDeg = pose.accessoryFlutterDeg,
+                scratch = scratch,
+                clothPhysics = clothPhysics,
+                effWind = effClothWind,
+                motionVx = effMotionVx,
+                timeSec = timeSec,
+                clipSeed = clipSeed
+            )
         }
 
-        // Back hair drape for long hairstyles (visible behind shoulders in front/3Q/side with 0.14s lag sway)
+        // Back hair drape for long hairstyles (Verlet flowing chains behind shoulders)
         if (!isBack && rig.hairStyle == HumanHairStyle.WAVY_LONG) {
-            fill.color = withAlpha(darken(hair, 0.84f * hairBackTx.brightness), alphaInt)
-            val backHair = scratch.path
-            backHair.reset()
             val hairShift = -faceShiftX * 0.35f + hairBackTx.dx * 42f * s
-            canvas.save()
-            if (hairBackTx.rotationDeltaDeg != 0f) {
-                canvas.translate(0f, -68f * s)
-                canvas.rotate(hairBackTx.rotationDeltaDeg)
-                canvas.translate(0f, 68f * s)
+            if (clothActive) {
+                val darkHair = darken(hair, 0.84f * hairBackTx.brightness)
+                val shadowHair = darken(hair, 0.65f * hairBackTx.brightness)
+                val outlineCol = withAlpha(0xFF231B17.toInt(), (alphaInt * 0.85f).toInt())
+                // Left & right flowing Verlet hair locks behind shoulders
+                VerletCloth2DEngine.drawVerletRibbon(
+                    canvas = canvas,
+                    anchorX = -11f * s + hairShift,
+                    anchorY = -66f * s,
+                    nodeCount = 6,
+                    segmentLen = 11.8f * s,
+                    startHalfW = 13.5f * s,
+                    endHalfW = 7.5f * s,
+                    fillColor = darkHair,
+                    shadowColor = shadowHair,
+                    outlineColor = outlineCol,
+                    outlineWidth = 1.6f * s,
+                    alphaInt = alphaInt,
+                    timeSec = timeSec,
+                    windStrength = effClothWind,
+                    gravity = clothPhysics.gravity,
+                    stiffness = clothPhysics.stiffness,
+                    flowMultiplier = clothPhysics.flowMultiplier,
+                    motionVx = effMotionVx,
+                    seed = clipSeed + 13
+                )
+                VerletCloth2DEngine.drawVerletRibbon(
+                    canvas = canvas,
+                    anchorX = 11f * s + hairShift,
+                    anchorY = -66f * s,
+                    nodeCount = 6,
+                    segmentLen = 11.8f * s,
+                    startHalfW = 13.5f * s,
+                    endHalfW = 7.5f * s,
+                    fillColor = darkHair,
+                    shadowColor = shadowHair,
+                    outlineColor = outlineCol,
+                    outlineWidth = 1.6f * s,
+                    alphaInt = alphaInt,
+                    timeSec = timeSec,
+                    windStrength = effClothWind * 1.05f,
+                    gravity = clothPhysics.gravity,
+                    stiffness = clothPhysics.stiffness,
+                    flowMultiplier = clothPhysics.flowMultiplier,
+                    motionVx = effMotionVx,
+                    seed = clipSeed + 29
+                )
+            } else {
+                fill.color = withAlpha(darken(hair, 0.84f * hairBackTx.brightness), alphaInt)
+                val backHair = scratch.path
+                backHair.reset()
+                canvas.save()
+                if (hairBackTx.rotationDeltaDeg != 0f) {
+                    canvas.translate(0f, -68f * s)
+                    canvas.rotate(hairBackTx.rotationDeltaDeg)
+                    canvas.translate(0f, 68f * s)
+                }
+                backHair.moveTo(-21f * s + hairShift, -72f * s)
+                backHair.quadTo(-29f * s + hairShift, -32f * s, -22f * s + hairShift, -8f * s)
+                backHair.quadTo(hairShift, -2f * s, 22f * s + hairShift, -8f * s)
+                backHair.quadTo(29f * s + hairShift, -32f * s, 21f * s + hairShift, -72f * s)
+                backHair.close()
+                canvas.drawPath(backHair, fill)
+                canvas.restore()
             }
-            backHair.moveTo(-21f * s + hairShift, -72f * s)
-            backHair.quadTo(-29f * s + hairShift, -32f * s, -22f * s + hairShift, -8f * s)
-            backHair.quadTo(hairShift, -2f * s, 22f * s + hairShift, -8f * s)
-            backHair.quadTo(29f * s + hairShift, -32f * s, 21f * s + hairShift, -72f * s)
-            backHair.close()
-            canvas.drawPath(backHair, fill)
-            canvas.restore()
         }
 
         val hasLongSleeves = when (rig.costumeStyle) {
@@ -260,7 +338,10 @@ internal object HumanRigDrawer {
                 limbScaleX = fx.scaleX,
                 limbScaleY = fx.scaleY,
                 isNearSideInProfile = orientation == CharacterOrientation.THREE_QUARTER_BACK,
-                sleevesBlendWithTorso = !isSleeveless
+                sleevesBlendWithTorso = !isSleeveless,
+                socketProps = effSocketProps,
+                handSocket = PropAttachmentPoint.LEFT_HAND,
+                orientation = orientation
             )
         }
 
@@ -304,7 +385,10 @@ internal object HumanRigDrawer {
                 limbScaleY = fx.scaleY,
                 isNearSideInProfile = orientation == CharacterOrientation.SIDE ||
                     orientation == CharacterOrientation.THREE_QUARTER_FRONT,
-                sleevesBlendWithTorso = !isSleeveless
+                sleevesBlendWithTorso = !isSleeveless,
+                socketProps = effSocketProps,
+                handSocket = PropAttachmentPoint.RIGHT_HAND,
+                orientation = orientation
             )
         }
 
@@ -367,6 +451,53 @@ internal object HumanRigDrawer {
                 canvas.rotate(torsoTx.rotationDeltaDeg)
                 canvas.scale(1f, breath.chestScaleY)
             }
+            // Behind-torso Bone-Socket props (BACK backpack/wings/guitar & WAIST behind pass)
+            if (effSocketProps.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(0f, -8f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.BACK,
+                    behindPass = true,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.55f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.5f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.5f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
+                )
+                canvas.restore()
+
+                canvas.save()
+                canvas.translate(0f, 20f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.WAIST,
+                    behindPass = true,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.65f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.6f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.6f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
+                )
+                canvas.restore()
+            }
+            val hemWave = if (clothActive) {
+                VerletCloth2DEngine.computeHemWaveOffset(
+                    timeSec = timeSec,
+                    windStrength = effClothWind,
+                    motionVx = effMotionVx,
+                    flowMultiplier = clothPhysics.flowMultiplier,
+                    seed = clipSeed + 41
+                )
+            } else {
+                0f
+            }
             drawHumanTorsoAndCostume(
                 canvas = canvas,
                 style = rig.costumeStyle,
@@ -380,8 +511,45 @@ internal object HumanRigDrawer {
                 accent = accent,
                 skin = skin,
                 outline = clothOutline,
-                alphaInt = alphaInt
+                alphaInt = alphaInt,
+                hemWaveOffset = hemWave
             )
+            // Front-of-torso Bone-Socket props (BACK when facing away or IN_FRONT, and WAIST front pass)
+            if (effSocketProps.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(0f, -8f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.BACK,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.55f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.5f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.5f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
+                )
+                canvas.restore()
+
+                canvas.save()
+                canvas.translate(0f, 20f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.WAIST,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.65f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.6f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.6f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
+                )
+                canvas.restore()
+            }
             canvas.restore()
         }
 
@@ -398,36 +566,79 @@ internal object HumanRigDrawer {
                 canvas.translate(collarShiftX, 0f)
                 when (orientation) {
                     CharacterOrientation.SIDE -> {
-                        // Subtle back-drape tip behind shoulder
-                        val backTip = scratch.path2
-                        backTip.reset()
-                        backTip.moveTo(-11.5f * s, -32f * s)
-                        backTip.lineTo(-4.5f * s, -31f * s)
-                        backTip.lineTo(-7.5f * s - flutter * 0.18f * s, -9f * s)
-                        backTip.lineTo(-14.5f * s - flutter * 0.22f * s, -12f * s)
-                        backTip.close()
-                        fill.color = scarfShadow
-                        canvas.drawPath(backTip, fill)
-                        canvas.drawPath(backTip, clothOutline)
+                        // Subtle back-drape tip behind shoulder (Verlet cloth when active)
+                        if (clothActive) {
+                            VerletCloth2DEngine.drawVerletRibbon(
+                                canvas = canvas,
+                                anchorX = -8.2f * s,
+                                anchorY = -31f * s,
+                                nodeCount = 5,
+                                segmentLen = 6.2f * s,
+                                startHalfW = 4.2f * s,
+                                endHalfW = 3.4f * s,
+                                fillColor = darken(accent, 0.80f),
+                                shadowColor = darken(accent, 0.62f),
+                                outlineColor = clothOutline.color,
+                                outlineWidth = 1.8f * s,
+                                alphaInt = alphaInt,
+                                timeSec = timeSec,
+                                windStrength = effClothWind,
+                                gravity = clothPhysics.gravity,
+                                stiffness = clothPhysics.stiffness * 0.85f,
+                                flowMultiplier = clothPhysics.flowMultiplier,
+                                motionVx = effMotionVx,
+                                seed = clipSeed + 51
+                            )
+                            VerletCloth2DEngine.drawVerletRibbon(
+                                canvas = canvas,
+                                anchorX = 8.5f * s,
+                                anchorY = -27.5f * s,
+                                nodeCount = 6,
+                                segmentLen = 7.4f * s,
+                                startHalfW = 5.4f * s,
+                                endHalfW = 4.6f * s,
+                                fillColor = accent,
+                                shadowColor = darken(accent, 0.72f),
+                                outlineColor = clothOutline.color,
+                                outlineWidth = 1.8f * s,
+                                alphaInt = alphaInt,
+                                timeSec = timeSec,
+                                windStrength = effClothWind,
+                                gravity = clothPhysics.gravity,
+                                stiffness = clothPhysics.stiffness * 0.82f,
+                                flowMultiplier = clothPhysics.flowMultiplier,
+                                motionVx = effMotionVx,
+                                seed = clipSeed + 57
+                            )
+                        } else {
+                            val backTip = scratch.path2
+                            backTip.reset()
+                            backTip.moveTo(-11.5f * s, -32f * s)
+                            backTip.lineTo(-4.5f * s, -31f * s)
+                            backTip.lineTo(-7.5f * s - flutter * 0.18f * s, -9f * s)
+                            backTip.lineTo(-14.5f * s - flutter * 0.22f * s, -12f * s)
+                            backTip.close()
+                            fill.color = scarfShadow
+                            canvas.drawPath(backTip, fill)
+                            canvas.drawPath(backTip, clothOutline)
 
-                        // Draped front chest gamcha tail hanging forward over chest
-                        canvas.save()
-                        canvas.translate(8.5f * s, -27.5f * s)
-                        canvas.rotate(flutter * 0.65f)
-                        val frontTail = scratch.path
-                        frontTail.reset()
-                        frontTail.moveTo(-4.5f * s, 0f)
-                        frontTail.lineTo(5.8f * s, -1f * s)
-                        frontTail.cubicTo(8.5f * s, 12f * s, 7.2f * s, 24f * s, 4.8f * s, 34f * s)
-                        frontTail.lineTo(-4.8f * s, 32f * s)
-                        frontTail.cubicTo(-3.2f * s, 21f * s, -3.5f * s, 10f * s, -4.5f * s, 0f)
-                        frontTail.close()
-                        fill.color = scarfMain
-                        canvas.drawPath(frontTail, fill)
-                        // Subtle cloth fold highlight & interior crease
-                        canvas.drawLine(0.8f * s, 3f * s, 0.2f * s, 28f * s, interiorOutline)
-                        canvas.drawPath(frontTail, clothOutline)
-                        canvas.restore()
+                            canvas.save()
+                            canvas.translate(8.5f * s, -27.5f * s)
+                            canvas.rotate(flutter * 0.65f)
+                            val frontTail = scratch.path
+                            frontTail.reset()
+                            frontTail.moveTo(-4.5f * s, 0f)
+                            frontTail.lineTo(5.8f * s, -1f * s)
+                            frontTail.cubicTo(8.5f * s, 12f * s, 7.2f * s, 24f * s, 4.8f * s, 34f * s)
+                            frontTail.lineTo(-4.8f * s, 32f * s)
+                            frontTail.cubicTo(-3.2f * s, 21f * s, -3.5f * s, 10f * s, -4.5f * s, 0f)
+                            frontTail.close()
+                            fill.color = scarfMain
+                            canvas.drawPath(frontTail, fill)
+                            canvas.drawLine(0.8f * s, 3f * s, 0.2f * s, 28f * s, interiorOutline)
+                            canvas.drawPath(frontTail, clothOutline)
+                            canvas.restore()
+                        }
 
                         // Curved side collar wrap spanning neck cleanly (-12..+14.5)
                         scratch.rect.set(-12.0f * s, -38.5f * s, 14.5f * s, -26.5f * s)
@@ -441,23 +652,46 @@ internal object HumanRigDrawer {
                     CharacterOrientation.THREE_QUARTER_FRONT -> {
                         val wrapLeft = (leftShoulderX * 0.62f).coerceAtMost(-10f * s)
                         val wrapRight = (rightShoulderX * 0.66f).coerceAtLeast(11f * s)
-                        // Flowing front shoulder gamcha tail
-                        canvas.save()
-                        canvas.translate(wrapRight * 0.58f, -27.5f * s)
-                        canvas.rotate(flutter * 0.75f)
-                        val tail = scratch.path
-                        tail.reset()
-                        tail.moveTo(-5.8f * s, 0f)
-                        tail.lineTo(5.8f * s, 0f)
-                        tail.cubicTo(8.5f * s, 11f * s, 9.5f * s, 22f * s, 8.2f * s, 33f * s)
-                        tail.lineTo(-3.6f * s, 34.5f * s)
-                        tail.cubicTo(-4.8f * s, 22f * s, -5.2f * s, 11f * s, -5.8f * s, 0f)
-                        tail.close()
-                        fill.color = scarfMain
-                        canvas.drawPath(tail, fill)
-                        canvas.drawLine(0.8f * s, 4f * s, 2.2f * s, 29f * s, interiorOutline)
-                        canvas.drawPath(tail, clothOutline)
-                        canvas.restore()
+                        if (clothActive) {
+                            VerletCloth2DEngine.drawVerletRibbon(
+                                canvas = canvas,
+                                anchorX = wrapRight * 0.58f,
+                                anchorY = -27.5f * s,
+                                nodeCount = 6,
+                                segmentLen = 7.6f * s,
+                                startHalfW = 6.0f * s,
+                                endHalfW = 5.2f * s,
+                                fillColor = accent,
+                                shadowColor = darken(accent, 0.72f),
+                                outlineColor = clothOutline.color,
+                                outlineWidth = 1.8f * s,
+                                alphaInt = alphaInt,
+                                timeSec = timeSec,
+                                windStrength = effClothWind,
+                                gravity = clothPhysics.gravity,
+                                stiffness = clothPhysics.stiffness * 0.80f,
+                                flowMultiplier = clothPhysics.flowMultiplier,
+                                motionVx = effMotionVx,
+                                seed = clipSeed + 63
+                            )
+                        } else {
+                            canvas.save()
+                            canvas.translate(wrapRight * 0.58f, -27.5f * s)
+                            canvas.rotate(flutter * 0.75f)
+                            val tail = scratch.path
+                            tail.reset()
+                            tail.moveTo(-5.8f * s, 0f)
+                            tail.lineTo(5.8f * s, 0f)
+                            tail.cubicTo(8.5f * s, 11f * s, 9.5f * s, 22f * s, 8.2f * s, 33f * s)
+                            tail.lineTo(-3.6f * s, 34.5f * s)
+                            tail.cubicTo(-4.8f * s, 22f * s, -5.2f * s, 11f * s, -5.8f * s, 0f)
+                            tail.close()
+                            fill.color = scarfMain
+                            canvas.drawPath(tail, fill)
+                            canvas.drawLine(0.8f * s, 4f * s, 2.2f * s, 29f * s, interiorOutline)
+                            canvas.drawPath(tail, clothOutline)
+                            canvas.restore()
+                        }
 
                         // Collar wrap across collarbone
                         scratch.rect.set(wrapLeft, -38.5f * s, wrapRight, -26.2f * s)
@@ -471,21 +705,45 @@ internal object HumanRigDrawer {
                     CharacterOrientation.FRONT -> {
                         val wrapLeft = (leftShoulderX * 0.65f).coerceAtMost(-12f * s)
                         val wrapRight = (rightShoulderX * 0.65f).coerceAtLeast(12f * s)
-                        canvas.save()
-                        canvas.translate(9.2f * s, -27.5f * s)
-                        canvas.rotate(flutter * 0.80f)
-                        val tail = scratch.path
-                        tail.reset()
-                        tail.moveTo(-6f * s, 0f)
-                        tail.lineTo(6f * s, 0f)
-                        tail.lineTo(9.5f * s, 32f * s)
-                        tail.lineTo(-3.2f * s, 34f * s)
-                        tail.close()
-                        fill.color = scarfMain
-                        canvas.drawPath(tail, fill)
-                        canvas.drawLine(0.6f * s, 4f * s, 2.5f * s, 29f * s, interiorOutline)
-                        canvas.drawPath(tail, clothOutline)
-                        canvas.restore()
+                        if (clothActive) {
+                            VerletCloth2DEngine.drawVerletRibbon(
+                                canvas = canvas,
+                                anchorX = 9.2f * s,
+                                anchorY = -27.5f * s,
+                                nodeCount = 6,
+                                segmentLen = 7.6f * s,
+                                startHalfW = 6.0f * s,
+                                endHalfW = 5.4f * s,
+                                fillColor = accent,
+                                shadowColor = darken(accent, 0.72f),
+                                outlineColor = clothOutline.color,
+                                outlineWidth = 1.8f * s,
+                                alphaInt = alphaInt,
+                                timeSec = timeSec,
+                                windStrength = effClothWind,
+                                gravity = clothPhysics.gravity,
+                                stiffness = clothPhysics.stiffness * 0.80f,
+                                flowMultiplier = clothPhysics.flowMultiplier,
+                                motionVx = effMotionVx,
+                                seed = clipSeed + 67
+                            )
+                        } else {
+                            canvas.save()
+                            canvas.translate(9.2f * s, -27.5f * s)
+                            canvas.rotate(flutter * 0.80f)
+                            val tail = scratch.path
+                            tail.reset()
+                            tail.moveTo(-6f * s, 0f)
+                            tail.lineTo(6f * s, 0f)
+                            tail.lineTo(9.5f * s, 32f * s)
+                            tail.lineTo(-3.2f * s, 34f * s)
+                            tail.close()
+                            fill.color = scarfMain
+                            canvas.drawPath(tail, fill)
+                            canvas.drawLine(0.6f * s, 4f * s, 2.5f * s, 29f * s, interiorOutline)
+                            canvas.drawPath(tail, clothOutline)
+                            canvas.restore()
+                        }
 
                         scratch.rect.set(wrapLeft, -38.5f * s, wrapRight, -26.2f * s)
                         fill.color = scarfMain
@@ -496,21 +754,45 @@ internal object HumanRigDrawer {
                         val wrapLeft = (leftShoulderX * 0.64f).coerceAtMost(-11f * s)
                         val wrapRight = (rightShoulderX * 0.64f).coerceAtLeast(11f * s)
                         val tailAnchorX = if (orientation == CharacterOrientation.THREE_QUARTER_BACK) -7.5f * s else -6.0f * s
-                        canvas.save()
-                        canvas.translate(tailAnchorX, -27.5f * s)
-                        canvas.rotate(flutter * 0.85f)
-                        val tail = scratch.path
-                        tail.reset()
-                        tail.moveTo(-6.2f * s, 0f)
-                        tail.lineTo(6.2f * s, 0f)
-                        tail.lineTo(3.6f * s, 34f * s)
-                        tail.lineTo(-9.2f * s, 32f * s)
-                        tail.close()
-                        fill.color = scarfMain
-                        canvas.drawPath(tail, fill)
-                        canvas.drawLine(-0.8f * s, 4f * s, -2.5f * s, 29f * s, interiorOutline)
-                        canvas.drawPath(tail, clothOutline)
-                        canvas.restore()
+                        if (clothActive) {
+                            VerletCloth2DEngine.drawVerletRibbon(
+                                canvas = canvas,
+                                anchorX = tailAnchorX,
+                                anchorY = -27.5f * s,
+                                nodeCount = 6,
+                                segmentLen = 7.6f * s,
+                                startHalfW = 6.0f * s,
+                                endHalfW = 5.2f * s,
+                                fillColor = accent,
+                                shadowColor = darken(accent, 0.72f),
+                                outlineColor = clothOutline.color,
+                                outlineWidth = 1.8f * s,
+                                alphaInt = alphaInt,
+                                timeSec = timeSec,
+                                windStrength = effClothWind,
+                                gravity = clothPhysics.gravity,
+                                stiffness = clothPhysics.stiffness * 0.80f,
+                                flowMultiplier = clothPhysics.flowMultiplier,
+                                motionVx = effMotionVx,
+                                seed = clipSeed + 71
+                            )
+                        } else {
+                            canvas.save()
+                            canvas.translate(tailAnchorX, -27.5f * s)
+                            canvas.rotate(flutter * 0.85f)
+                            val tail = scratch.path
+                            tail.reset()
+                            tail.moveTo(-6.2f * s, 0f)
+                            tail.lineTo(6.2f * s, 0f)
+                            tail.lineTo(3.6f * s, 34f * s)
+                            tail.lineTo(-9.2f * s, 32f * s)
+                            tail.close()
+                            fill.color = scarfMain
+                            canvas.drawPath(tail, fill)
+                            canvas.drawLine(-0.8f * s, 4f * s, -2.5f * s, 29f * s, interiorOutline)
+                            canvas.drawPath(tail, clothOutline)
+                            canvas.restore()
+                        }
 
                         scratch.rect.set(wrapLeft, -38.5f * s, wrapRight, -26.2f * s)
                         fill.color = scarfMain
@@ -522,7 +804,19 @@ internal object HumanRigDrawer {
             }
 
             if (rig.accessory == CharacterAccessory.CAPE && isBack) {
-                drawHumanCape(canvas, s, accent, alphaInt, pose.accessoryFlutterDeg, scratch)
+                drawHumanCape(
+                    canvas = canvas,
+                    s = s,
+                    color = accent,
+                    alphaInt = alphaInt,
+                    flutterDeg = pose.accessoryFlutterDeg,
+                    scratch = scratch,
+                    clothPhysics = clothPhysics,
+                    effWind = effClothWind,
+                    motionVx = effMotionVx,
+                    timeSec = timeSec,
+                    clipSeed = clipSeed
+                )
             }
         }
 
@@ -559,6 +853,25 @@ internal object HumanRigDrawer {
                 haloPaint.color = withAlpha(0xFFFACC15.toInt(), alphaInt)
                 scratch.rect.set(-24f * s, -40f * s, 24f * s, -28f * s)
                 canvas.drawOval(scratch.rect, haloPaint)
+            }
+
+            if (effSocketProps.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(accTx.dx * 38f * s, -25f * s + accTx.dy * 38f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.HEAD,
+                    behindPass = true,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.78f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s,
+                    swayOffsetY = pose.propSwayOffsetY * s,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
+                )
+                canvas.restore()
             }
 
             if (!isSide) {
@@ -620,6 +933,24 @@ internal object HumanRigDrawer {
                     fps = fps,
                     clipSeed = clipSeed
                 )
+                if (effSocketProps.isNotEmpty()) {
+                    canvas.save()
+                    canvas.translate(faceShiftX, -4f * s)
+                    PropAndModularChartRenderer.drawSocketAttachments(
+                        canvas = canvas,
+                        attachments = effSocketProps,
+                        socket = PropAttachmentPoint.FACE,
+                        behindPass = false,
+                        s = s,
+                        swayDeg = pose.propSwayDeg * 0.35f,
+                        alphaInt = alphaInt,
+                        swayOffsetX = pose.propSwayOffsetX * s * 0.35f,
+                        swayOffsetY = pose.propSwayOffsetY * s * 0.35f,
+                        fallbackBitmap = customPropBitmap,
+                        orientation = orientation
+                    )
+                    canvas.restore()
+                }
                 canvas.restore()
             }
 
@@ -629,7 +960,21 @@ internal object HumanRigDrawer {
                 canvas.translate(hairFrontTx.dx * 38f * s, hairFrontTx.dy * 38f * s)
                 canvas.rotate(hairFrontTx.rotationDeltaDeg * 0.65f)
             }
-            drawHumanHair(canvas, rig.hairStyle, profile, headW, s, hair, clothOutline, alphaInt)
+            drawHumanHair(
+                canvas = canvas,
+                hairStyle = rig.hairStyle,
+                profile = profile,
+                headW = headW,
+                s = s,
+                hairColor = hair,
+                outline = clothOutline,
+                alphaInt = alphaInt,
+                clothPhysics = clothPhysics,
+                effWind = effClothWind,
+                motionVx = effMotionVx,
+                timeSec = timeSec,
+                clipSeed = clipSeed
+            )
             canvas.restore()
 
             if (isSide) {
@@ -646,12 +991,21 @@ internal object HumanRigDrawer {
                 canvas.restore()
             }
 
-            if (propType != CharacterPropType.NONE && propAttachment == PropAttachmentPoint.HEAD) {
+            if (effSocketProps.isNotEmpty()) {
                 canvas.save()
                 canvas.translate(accTx.dx * 38f * s, -25f * s + accTx.dy * 38f * s)
-                PropAndModularChartRenderer.drawPropAtSocket(
-                    canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg, alphaInt,
-                    pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.HEAD,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.78f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s,
+                    swayOffsetY = pose.propSwayOffsetY * s,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
                 )
                 canvas.restore()
             }
@@ -811,7 +1165,8 @@ internal object HumanRigDrawer {
         accent: Int,
         skin: Int,
         outline: Paint,
-        alphaInt: Int
+        alphaInt: Int,
+        hemWaveOffset: Float = 0f
     ) {
         val scratch = scratchLocal.get()!!
         val fill = scratch.fill
@@ -824,6 +1179,7 @@ internal object HumanRigDrawer {
             HumanCostumeStyle.FANTASY_ARMOR -> 32f * s
             else -> 24f * s
         }
+        val hemShift = if (bottomY >= 32f * s) (hemWaveOffset * 5.2f * s).coerceIn(-12f * s, 12f * s) else 0f
 
         val leftTopX = when (profile.orientation) {
             CharacterOrientation.SIDE -> -waistHalf * 0.84f
@@ -849,8 +1205,8 @@ internal object HumanRigDrawer {
             rightWaistX * 1.04f, 4f * s,
             rightWaistX, 12f * s
         )
-        torsoPath.lineTo(rightWaistX * 1.08f, bottomY)
-        torsoPath.quadTo(chestShift * 0.25f, bottomY + 5.5f * s, leftWaistX * 1.08f, bottomY)
+        torsoPath.lineTo(rightWaistX * 1.08f + hemShift, bottomY)
+        torsoPath.quadTo(chestShift * 0.25f + hemShift * 0.7f, bottomY + 5.5f * s, leftWaistX * 1.08f + hemShift, bottomY)
         torsoPath.lineTo(leftWaistX, 12f * s)
         torsoPath.cubicTo(
             leftWaistX * 1.04f, 4f * s,
@@ -1440,7 +1796,12 @@ internal object HumanRigDrawer {
         s: Float,
         hairColor: Int,
         outline: Paint,
-        alphaInt: Int
+        alphaInt: Int,
+        clothPhysics: ClothPhysicsConfig = ClothPhysicsConfig(),
+        effWind: Float = 0f,
+        motionVx: Float = 0f,
+        timeSec: Float = 0f,
+        clipSeed: Int = 0
     ) {
         if (hairStyle == HumanHairStyle.NONE) return
         val scratch = scratchLocal.get()!!
@@ -1475,14 +1836,59 @@ internal object HumanRigDrawer {
                 canvas.drawCircle(bunX, -4f * s, 11f * s, fill)
                 canvas.drawCircle(bunX, -4f * s, 11f * s, outline)
             } else if (hairStyle == HumanHairStyle.WAVY_LONG) {
-                p.reset()
-                p.moveTo(-headW - 1f * s, 4f * s)
-                p.quadTo(-headW - 4f * s, 28f * s, -headW * 0.65f, 42f * s)
-                p.quadTo(0f, 47f * s, headW * 0.65f, 42f * s)
-                p.quadTo(headW + 4f * s, 28f * s, headW + 1f * s, 4f * s)
-                p.close()
-                canvas.drawPath(p, fill)
-                canvas.drawPath(p, outline)
+                if (clothPhysics.enabled && clothPhysics.flowMultiplier > 0.01f) {
+                    VerletCloth2DEngine.drawVerletRibbon(
+                        canvas = canvas,
+                        anchorX = -headW * 0.36f,
+                        anchorY = 6f * s,
+                        nodeCount = 6,
+                        segmentLen = 8.4f * s,
+                        startHalfW = headW * 0.72f,
+                        endHalfW = headW * 0.42f,
+                        fillColor = hairColor,
+                        shadowColor = darken(hairColor, 0.72f),
+                        outlineColor = outline.color,
+                        outlineWidth = outline.strokeWidth,
+                        alphaInt = alphaInt,
+                        timeSec = timeSec,
+                        windStrength = effWind,
+                        gravity = clothPhysics.gravity,
+                        stiffness = clothPhysics.stiffness,
+                        flowMultiplier = clothPhysics.flowMultiplier,
+                        motionVx = motionVx,
+                        seed = clipSeed + 19
+                    )
+                    VerletCloth2DEngine.drawVerletRibbon(
+                        canvas = canvas,
+                        anchorX = headW * 0.36f,
+                        anchorY = 6f * s,
+                        nodeCount = 6,
+                        segmentLen = 8.4f * s,
+                        startHalfW = headW * 0.72f,
+                        endHalfW = headW * 0.42f,
+                        fillColor = hairColor,
+                        shadowColor = darken(hairColor, 0.72f),
+                        outlineColor = outline.color,
+                        outlineWidth = outline.strokeWidth,
+                        alphaInt = alphaInt,
+                        timeSec = timeSec,
+                        windStrength = effWind * 1.06f,
+                        gravity = clothPhysics.gravity,
+                        stiffness = clothPhysics.stiffness,
+                        flowMultiplier = clothPhysics.flowMultiplier,
+                        motionVx = motionVx,
+                        seed = clipSeed + 37
+                    )
+                } else {
+                    p.reset()
+                    p.moveTo(-headW - 1f * s, 4f * s)
+                    p.quadTo(-headW - 4f * s, 28f * s, -headW * 0.65f, 42f * s)
+                    p.quadTo(0f, 47f * s, headW * 0.65f, 42f * s)
+                    p.quadTo(headW + 4f * s, 28f * s, headW + 1f * s, 4f * s)
+                    p.close()
+                    canvas.drawPath(p, fill)
+                    canvas.drawPath(p, outline)
+                }
             }
             return
         }
@@ -1586,7 +1992,10 @@ internal object HumanRigDrawer {
         limbScaleX: Float = 1f,
         limbScaleY: Float = 1f,
         isNearSideInProfile: Boolean = false,
-        sleevesBlendWithTorso: Boolean = true
+        sleevesBlendWithTorso: Boolean = true,
+        socketProps: List<BoneSocketAttachment> = emptyList(),
+        handSocket: PropAttachmentPoint = PropAttachmentPoint.RIGHT_HAND,
+        orientation: CharacterOrientation = CharacterOrientation.FRONT
     ) {
         val scratch = scratchLocal.get()!!
         val fill = scratch.fill
@@ -1707,14 +2116,48 @@ internal object HumanRigDrawer {
         if (handDeg != 0f) {
             canvas.rotate(handDeg)
         }
-        drawArticulatedHand(canvas, handPose, mirrorThumb, s, skin, outline, alphaInt)
-
-        if (propType != CharacterPropType.NONE) {
+        val handProps = if (socketProps.isNotEmpty()) {
+            socketProps
+        } else if (propType != CharacterPropType.NONE) {
+            listOf(BoneSocketAttachment(id = "arm_legacy", socket = handSocket, propType = propType, scale = propScale))
+        } else {
+            emptyList()
+        }
+        if (handProps.isNotEmpty()) {
             canvas.save()
             canvas.translate(0f, 3f * s)
-            PropAndModularChartRenderer.drawPropAtSocket(
-                canvas, propType, customPropBitmap, s * propScale, propSwayDeg, alphaInt,
-                propSwayOffsetX, propSwayOffsetY
+            PropAndModularChartRenderer.drawSocketAttachments(
+                canvas = canvas,
+                attachments = handProps,
+                socket = handSocket,
+                behindPass = true,
+                s = s,
+                swayDeg = propSwayDeg,
+                alphaInt = alphaInt,
+                swayOffsetX = propSwayOffsetX,
+                swayOffsetY = propSwayOffsetY,
+                fallbackBitmap = customPropBitmap,
+                orientation = orientation
+            )
+            canvas.restore()
+        }
+        drawArticulatedHand(canvas, handPose, mirrorThumb, s, skin, outline, alphaInt)
+
+        if (handProps.isNotEmpty()) {
+            canvas.save()
+            canvas.translate(0f, 3f * s)
+            PropAndModularChartRenderer.drawSocketAttachments(
+                canvas = canvas,
+                attachments = handProps,
+                socket = handSocket,
+                behindPass = false,
+                s = s,
+                swayDeg = propSwayDeg,
+                alphaInt = alphaInt,
+                swayOffsetX = propSwayOffsetX,
+                swayOffsetY = propSwayOffsetY,
+                fallbackBitmap = customPropBitmap,
+                orientation = orientation
             )
             canvas.restore()
         }
@@ -2150,8 +2593,37 @@ internal object HumanRigDrawer {
         color: Int,
         alphaInt: Int,
         flutterDeg: Float = 0f,
-        scratch: HumanScratch = scratchLocal.get()!!
+        scratch: HumanScratch = scratchLocal.get()!!,
+        clothPhysics: ClothPhysicsConfig = ClothPhysicsConfig(),
+        effWind: Float = 0f,
+        motionVx: Float = 0f,
+        timeSec: Float = 0f,
+        clipSeed: Int = 0
     ) {
+        if (clothPhysics.enabled && clothPhysics.flowMultiplier > 0.01f) {
+            VerletCloth2DEngine.drawVerletCape(
+                canvas = canvas,
+                leftAnchorX = -24f * s,
+                leftAnchorY = -32f * s,
+                rightAnchorX = 24f * s,
+                rightAnchorY = -32f * s,
+                capeLength = 94f * s,
+                flareExtra = 0.16f,
+                fillColor = color,
+                innerShadowColor = darken(color, 0.66f),
+                outlineColor = withAlpha(0xFF231B17.toInt(), (alphaInt * 0.75f).toInt()),
+                outlineWidth = 1.8f * s,
+                alphaInt = (alphaInt * 0.94f).toInt(),
+                timeSec = timeSec,
+                windStrength = effWind,
+                gravity = clothPhysics.gravity,
+                stiffness = clothPhysics.stiffness,
+                flowMultiplier = clothPhysics.flowMultiplier,
+                motionVx = motionVx,
+                seed = clipSeed + 23
+            )
+            return
+        }
         val fill = scratch.fill
         fill.color = withAlpha(color, (alphaInt * 0.92f).toInt())
         val swayShift = (flutterDeg * 0.65f).coerceIn(-18f, 18f) * s
@@ -2182,8 +2654,68 @@ internal object HumanRigDrawer {
         propType: CharacterPropType = CharacterPropType.NONE,
         propAttachment: PropAttachmentPoint = PropAttachmentPoint.RIGHT_HAND,
         customPropBitmap: Bitmap? = null,
-        propScale: Float = 1.0f
+        propScale: Float = 1.0f,
+        socketProps: List<BoneSocketAttachment> = emptyList()
     ) {
+        val effProps = PropAndModularChartRenderer.resolveEffectiveSocketList(
+            socketProps = socketProps,
+            legacyPropType = propType,
+            legacyAttachment = propAttachment,
+            legacyScale = propScale
+        )
+        val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
+        val s = rigScale
+
+        fun drawSkeletonSocketsPass(behindPass: Boolean) {
+            if (effProps.isEmpty()) return
+            for (socket in PropAttachmentPoint.entries) {
+                if (effProps.none { it.isActiveProp && it.socket == socket }) continue
+                canvas.save()
+                when (socket) {
+                    PropAttachmentPoint.LEFT_HAND -> {
+                        canvas.translate(-24f * s, -30f * s)
+                        canvas.rotate(pose.leftArmDeg)
+                        canvas.translate(0f, 25f * s)
+                        canvas.rotate(pose.leftForearmDeg)
+                        canvas.translate(0f, 26f * s)
+                    }
+                    PropAttachmentPoint.RIGHT_HAND -> {
+                        canvas.translate(24f * s, -30f * s)
+                        canvas.rotate(pose.rightArmDeg)
+                        canvas.translate(0f, 25f * s)
+                        canvas.rotate(pose.rightForearmDeg)
+                        canvas.translate(0f, 26f * s)
+                    }
+                    PropAttachmentPoint.HEAD -> {
+                        canvas.translate(0f, -68f * s)
+                        canvas.rotate(pose.headNodDeg)
+                        canvas.translate(0f, -26f * s)
+                    }
+                    PropAttachmentPoint.FACE -> {
+                        canvas.translate(0f, -68f * s)
+                        canvas.rotate(pose.headNodDeg)
+                        canvas.translate(0f, -4f * s)
+                    }
+                    PropAttachmentPoint.BACK -> canvas.translate(0f, -8f * s)
+                    PropAttachmentPoint.WAIST -> canvas.translate(0f, 20f * s)
+                }
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effProps,
+                    socket = socket,
+                    behindPass = behindPass,
+                    s = s,
+                    swayDeg = pose.propSwayDeg,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s,
+                    swayOffsetY = pose.propSwayOffsetY * s,
+                    fallbackBitmap = customPropBitmap
+                )
+                canvas.restore()
+            }
+        }
+
+        drawSkeletonSocketsPass(behindPass = true)
         SkeletonMeshDeformer.drawDeformedSkeletonRig(
             canvas = canvas,
             bitmap = bitmap,
@@ -2193,37 +2725,7 @@ internal object HumanRigDrawer {
             alpha = alpha,
             tintOverlayColor = tintOverlayColor
         )
-        if (propType != CharacterPropType.NONE) {
-            val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
-            val s = rigScale
-            canvas.save()
-            when (propAttachment) {
-                PropAttachmentPoint.LEFT_HAND -> {
-                    canvas.translate(-24f * s, -30f * s)
-                    canvas.rotate(pose.leftArmDeg)
-                    canvas.translate(0f, 25f * s)
-                    canvas.rotate(pose.leftForearmDeg)
-                    canvas.translate(0f, 26f * s)
-                }
-                PropAttachmentPoint.RIGHT_HAND -> {
-                    canvas.translate(24f * s, -30f * s)
-                    canvas.rotate(pose.rightArmDeg)
-                    canvas.translate(0f, 25f * s)
-                    canvas.rotate(pose.rightForearmDeg)
-                    canvas.translate(0f, 26f * s)
-                }
-                PropAttachmentPoint.HEAD -> {
-                    canvas.translate(0f, -68f * s)
-                    canvas.rotate(pose.headNodDeg)
-                    canvas.translate(0f, -26f * s)
-                }
-            }
-            PropAndModularChartRenderer.drawPropAtSocket(
-                canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg, alphaInt,
-                pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
-            )
-            canvas.restore()
-        }
+        drawSkeletonSocketsPass(behindPass = false)
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int =

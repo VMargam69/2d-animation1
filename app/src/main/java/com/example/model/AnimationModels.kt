@@ -157,13 +157,65 @@ enum class CharacterPropType(val displayName: String) {
     UMBRELLA("Umbrella"),
     BOOK("Story Book"),
     FLOWER("Lotus Flower"),
-    CUSTOM_PNG("Custom PNG Prop")
+    CROWN("Royal Crown"),
+    SUNGLASSES("Cool Glasses"),
+    BACKPACK("Adventure Bag"),
+    GUITAR("Guitar"),
+    WINGS("Angel Wings"),
+    CUSTOM_PNG("Custom PNG"),
+    CUSTOM_SVG("Custom SVG")
 }
 
 enum class PropAttachmentPoint(val displayName: String, val shortLabel: String) {
     RIGHT_HAND("Right Hand", "R. Hand"),
     LEFT_HAND("Left Hand", "L. Hand"),
-    HEAD("Head Top", "Head")
+    HEAD("Head Top", "Head"),
+    FACE("Face / Eyes", "Face"),
+    BACK("Back / Torso", "Back"),
+    WAIST("Waist / Hip", "Waist")
+}
+
+enum class PropSocketZOrder(val displayName: String) {
+    AUTO("Auto"),
+    IN_FRONT("In Front"),
+    BEHIND("Behind")
+}
+
+data class BoneSocketAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val socket: PropAttachmentPoint = PropAttachmentPoint.RIGHT_HAND,
+    val propType: CharacterPropType = CharacterPropType.NONE,
+    val customImagePath: String? = null,
+    val inlineSvgXml: String? = null,
+    val label: String = "",
+    val scale: Float = 1.0f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val rotationDeg: Float = 0f,
+    val flipHorizontal: Boolean = false,
+    val zOrder: PropSocketZOrder = PropSocketZOrder.AUTO,
+    val swayEnabled: Boolean = true,
+    val swayStrength: Float = 1.0f,
+    val startLocalFrame: Int = 0,
+    val endLocalFrame: Int = -1,
+    val visible: Boolean = true
+) {
+    val isActiveProp: Boolean
+        get() = visible && propType != CharacterPropType.NONE
+
+    fun isActiveAtLocalFrame(localFrame: Int): Boolean {
+        if (!isActiveProp) return false
+        if (localFrame < startLocalFrame) return false
+        if (endLocalFrame >= 0 && localFrame > endLocalFrame) return false
+        return true
+    }
+
+    /** Resolves whether this prop draws behind the bone (true) or in front (false). */
+    fun resolvesBehindBone(): Boolean = when (zOrder) {
+        PropSocketZOrder.BEHIND -> true
+        PropSocketZOrder.IN_FRONT -> false
+        PropSocketZOrder.AUTO -> socket == PropAttachmentPoint.BACK
+    }
 }
 
 enum class IkHandleId(val label: String) {
@@ -517,6 +569,33 @@ data class WorldCustomLayer(
     val visible: Boolean = true
 )
 
+data class AmbientLifeConfig(
+    val enabled: Boolean = true,
+    val birdCount: Int = 4,
+    val butterflyCount: Int = 5,
+    val fishCount: Int = 3,
+    val grazingAnimalsEnabled: Boolean = true,
+    val flagWindStrength: Float = 0.60f
+) {
+    val hasActiveLife: Boolean
+        get() = enabled && (birdCount > 0 || butterflyCount > 0 || fishCount > 0 || grazingAnimalsEnabled)
+}
+
+enum class QuadrupedSpecies(val displayName: String) {
+    AUTO("Auto"),
+    DOG("Dog"),
+    COW("Cow"),
+    DEER("Deer")
+}
+
+data class ClothPhysicsConfig(
+    val enabled: Boolean = true,
+    val windStrength: Float = 0.45f,
+    val stiffness: Float = 0.50f,
+    val gravity: Float = 0.80f,
+    val flowMultiplier: Float = 1.0f
+)
+
 data class ProceduralWorld2DConfig(
     val enabled: Boolean = false,
     val biome: World2DBiome = World2DBiome.NONE,
@@ -541,6 +620,7 @@ data class ProceduralWorld2DConfig(
     val groundTintHex: String = "",
     val atmosphericHaze: Float = 0.55f,
     val ambientWildlife: Boolean = true,
+    val ambientLife: AmbientLifeConfig = AmbientLifeConfig(),
     val animation: WorldAnimationConfig = WorldAnimationConfig(),
     val customLayers: List<WorldCustomLayer> = emptyList()
 ) {
@@ -960,6 +1040,7 @@ data class TimelineClip(
     val propSwayDamping: Float = 5.5f,
     val propSwayMaxAngleDeg: Float = 42f,
     val propScale: Float = 1.0f,
+    val boneSocketProps: List<BoneSocketAttachment> = emptyList(),
     val speedMultiplier: Float = 1.0f,
     val loopAnimation: Boolean = true,
     val transitionIn: TransitionType = TransitionType.NONE,
@@ -1002,7 +1083,9 @@ data class TimelineClip(
     val modularExpressionId: String? = null,
     val modularHandId: String? = null,
     val modularLegId: String? = null,
-    val pseudo3D: Pseudo3DConfig = Pseudo3DConfig()
+    val pseudo3D: Pseudo3DConfig = Pseudo3DConfig(),
+    val clothPhysics: ClothPhysicsConfig = ClothPhysicsConfig(),
+    val quadrupedSpecies: QuadrupedSpecies = QuadrupedSpecies.AUTO
 ) {
     val endFrame: Int get() = startFrame + durationFrames
     val effectiveMaskType: ClipMaskType get() = maskConfig.resolvedType(maskType)

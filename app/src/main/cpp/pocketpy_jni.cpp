@@ -733,6 +733,67 @@ bool fpy_set_world_anim(int argc, py_StackRef argv) {
     return true;
 }
 
+// 35. attach_prop(target='', prop_type='SWORD', socket='RIGHT_HAND', scale=1.0, offset_x=0.0, offset_y=0.0, rotation=0.0, behind=False, start=0.0, end=-1.0)
+bool fpy_attach_prop(int argc, py_StackRef argv) {
+    std::string target, propType, socket;
+    double scale = 1.0, offsetX = 0.0, offsetY = 0.0, rotation = 0.0, startS = 0.0, endS = -1.0;
+    bool behind = false;
+    if (!readStrArg(py_arg(0), target, "")) return false;
+    if (!readStrArg(py_arg(1), propType, "SWORD")) return false;
+    if (!readStrArg(py_arg(2), socket, "RIGHT_HAND")) return false;
+    if (!readFloatArg(py_arg(3), scale, 1.0)) return false;
+    if (!readFloatArg(py_arg(4), offsetX, 0.0)) return false;
+    if (!readFloatArg(py_arg(5), offsetY, 0.0)) return false;
+    if (!readFloatArg(py_arg(6), rotation, 0.0)) return false;
+    if (!readBoolArg(py_arg(7), behind, false)) return false;
+    if (!readFloatArg(py_arg(8), startS, 0.0)) return false;
+    if (!readFloatArg(py_arg(9), endS, -1.0)) return false;
+    std::string body = kvStr("target", target) + "," + kvStr("prop_type", propType) + "," +
+        kvStr("socket", socket) + "," + kvNum("scale", scale) + "," +
+        kvNum("offset_x", offsetX) + "," + kvNum("offset_y", offsetY) + "," +
+        kvNum("rotation", rotation) + "," + kvBool("behind", behind) + "," +
+        kvNum("start", startS) + "," + kvNum("end", endS);
+    if (!pushOp("attach_prop", body)) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// 36. set_cloth_physics(target='', enabled=True, wind=0.5, stiffness=0.5, gravity=0.8, flow=1.0)
+bool fpy_set_cloth_physics(int argc, py_StackRef argv) {
+    std::string target;
+    bool enabled = true;
+    double wind = 0.5, stiffness = 0.5, gravity = 0.8, flow = 1.0;
+    if (!readStrArg(py_arg(0), target, "")) return false;
+    if (!readBoolArg(py_arg(1), enabled, true)) return false;
+    if (!readFloatArg(py_arg(2), wind, 0.5)) return false;
+    if (!readFloatArg(py_arg(3), stiffness, 0.5)) return false;
+    if (!readFloatArg(py_arg(4), gravity, 0.8)) return false;
+    if (!readFloatArg(py_arg(5), flow, 1.0)) return false;
+    std::string body = kvStr("target", target) + "," + kvBool("enabled", enabled) + "," +
+        kvNum("wind", wind) + "," + kvNum("stiffness", stiffness) + "," +
+        kvNum("gravity", gravity) + "," + kvNum("flow", flow);
+    if (!pushOp("set_cloth_physics", body)) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
+// 37. set_ambient_life(birds=4, butterflies=5, fish=3, animals=True, flag_wind=0.6)
+bool fpy_set_ambient_life(int argc, py_StackRef argv) {
+    double birds = 4.0, butterflies = 5.0, fish = 3.0, flagWind = 0.6;
+    bool animals = true;
+    if (!readFloatArg(py_arg(0), birds, 4.0)) return false;
+    if (!readFloatArg(py_arg(1), butterflies, 5.0)) return false;
+    if (!readFloatArg(py_arg(2), fish, 3.0)) return false;
+    if (!readBoolArg(py_arg(3), animals, true)) return false;
+    if (!readFloatArg(py_arg(4), flagWind, 0.6)) return false;
+    std::string body = kvNum("birds", birds) + "," + kvNum("butterflies", butterflies) + "," +
+        kvNum("fish", fish) + "," + kvBool("animals", animals) + "," +
+        kvNum("flag_wind", flagWind);
+    if (!pushOp("set_ambient_life", body)) return false;
+    py_newnone(py_retval());
+    return true;
+}
+
 void bindFpyModule() {
     py_GlobalRef mod = py_newmodule("fpy");
     // PocketPy v2.1.6 rule:
@@ -758,6 +819,9 @@ void bindFpyModule() {
     py_bind(mod, "add_keyframe(target='', t=0.0, x=-1.0, y=-1.0, scale=-1.0, rotation=0.0, opacity=-1.0, easing='EASE_IN_OUT')", fpy_add_keyframe);
     py_bind(mod, "set_motion_path(target='', points_csv='', auto_orient=False)", fpy_set_motion_path);
     py_bind(mod, "add_prop(name='Prop', prop_type='TREE', x=0.5, y=0.65, scale=1.0, start=0.0, duration=0.0, sway=False)", fpy_add_prop);
+    py_bind(mod, "attach_prop(target='', prop_type='SWORD', socket='RIGHT_HAND', scale=1.0, offset_x=0.0, offset_y=0.0, rotation=0.0, behind=False, start=0.0, end=-1.0)", fpy_attach_prop);
+    py_bind(mod, "set_cloth_physics(target='', enabled=True, wind=0.5, stiffness=0.5, gravity=0.8, flow=1.0)", fpy_set_cloth_physics);
+    py_bind(mod, "set_ambient_life(birds=4, butterflies=5, fish=3, animals=True, flag_wind=0.6)", fpy_set_ambient_life);
     py_bind(mod, "add_svg_asset(name='SvgProp', asset_type='PROP', svg_xml='', x=0.5, y=0.65, scale=1.0, start=0.0, duration=0.0)", fpy_add_svg_asset);
     py_bind(mod, "add_text(text='', x=0.5, y=0.86, start=0.0, duration=2.5, style='SUBTITLE', color='#FFFFFF', font_size=1.0)", fpy_add_text);
     py_bind(mod, "add_shape(name='Shape', kind='CIRCLE', x=0.5, y=0.5, scale=1.0, color='#38BDF8', start=0.0, duration=0.0)", fpy_add_shape);
@@ -802,7 +866,7 @@ Java_com_example_engine_NativePythonBridge_nativeGetVersion(JNIEnv* env, jobject
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_example_engine_NativePythonBridge_nativeGetBoundCommandCount(JNIEnv* /* env */, jobject /* thiz */) {
-    return 34;
+    return 37;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

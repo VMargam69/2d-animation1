@@ -184,8 +184,15 @@ object SpriteAtlasRigRenderer {
         showJointDebugOverlay: Boolean = false,
         leftHandDeg: Float = 0f,
         rightHandDeg: Float = 0f,
-        bypassFrontBackArmClamp: Boolean = false
+        bypassFrontBackArmClamp: Boolean = false,
+        socketProps: List<BoneSocketAttachment> = emptyList()
     ) {
+        val effSocketProps = PropAndModularChartRenderer.resolveEffectiveSocketList(
+            socketProps = socketProps,
+            legacyPropType = propType,
+            legacyAttachment = propAttachment,
+            legacyScale = propScale
+        )
         val s = rigScale
         val fit = rigFit.sanitized()
         val alphaInt = (alpha.coerceIn(0f, 1f) * 255).toInt()
@@ -422,7 +429,10 @@ object SpriteAtlasRigRenderer {
                 showJointDebugOverlay = showJointDebugOverlay,
                 guideAccentColor = 0xFF38BDF8.toInt(),
                 isBackLimbGuide = if (showGuide) (isSide || isThreeQuarterBack) else armLayering.leftArmBehindTorso,
-                limbSideSign = -1f
+                limbSideSign = -1f,
+                socketProps = effSocketProps,
+                handSocket = PropAttachmentPoint.LEFT_HAND,
+                orientation = effectiveOrientation
             )
             paint.colorFilter = baseTintFilter
         }
@@ -475,7 +485,10 @@ object SpriteAtlasRigRenderer {
                 showJointDebugOverlay = showJointDebugOverlay,
                 guideAccentColor = 0xFFF59E0B.toInt(),
                 isBackLimbGuide = if (showGuide) isThreeQuarterFront else armLayering.rightArmBehindTorso,
-                limbSideSign = 1f
+                limbSideSign = 1f,
+                socketProps = effSocketProps,
+                handSocket = PropAttachmentPoint.RIGHT_HAND,
+                orientation = effectiveOrientation
             )
             paint.colorFilter = baseTintFilter
         }
@@ -602,12 +615,82 @@ object SpriteAtlasRigRenderer {
                 canvas.rotate(torsoTx.rotationDeltaDeg)
                 canvas.scale(torsoTx.scaleX, torsoTx.scaleY)
             }
+            if (effSocketProps.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(0f, -6f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.BACK,
+                    behindPass = true,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.55f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.5f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.5f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = effectiveOrientation
+                )
+                canvas.restore()
+
+                canvas.save()
+                canvas.translate(0f, 21f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.WAIST,
+                    behindPass = true,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.65f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.6f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.6f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = effectiveOrientation
+                )
+                canvas.restore()
+            }
             if (bodyBmp != null && !bodyBmp.isRecycled) {
                 val bodyW = if (isSide) 44f * s else 58f * s
                 drawBitmapAnchored(canvas, bodyBmp, bodyW, 68f * s, 0.50f, 0.54f, paint, scratch.dst)
             } else if (showGuide) {
                 scratch.refCanvas.bind(canvas)
                 ReferenceHuman2DRenderer.drawTorso(scratch.refCanvas, s, effectiveOrientation, alphaInt)
+            }
+            if (effSocketProps.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(0f, -6f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.BACK,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.55f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.5f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.5f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = effectiveOrientation
+                )
+                canvas.restore()
+
+                canvas.save()
+                canvas.translate(0f, 21f * s)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.WAIST,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.65f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.6f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.6f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = effectiveOrientation
+                )
+                canvas.restore()
             }
             canvas.restore()
         }
@@ -620,6 +703,25 @@ object SpriteAtlasRigRenderer {
                 headPivotY + headTx.dy * headBoxH - breathVerticalLiftNorm * 14f * s
             )
             canvas.rotate(headNodTotal)
+
+            if (effSocketProps.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(accTx.dx * headBoxW, -58f * s + accTx.dy * headBoxH)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.HEAD,
+                    behindPass = true,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.78f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s,
+                    swayOffsetY = pose.propSwayOffsetY * s,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = effectiveOrientation
+                )
+                canvas.restore()
+            }
 
             // Optional dedicated studio_v1 EAR slot behind cranium on Front / 3-4 / Back views
             val earBmp = slices[AtlasPartSlot.EAR]?.takeIf { !it.isRecycled }
@@ -940,13 +1042,42 @@ object SpriteAtlasRigRenderer {
                 canvas.restore()
             }
 
-            // Head-socket Stage Prop
-            if (propType != CharacterPropType.NONE && propAttachment == PropAttachmentPoint.HEAD) {
+            // Face-socket Stage Props (Sunglasses, Masks, etc.)
+            if (!isBackView && effSocketProps.isNotEmpty()) {
+                canvas.save()
+                canvas.translate(faceShiftX + eyeParallaxX, eyeY)
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.FACE,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.35f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s * 0.35f,
+                    swayOffsetY = pose.propSwayOffsetY * s * 0.35f,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = effectiveOrientation
+                )
+                canvas.restore()
+            }
+
+            // Head-socket Stage Props (front pass)
+            if (effSocketProps.isNotEmpty()) {
                 canvas.save()
                 canvas.translate(accTx.dx * headBoxW, -58f * s + accTx.dy * headBoxH)
-                PropAndModularChartRenderer.drawPropAtSocket(
-                    canvas, propType, customPropBitmap, s * propScale, pose.propSwayDeg * 0.78f, alphaInt,
-                    pose.propSwayOffsetX * s, pose.propSwayOffsetY * s
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = effSocketProps,
+                    socket = PropAttachmentPoint.HEAD,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = pose.propSwayDeg * 0.78f,
+                    alphaInt = alphaInt,
+                    swayOffsetX = pose.propSwayOffsetX * s,
+                    swayOffsetY = pose.propSwayOffsetY * s,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = effectiveOrientation
                 )
                 canvas.restore()
             }
@@ -1081,7 +1212,10 @@ object SpriteAtlasRigRenderer {
         showJointDebugOverlay: Boolean = false,
         guideAccentColor: Int = 0xFFF59E0B.toInt(),
         isBackLimbGuide: Boolean = false,
-        limbSideSign: Float = 1f
+        limbSideSign: Float = 1f,
+        socketProps: List<BoneSocketAttachment> = emptyList(),
+        handSocket: PropAttachmentPoint = PropAttachmentPoint.RIGHT_HAND,
+        orientation: CharacterOrientation = CharacterOrientation.FRONT
     ) {
         val upperBoxW = 20f * s
         val upperBoxH = 34f * s
@@ -1139,6 +1273,28 @@ object SpriteAtlasRigRenderer {
             if (handDeg != 0f) {
                 canvas.rotate(handDeg)
             }
+            val handProps = if (socketProps.isNotEmpty()) {
+                socketProps
+            } else if (propType != CharacterPropType.NONE) {
+                listOf(BoneSocketAttachment(id = "atlas_arm_legacy", socket = handSocket, propType = propType, scale = propScale))
+            } else {
+                emptyList()
+            }
+            if (handProps.isNotEmpty()) {
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = handProps,
+                    socket = handSocket,
+                    behindPass = true,
+                    s = s,
+                    swayDeg = swayDeg,
+                    alphaInt = alphaInt,
+                    swayOffsetX = swayOffsetX,
+                    swayOffsetY = swayOffsetY,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
+                )
+            }
             if (handBmp != null && !handBmp.isRecycled) {
                 drawBitmapAnchoredMirrored(canvas, handBmp, 18.5f * s, 20f * s, 0.50f, 0.16f, handMirrorX, paint, scratch.dst)
             } else if (showGuide) {
@@ -1146,10 +1302,19 @@ object SpriteAtlasRigRenderer {
                 ReferenceHuman2DRenderer.drawHand(scratch.refCanvas, s, handPose, limbSideSign > 0f, isBackLimbGuide, alphaInt)
             }
 
-            if (propType != CharacterPropType.NONE) {
-                PropAndModularChartRenderer.drawPropAtSocket(
-                    canvas, propType, customPropBitmap, s * propScale, swayDeg, alphaInt,
-                    swayOffsetX, swayOffsetY
+            if (handProps.isNotEmpty()) {
+                PropAndModularChartRenderer.drawSocketAttachments(
+                    canvas = canvas,
+                    attachments = handProps,
+                    socket = handSocket,
+                    behindPass = false,
+                    s = s,
+                    swayDeg = swayDeg,
+                    alphaInt = alphaInt,
+                    swayOffsetX = swayOffsetX,
+                    swayOffsetY = swayOffsetY,
+                    fallbackBitmap = customPropBitmap,
+                    orientation = orientation
                 )
             }
             if (showJointDebugOverlay) {

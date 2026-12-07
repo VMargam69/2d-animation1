@@ -1218,6 +1218,10 @@ class SceneRenderer(
                             val customPropBmp = if (clip.propType == CharacterPropType.CUSTOM_PNG) {
                                 bitmapProvider(clip.customPropImagePath, null)
                             } else null
+                            val activeSocketProps = PropSocketAssetCache.resolveEffectivePropsAtFrame(
+                                clip = clip,
+                                localFrame = localFrame
+                            )
 
                             val baseOrganicFace = FacialExpressionEngine.evaluateOrganicFace(
                                 activePresetId = charState.facialPresetId,
@@ -1338,6 +1342,18 @@ class SceneRenderer(
                                 canvas.saveLayer(scratch.rimBounds, scratch.rimLayerPaint)
                             } else -1
 
+                            val sceneWindStrength = if (worldConfig.isActive) {
+                                kotlin.math.max(worldConfig.windStrength, worldConfig.ambientLife.flagWindStrength)
+                            } else {
+                                0.42f
+                            }
+                            val clipMotionVx = if (frame > 0) {
+                                val prevTf = KeyframeEvaluator.evaluate(clip, (frame - 1).coerceAtLeast(0))
+                                ((transform.x - prevTf.x) * w * fps.coerceAtLeast(1) * 0.06f).coerceIn(-120f, 120f)
+                            } else {
+                                0f
+                            }
+
                             ProceduralRigRenderer.drawCharacter(
                                 canvas = canvas,
                                 rig = rig,
@@ -1375,7 +1391,12 @@ class SceneRenderer(
                                 pseudo3DHasKeyframedYaw = charState.pseudo3DHasKeyframedYaw,
                                 pseudo3DHasKeyframedPitch = charState.pseudo3DHasKeyframedPitch,
                                 pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn,
-                                drawGroundShadow = (tintOverlay != null || rig.bodyType != CharacterBodyType.HUMANOID)
+                                drawGroundShadow = (tintOverlay != null || rig.bodyType != CharacterBodyType.HUMANOID),
+                                socketProps = activeSocketProps,
+                                clothPhysics = clip.clothPhysics,
+                                sceneWindStrength = sceneWindStrength,
+                                motionVx = clipMotionVx,
+                                quadrupedSpecies = clip.quadrupedSpecies
                             )
 
                             if (celSaveCount >= 0) {
@@ -1438,7 +1459,12 @@ class SceneRenderer(
                                         pseudo3DHasKeyframedYaw = charState.pseudo3DHasKeyframedYaw,
                                         pseudo3DHasKeyframedPitch = charState.pseudo3DHasKeyframedPitch,
                                         pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn,
-                                        drawGroundShadow = false
+                                        drawGroundShadow = false,
+                                        socketProps = activeSocketProps,
+                                        clothPhysics = clip.clothPhysics,
+                                        sceneWindStrength = sceneWindStrength,
+                                        motionVx = clipMotionVx,
+                                        quadrupedSpecies = clip.quadrupedSpecies
                                     )
                                     canvas.drawRect(scratch.rimBounds, scratch.rimColorSrcInPaint)
                                     val punchSave = canvas.saveLayer(scratch.rimBounds, scratch.rimDstOutLayerPaint)
@@ -1480,7 +1506,12 @@ class SceneRenderer(
                                         pseudo3DHasKeyframedYaw = charState.pseudo3DHasKeyframedYaw,
                                         pseudo3DHasKeyframedPitch = charState.pseudo3DHasKeyframedPitch,
                                         pseudo3DHasKeyframedBodyTurn = charState.pseudo3DHasKeyframedBodyTurn,
-                                        drawGroundShadow = false
+                                        drawGroundShadow = false,
+                                        socketProps = activeSocketProps,
+                                        clothPhysics = clip.clothPhysics,
+                                        sceneWindStrength = sceneWindStrength,
+                                        motionVx = clipMotionVx,
+                                        quadrupedSpecies = clip.quadrupedSpecies
                                     )
                                     canvas.restoreToCount(punchSave)
                                     canvas.restoreToCount(rimLayerSave)

@@ -2,6 +2,7 @@ package com.example.ui.screens.editor
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -27,6 +28,9 @@ import com.example.model.Pseudo3DConfig
 import com.example.model.Pseudo3DPreset
 import com.example.model.TimelineClip
 import com.example.model.UniversalKeyframeTrack
+import com.example.ui.components.StudioProSlider
+import com.example.ui.components.StudioProSliderMath
+import com.example.ui.components.StudioProTrackSlider
 import com.example.ui.theme.*
 import kotlin.math.roundToInt
 
@@ -501,6 +505,11 @@ private fun Pseudo3DKeyframeSliderRow(
     onToggleKeyframe: () -> Unit,
     onValueChange: (Float) -> Unit
 ) {
+    val accent = if (isKeyframed) AmberKeyframe else ElectricCyan
+    val defVal = remember(valueRange, label) {
+        StudioProSliderMath.resolveDefaultValue(valueRange, labelHint = label)
+    }
+    val atDefault = StudioProSliderMath.isAtDefault(value, defVal, valueRange)
     Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -513,12 +522,36 @@ private fun Pseudo3DKeyframeSliderRow(
                 color = StudioTextPrimary,
                 modifier = Modifier.weight(1f)
             )
-            Text(
-                text = valueText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isKeyframed) AmberKeyframe else ElectricCyan
-            )
+            Surface(
+                color = if (!atDefault) accent.copy(alpha = 0.16f) else StudioObsidian.copy(alpha = 0.8f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (!atDefault) accent.copy(alpha = 0.6f) else StudioBorder),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !atDefault) { onValueChange(defVal) }
+                    .testTag("${sliderTestTag}_reset_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = valueText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (!atDefault) accent else StudioTextPrimary
+                    )
+                    if (!atDefault) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reset $label",
+                            tint = accent,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
+            }
             IconButton(
                 onClick = onToggleKeyframe,
                 modifier = Modifier
@@ -533,18 +566,14 @@ private fun Pseudo3DKeyframeSliderRow(
                 )
             }
         }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+        StudioProTrackSlider(
+            value = value,
             valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = if (isKeyframed) AmberKeyframe else ElectricCyan,
-                activeTrackColor = if (isKeyframed) AmberKeyframe else ElectricCyan,
-                inactiveTrackColor = StudioBorder
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(sliderTestTag)
+            onValueChange = onValueChange,
+            defaultValue = defVal,
+            accentColor = accent,
+            compact = true,
+            testTag = sliderTestTag
         )
     }
 }
@@ -559,37 +588,14 @@ private fun Pseudo3DCompactSlider(
     testTag: String,
     onValueChange: (Float) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = StudioTextPrimary
-            )
-            Text(
-                text = valueText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = accent
-            )
-        }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = accent,
-                activeTrackColor = accent,
-                inactiveTrackColor = StudioBorder
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(testTag)
-        )
-    }
+    StudioProSlider(
+        label = label,
+        value = value,
+        valueRange = valueRange,
+        valueText = valueText,
+        onValueChange = onValueChange,
+        accentColor = accent,
+        compact = true,
+        testTag = testTag
+    )
 }
