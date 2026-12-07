@@ -177,6 +177,10 @@ fun EditorScreen(
         mode: com.example.engine.DirectorScriptImportMode,
         trackSelection: com.example.engine.DirectorScriptTrackSelection
     ) -> Unit = { _, _, _ -> },
+    onRunPythonScript: (
+        script: String,
+        mode: com.example.engine.FrameCraftPythonEngine.ScriptRunMode
+    ) -> Unit = { _, _ -> },
     onDeleteScriptHistoryEntry: (String) -> Unit = {},
     onClearScriptHistory: () -> Unit = {},
     onExportBlueprintToSaf: (Uri, String) -> Unit = { _, _ -> },
@@ -295,6 +299,35 @@ fun EditorScreen(
         }
     }
     val isAudioMuted = audioLayer?.isVisible == false
+    val isWorldVfxDockOpen = state.activeSheet == ActiveEditorSheet.SCENE_VFX_STUDIO
+    var activeWorldDragTarget by remember { mutableStateOf<com.example.engine.WorldDragTarget?>(null) }
+
+    LaunchedEffect(isWorldVfxDockOpen) {
+        if (!isWorldVfxDockOpen) {
+            activeWorldDragTarget = null
+        }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = isWorldVfxDockOpen) {
+        activeWorldDragTarget = null
+        onCloseSheet()
+    }
+
+    val handleWorldDragDelta: (Float, Float) -> Unit = { dxNorm, dyNorm ->
+        val target = activeWorldDragTarget
+        if (target != null) {
+            onUpdateSceneVfx { vfx ->
+                vfx.copy(
+                    worldConfig = com.example.engine.ProceduralWorld2DEngine.applyWorldDragDelta(
+                        config = vfx.worldConfig,
+                        target = target,
+                        dxNorm = dxNorm,
+                        dyNorm = dyNorm
+                    )
+                )
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -383,12 +416,31 @@ fun EditorScreen(
                             onZoomBy = onZoomCanvas,
                             onResetViewport = onResetViewport,
                             onQuickAddCharacter = onOpenCharacterLibrary,
+                            isWorldStudioOpen = isWorldVfxDockOpen,
+                            worldDragTargetLabel = activeWorldDragTarget?.label,
+                            onWorldDragDelta = handleWorldDragDelta,
                             modifier = Modifier
                                 .weight(0.58f)
                                 .fillMaxHeight()
                         )
                         VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
-                        if (isBonePoseMode && selectedCharacterClip != null) {
+                        if (isWorldVfxDockOpen) {
+                            SceneVfxInlineDock(
+                                vfxConfig = activeScene.vfxConfig,
+                                activeDragTarget = activeWorldDragTarget,
+                                onSelectDragTarget = { activeWorldDragTarget = it },
+                                onUpdateVfx = onUpdateSceneVfx,
+                                onDone = {
+                                    activeWorldDragTarget = null
+                                    onCloseSheet()
+                                },
+                                isPlaying = state.isPlaying,
+                                onTogglePlayback = onTogglePlayback,
+                                modifier = Modifier
+                                    .weight(0.42f)
+                                    .fillMaxHeight()
+                            )
+                        } else if (isBonePoseMode && selectedCharacterClip != null) {
                             val localF = (state.currentFrame - selectedCharacterClip.startFrame).coerceAtLeast(0)
                             val hasKeyHere = selectedCharacterClip.keyframes.any { it.frame == localF }
                             val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
@@ -546,12 +598,15 @@ fun EditorScreen(
                             onZoomBy = onZoomCanvas,
                             onResetViewport = onResetViewport,
                             onQuickAddCharacter = onOpenCharacterLibrary,
+                            isWorldStudioOpen = isWorldVfxDockOpen,
+                            worldDragTargetLabel = activeWorldDragTarget?.label,
+                            onWorldDragDelta = handleWorldDragDelta,
                             modifier = Modifier
                                 .weight(canvasSplitFraction)
                                 .fillMaxWidth()
                         )
 
-                        // Slim Horizontal Drag Handle to Dynamically Resize Canvas vs. Timeline
+                        // Slim Horizontal Drag Handle to Dynamically Resize Canvas vs. Timeline/Dock
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -585,7 +640,23 @@ fun EditorScreen(
                             )
                         }
 
-                        if (isBonePoseMode && selectedCharacterClip != null) {
+                        if (isWorldVfxDockOpen) {
+                            SceneVfxInlineDock(
+                                vfxConfig = activeScene.vfxConfig,
+                                activeDragTarget = activeWorldDragTarget,
+                                onSelectDragTarget = { activeWorldDragTarget = it },
+                                onUpdateVfx = onUpdateSceneVfx,
+                                onDone = {
+                                    activeWorldDragTarget = null
+                                    onCloseSheet()
+                                },
+                                isPlaying = state.isPlaying,
+                                onTogglePlayback = onTogglePlayback,
+                                modifier = Modifier
+                                    .weight(1f - canvasSplitFraction)
+                                    .fillMaxWidth()
+                            )
+                        } else if (isBonePoseMode && selectedCharacterClip != null) {
                             val localF = (state.currentFrame - selectedCharacterClip.startFrame).coerceAtLeast(0)
                             val hasKeyHere = selectedCharacterClip.keyframes.any { it.frame == localF }
                             val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
@@ -926,11 +997,7 @@ fun EditorScreen(
             )
         }
         ActiveEditorSheet.SCENE_VFX_STUDIO -> {
-            SceneVfxStudioDialog(
-                vfxConfig = state.project.activeScene.vfxConfig,
-                onUpdateVfx = onUpdateSceneVfx,
-                onDismiss = onCloseSheet
-            )
+            // Docked inline below/beside the live Preview Canvas via SceneVfxInlineDock (non-blocking)
         }
         ActiveEditorSheet.EASING_CURVE_EDITOR -> {
             val targetClip = state.selectedClip ?: state.project.activeScene.clips.firstOrNull()
@@ -1027,6 +1094,9 @@ fun EditorScreen(
                 characters = state.characters,
                 mediaAssets = state.mediaAssets,
                 scriptHistory = state.directorScriptHistory,
+                canUndo = state.canUndo,
+                onUndo = onUndo,
+                onRunPythonScript = onRunPythonScript,
                 onApplyDirectorScript = onApplyDirectorScript,
                 onDeleteHistoryEntry = onDeleteScriptHistoryEntry,
                 onClearHistory = onClearScriptHistory,

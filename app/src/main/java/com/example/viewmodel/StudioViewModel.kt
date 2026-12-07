@@ -2760,6 +2760,94 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun runPythonScript(
+        script: String,
+        mode: com.example.engine.FrameCraftPythonEngine.ScriptRunMode = com.example.engine.FrameCraftPythonEngine.ScriptRunMode.EDIT_CURRENT
+    ) {
+        if (com.example.engine.FrameCraftPythonEngine.looksLikeLegacyJson(script)) {
+            val legacyMode = when (mode) {
+                com.example.engine.FrameCraftPythonEngine.ScriptRunMode.APPEND_SCENES ->
+                    com.example.engine.DirectorScriptImportMode.APPEND_SCENES
+                else -> com.example.engine.DirectorScriptImportMode.REPLACE_TIMELINE
+            }
+            applyDirectorScript(script, legacyMode)
+            return
+        }
+
+        stopPlayback()
+        val stateSnapshot = _uiState.value
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                com.example.engine.FrameCraftPythonEngine.executeAndCompile(
+                    context = getApplication(),
+                    rawScript = script,
+                    currentProject = stateSnapshot.project,
+                    existingCharacters = stateSnapshot.characters,
+                    existingMediaAssets = stateSnapshot.mediaAssets,
+                    runMode = mode
+                )
+            }
+            result.onSuccess { compiled ->
+                for (charRig in compiled.spawnedCharacters) {
+                    repository.saveCharacter(charRig)
+                }
+                for (asset in compiled.spawnedMediaAssets) {
+                    repository.saveMediaAsset(asset)
+                }
+
+                val mergedCharacters = if (compiled.spawnedCharacters.isNotEmpty()) {
+                    val existingIds = stateSnapshot.characters.map { it.id }.toSet()
+                    stateSnapshot.characters + compiled.spawnedCharacters.filter { it.id !in existingIds }
+                } else {
+                    stateSnapshot.characters
+                }
+                val mergedMedia = if (compiled.spawnedMediaAssets.isNotEmpty()) {
+                    val existingIds = stateSnapshot.mediaAssets.map { it.id }.toSet()
+                    stateSnapshot.mediaAssets + compiled.spawnedMediaAssets.filter { it.id !in existingIds }
+                } else {
+                    stateSnapshot.mediaAssets
+                }
+
+                val r = compiled.report
+                val updatedHistory = directorScriptHistoryStorage.recordAppliedScript(
+                    title = "${compiled.project.name} (Python)",
+                    scriptJson = r.sanitizedScript.ifBlank { script },
+                    sceneCount = r.sceneCount,
+                    totalDurationSec = r.totalDurationSec,
+                    clipCount = r.clipCount,
+                    cameraShotCount = r.cameraShotCount,
+                    importMode = "PY_${mode.name}"
+                )
+
+                // Automatic 1-Tap Undo Safety snapshot before committing compiled Python scene
+                commitProjectChange(compiled.project)
+                _playbackFrame.value = 0
+                val mergedCharactersById = mergedCharacters.associateBy { it.id }
+                _uiState.update { cur ->
+                    cur.copy(
+                        characters = mergedCharacters,
+                        charactersById = mergedCharactersById,
+                        mediaAssets = mergedMedia,
+                        directorScriptHistory = updatedHistory,
+                        currentFrame = 0,
+                        selectedClipId = compiled.project.activeScene.clips.firstOrNull()?.id,
+                        activeSheet = ActiveEditorSheet.NONE
+                    )
+                }
+                assetStorage.prefetchSceneAssets(
+                    compiled.project.activeScene,
+                    mergedCharactersById
+                )
+                saveCurrentProject(silent = true)
+                showStatus(
+                    "Python ran (${r.opCount} ops): ${r.sceneCount} scene(s), ${r.clipCount} clip(s), ${r.dialogueBeatCount} talk, ${r.cameraShotCount} cam"
+                )
+            }.onFailure { err ->
+                showStatus("Python error: ${err.message ?: "execution failed"}")
+            }
+        }
+    }
+
     fun deleteDirectorScriptHistoryEntry(entryId: String) {
         viewModelScope.launch {
             val updated = directorScriptHistoryStorage.deleteEntry(entryId)

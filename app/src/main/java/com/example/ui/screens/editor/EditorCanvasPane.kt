@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -100,6 +101,9 @@ fun EditorCanvasPane(
     onZoomBy: (Float) -> Unit,
     onResetViewport: () -> Unit,
     onQuickAddCharacter: () -> Unit,
+    isWorldStudioOpen: Boolean = false,
+    worldDragTargetLabel: String? = null,
+    onWorldDragDelta: (dxNorm: Float, dyNorm: Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val scene = project.activeScene
@@ -200,8 +204,9 @@ fun EditorCanvasPane(
                 }
                 .clip(RoundedCornerShape(6.dp))
                 .border(
-                    width = 1.dp,
+                    width = if (worldDragTargetLabel != null) 1.6.dp else 1.dp,
                     color = when {
+                        worldDragTargetLabel != null -> AmberKeyframe
                         isDrawingMode -> PinkLayer
                         isIkPosingMode -> ElectricCyan
                         isCameraKeyMode -> AmberKeyframe
@@ -262,12 +267,58 @@ fun EditorCanvasPane(
                 }
             }
 
-            // Friendly Empty Stage Callout
+            // Direct Live-Preview Touch Drag/Swipe Overlay for 2D World Builder layers & custom PNG/SVG
+            if (worldDragTargetLabel != null && !isPlaying) {
+                val latestOnWorldDrag by rememberUpdatedState(onWorldDragDelta)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(worldDragTargetLabel) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                val w = size.width.coerceAtLeast(1).toFloat()
+                                val h = size.height.coerceAtLeast(1).toFloat()
+                                latestOnWorldDrag(dragAmount.x / w, dragAmount.y / h)
+                            }
+                        }
+                        .testTag("world_stage_drag_overlay")
+                ) {
+                    Surface(
+                        color = StudioObsidian.copy(alpha = 0.84f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, AmberKeyframe.copy(alpha = 0.8f)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OpenWith,
+                                contentDescription = null,
+                                tint = AmberKeyframe,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Swipe Stage • Moving: $worldDragTargetLabel",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StudioTextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Friendly Empty Stage Callout (hidden while World Builder Studio is open so preview stays clean)
             val hasForegroundClips = scene.clips.any { clip ->
                 val layer = scene.layers.firstOrNull { it.id == clip.layerId }
                 layer != null && layer.type != LayerType.BACKGROUND
             }
-            if (!hasForegroundClips && !isDrawingMode) {
+            if (!hasForegroundClips && !isDrawingMode && !isWorldStudioOpen) {
                 Surface(
                     color = StudioObsidian.copy(alpha = 0.78f),
                     shape = RoundedCornerShape(14.dp),

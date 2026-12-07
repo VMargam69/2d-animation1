@@ -30,6 +30,7 @@ import com.example.ui.screens.maker.CharacterSetupScreen
 import com.example.ui.theme.FrameCraftTheme
 import com.example.ui.theme.StudioObsidian
 import com.example.viewmodel.StudioDestination
+import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
 
 class MainActivity : ComponentActivity() {
@@ -201,12 +202,22 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
         }
 
         is HashRoute.AnimationEditor -> {
-            EditorScreen(
-                state = state,
-                playbackFrameFlow = viewModel.playbackFrame,
-                bitmapVersionFlow = viewModel.bitmapVersion,
-                sceneRenderer = viewModel.sceneRenderer,
-                onBack = { viewModel.navigateBack() },
+            EditorRouteHost(state = state, viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun EditorRouteHost(
+    state: StudioUiState,
+    viewModel: StudioViewModel
+) {
+    EditorScreen(
+        state = state,
+        playbackFrameFlow = viewModel.playbackFrame,
+        bitmapVersionFlow = viewModel.bitmapVersion,
+        sceneRenderer = viewModel.sceneRenderer,
+        onBack = { viewModel.navigateBack() },
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
                 onToggleOnionSkin = { viewModel.toggleOnionSkin() },
@@ -372,6 +383,9 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 onApplyDirectorScript = { scriptJson, mode, trackSelection ->
                     viewModel.applyDirectorScript(scriptJson, mode, trackSelection)
                 },
+                onRunPythonScript = { script, mode ->
+                    viewModel.runPythonScript(script, mode)
+                },
                 onDeleteScriptHistoryEntry = { entryId ->
                     viewModel.deleteDirectorScriptHistoryEntry(entryId)
                 },
@@ -404,10 +418,8 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 loadCharacterBitmap = { path ->
                     if (!path.isNullOrBlank()) viewModel.assetStorage.getCachedOrRequestBitmap(path, null) else null
                 },
-                loadAtlasSlices = { path ->
-                    if (!path.isNullOrBlank()) viewModel.assetStorage.getCachedOrSliceAtlas(path) else null
-                }
-            )
+        loadAtlasSlices = { path ->
+            if (!path.isNullOrBlank()) viewModel.assetStorage.getCachedOrSliceAtlas(path) else null
         }
-    }
+    )
 }

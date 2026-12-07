@@ -399,14 +399,28 @@ class SceneRenderer(
             bitmapProvider(scene.backgroundImagePath, normalizedSceneBgKey ?: scene.backgroundBundledKey)
         }
         val hasSceneBgBitmap = sceneBgBitmap != null && !sceneBgBitmap.isRecycled && sceneBgBitmap.width > 0 && sceneBgBitmap.height > 0
-        val bgPlan = if (hasSceneBgBitmap) {
+        val worldConfig = effectiveVfxConfig.worldConfig
+        val hasProceduralWorld = !isChromaActive && worldConfig.isActive
+        val bgPlan = if (hasSceneBgBitmap || hasProceduralWorld) {
             prePlan.copy(shouldDrawEmptyStageGrid = false)
         } else {
             prePlan
         }
         val hasSceneProceduralBg = !isChromaActive && !bgPlan.bgLayerExplicitlyHidden && !hasSceneBgBitmap && normalizedSceneBgKey != null
 
-        if (hasSceneBgBitmap || hasSceneProceduralBg) {
+        if (hasProceduralWorld) {
+            ProceduralWorld2DEngine.drawWorldBackdropLayers(
+                canvas = canvas,
+                width = w,
+                height = h,
+                frame = frame,
+                fps = fps,
+                camera = effectiveCamera,
+                config = worldConfig,
+                isDirectorStage = isDirectorStage,
+                totalFrames = scene.durationFrames
+            )
+        } else if (hasSceneBgBitmap || hasSceneProceduralBg) {
             val bgParallax = bgGrading.parallaxDepth
             val bgSave = if (bgParallax != null && !effectiveCamera.isIdentity && !ParallaxCameraMath.isStagePlane(bgParallax)) {
                 val pCam = ParallaxCameraMath.computeLayerCamera(effectiveCamera, bgParallax)
@@ -484,8 +498,25 @@ class SceneRenderer(
             audioSyncTracks = audioSyncTracks,
             activeCamera = effectiveCamera,
             universalSnapshot = universalSnapshot,
-            bgGrading = bgGrading
+            bgGrading = bgGrading,
+            worldConfig = if (hasProceduralWorld) worldConfig else ProceduralWorld2DConfig(),
+            sceneDurationFrames = scene.durationFrames
         )
+
+        // 4B. Procedural 2D World Foreground Framing Layer (1.35x parallax drawn IN FRONT of characters)
+        if (hasProceduralWorld) {
+            ProceduralWorld2DEngine.drawWorldForegroundLayer(
+                canvas = canvas,
+                width = w,
+                height = h,
+                frame = frame,
+                fps = fps,
+                camera = effectiveCamera,
+                config = worldConfig,
+                isDirectorStage = isDirectorStage,
+                totalFrames = scene.durationFrames
+            )
+        }
 
         // 5. Editor Overlays (skip heavy dashed gizmo/motion-path overlays while actively playing)
         if (drawEditorOverlays && !isPlaying) {
@@ -801,7 +832,9 @@ class SceneRenderer(
         audioSyncTracks: List<AudioSyncMetadata> = emptyList(),
         activeCamera: EvaluatedCamera? = null,
         universalSnapshot: UniversalFrameSnapshot = UniversalFrameSnapshot.EMPTY,
-        bgGrading: EvaluatedBackgroundGrading = EvaluatedBackgroundGrading()
+        bgGrading: EvaluatedBackgroundGrading = EvaluatedBackgroundGrading(),
+        worldConfig: ProceduralWorld2DConfig = ProceduralWorld2DConfig(),
+        sceneDurationFrames: Int = 144
     ) {
         val baseScale = min(w, h) / 420f
         // Precompute parent layer active transform if any layer uses parentLayerId
@@ -1105,6 +1138,25 @@ class SceneRenderer(
                         clipWidthPx = clipRefW,
                         clipHeightPx = clipRefH,
                         clipOpacity = effectiveAlpha
+                    )
+                } else if (worldConfig.isActive && worldConfig.groundShadowEnabled && layer.type == LayerType.CHARACTER && tintOverlay == null) {
+                    val baseBob = if (preMultiTrack?.overrideLegTrack == true) {
+                        0f
+                    } else {
+                        val cycleF = ProceduralRigRenderer.cycleDurationFrames(clip.animationPresetType, clip.fullBodyAnimationId)
+                        val rawP = (localFrame * clip.speedMultiplier) / cycleF
+                        val ph = if (clip.loopAnimation) rawP % 1f else rawP.coerceIn(0f, 0.999f)
+                        ProceduralRigRenderer.computePoseForClip(clip.animationPresetType, clip.fullBodyAnimationId, ph, clip.orientation).bodyBobY
+                    }
+                    val liveBodyBobY = baseBob + (preMultiTrack?.bodyBobDelta ?: 0f)
+                    ProceduralWorld2DEngine.drawWorldCharacterShadow(
+                        canvas = canvas,
+                        baseScale = baseScale,
+                        bodyBobY = liveBodyBobY,
+                        clipOpacity = effectiveAlpha,
+                        config = worldConfig,
+                        frame = frame,
+                        totalFrames = sceneDurationFrames
                     )
                 }
 

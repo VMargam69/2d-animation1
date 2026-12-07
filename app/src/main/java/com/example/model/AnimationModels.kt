@@ -437,6 +437,117 @@ data class DialogueOverlayBeat(
         get() = (showSpeechBubble || showSubtitle) && text.isNotBlank()
 }
 
+enum class World2DBiome(
+    val displayName: String,
+    val accentHex: String,
+    val defaultTimeOfDay: Float
+) {
+    NONE("Off", "#64748B", 12.0f),
+    VILLAGE_COURTYARD("Village Courtyard", "#F59E0B", 16.8f),
+    FOREST_RIVER("Forest River", "#10B981", 9.5f),
+    MOUNTAIN_DAWN("Mountain Dawn", "#38BDF8", 6.2f),
+    CITY_NIGHT("City Night", "#818CF8", 21.5f),
+    TEMPLE_FESTIVAL("Temple Festival", "#FB7185", 18.2f),
+    DESERT_DUNES("Desert Dunes", "#EA580C", 17.4f)
+}
+
+enum class WorldCustomLayerPlane(
+    val displayName: String,
+    val parallaxDepth: Float
+) {
+    SKY("Sky (0.08x)", 0.08f),
+    FAR_HORIZON("Far (0.25x)", 0.25f),
+    MIDGROUND("Mid (0.55x)", 0.55f),
+    STAGE("Stage (1.0x)", 1.00f),
+    FOREGROUND("Front (1.35x)", 1.35f)
+}
+
+enum class WorldCustomAssetKind {
+    PNG,
+    SVG
+}
+
+enum class WorldScrollMode(val displayName: String) {
+    NONE("Still"),
+    SCROLL_LEFT("Scroll Left"),
+    SCROLL_RIGHT("Scroll Right")
+}
+
+enum class WorldLayerAnimType(val displayName: String) {
+    STATIC("Static"),
+    SCROLL_LEFT("Scroll L"),
+    SCROLL_RIGHT("Scroll R"),
+    FLOAT_BOB("Float"),
+    PULSE("Pulse"),
+    SPIN("Spin")
+}
+
+data class WorldAnimationConfig(
+    val scrollMode: WorldScrollMode = WorldScrollMode.NONE,
+    val scrollSpeed: Float = 0.25f,
+    val motionSpeed: Float = 1.0f,
+    val timelapseEnabled: Boolean = false,
+    val timelapseEndHour: Float = 21.5f,
+    val driftZoomAmount: Float = 0f,
+    val driftPanX: Float = 0f
+) {
+    val hasActiveAnimation: Boolean
+        get() = scrollMode != WorldScrollMode.NONE ||
+            timelapseEnabled ||
+            kotlin.math.abs(driftZoomAmount) > 0.005f ||
+            kotlin.math.abs(driftPanX) > 0.005f
+}
+
+data class WorldCustomLayer(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Custom Layer",
+    val kind: WorldCustomAssetKind = WorldCustomAssetKind.PNG,
+    val localFilePath: String? = null,
+    val inlineSvgXml: String? = null,
+    val plane: WorldCustomLayerPlane = WorldCustomLayerPlane.MIDGROUND,
+    val x: Float = 0.5f,
+    val y: Float = 0.55f,
+    val scale: Float = 0.65f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1.0f,
+    val flipHorizontal: Boolean = false,
+    val windSwayAmount: Float = 0f,
+    val animType: WorldLayerAnimType = WorldLayerAnimType.STATIC,
+    val animSpeed: Float = 1.0f,
+    val visible: Boolean = true
+)
+
+data class ProceduralWorld2DConfig(
+    val enabled: Boolean = false,
+    val biome: World2DBiome = World2DBiome.NONE,
+    val timeOfDayHours: Float = 16.5f,
+    val seed: Int = 42,
+    val cloudDensity: Float = 0.55f,
+    val godRaysIntensity: Float = 0.5f,
+    val windStrength: Float = 0.5f,
+    val foregroundFoliageEnabled: Boolean = true,
+    val groundShadowEnabled: Boolean = true,
+    val horizonYNorm: Float = 0.66f,
+    val sunOverrideX: Float? = null,
+    val sunOverrideY: Float? = null,
+    val farOffsetX: Float = 0f,
+    val farOffsetY: Float = 0f,
+    val midOffsetX: Float = 0f,
+    val midOffsetY: Float = 0f,
+    val midScale: Float = 1.0f,
+    val fgOffsetX: Float = 0f,
+    val fgOffsetY: Float = 0f,
+    val skyTintHex: String = "",
+    val groundTintHex: String = "",
+    val atmosphericHaze: Float = 0.55f,
+    val ambientWildlife: Boolean = true,
+    val animation: WorldAnimationConfig = WorldAnimationConfig(),
+    val customLayers: List<WorldCustomLayer> = emptyList()
+) {
+    val isActive: Boolean
+        get() = (enabled && biome != World2DBiome.NONE) || customLayers.any { it.visible }
+}
+
 data class SceneVfxConfig(
     val particleType: SceneParticleType = SceneParticleType.NONE,
     val particleIntensity: Float = 0.65f,
@@ -444,7 +555,8 @@ data class SceneVfxConfig(
     val lightingMood: SceneLightingMood = SceneLightingMood.NONE,
     val vignetteIntensity: Float = 0f,
     val cameraShakeIntensity: Float = 0f,
-    val weatherConfig: WeatherParticleConfig = WeatherParticleConfig()
+    val weatherConfig: WeatherParticleConfig = WeatherParticleConfig(),
+    val worldConfig: ProceduralWorld2DConfig = ProceduralWorld2DConfig()
 ) {
     val hasActiveVfx: Boolean
         get() = particleType != SceneParticleType.NONE ||
