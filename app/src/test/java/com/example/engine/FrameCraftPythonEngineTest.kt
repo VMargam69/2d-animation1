@@ -119,6 +119,9 @@ class FrameCraftPythonEngineTest {
         val lifeUiSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/WorldAmbientLifeTab.kt").readText()
         val socketUiSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/BoneSocketPropDock.kt").readText()
         val sliderUiSrc = resolveAppFile("src/main/java/com/example/ui/components/StudioProSlider.kt").readText()
+        val wsSettingsSrc = resolveAppFile("src/main/java/com/example/ui/components/StudioWorkspaceSettingsDialog.kt").readText()
+        val liveDockSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/LiveInspectorDockFrame.kt").readText()
+        val railSrc = resolveAppFile("src/main/java/com/example/ui/screens/editor/LandscapeToolRail.kt").readText()
         val regSrc = resolveAppFile("src/main/java/com/example/engine/FpyApiRegistry.kt").readText()
         val forbiddenBrands = listOf("Gemini", "ChatGPT", "Blender", "Prisma3D", "Pixar", "Maya", "Mixamo")
         for (brand in forbiddenBrands) {
@@ -127,6 +130,9 @@ class FrameCraftPythonEngineTest {
             assertFalse("Forbidden brand '$brand' in WorldAmbientLifeTab.kt", lifeUiSrc.contains(brand, ignoreCase = true))
             assertFalse("Forbidden brand '$brand' in BoneSocketPropDock.kt", socketUiSrc.contains(brand, ignoreCase = true))
             assertFalse("Forbidden brand '$brand' in StudioProSlider.kt", sliderUiSrc.contains(brand, ignoreCase = true))
+            assertFalse("Forbidden brand '$brand' in StudioWorkspaceSettingsDialog.kt", wsSettingsSrc.contains(brand, ignoreCase = true))
+            assertFalse("Forbidden brand '$brand' in LiveInspectorDockFrame.kt", liveDockSrc.contains(brand, ignoreCase = true))
+            assertFalse("Forbidden brand '$brand' in LandscapeToolRail.kt", railSrc.contains(brand, ignoreCase = true))
             assertFalse("Forbidden brand '$brand' in FpyApiRegistry.kt", regSrc.contains(brand, ignoreCase = true))
         }
         assertFalse("Zero-blur violation in DirectorScriptDialog.kt", uiSrc.contains(".blur("))
@@ -134,6 +140,9 @@ class FrameCraftPythonEngineTest {
         assertFalse("Zero-blur violation in WorldAmbientLifeTab.kt", lifeUiSrc.contains(".blur("))
         assertFalse("Zero-blur violation in BoneSocketPropDock.kt", socketUiSrc.contains(".blur("))
         assertFalse("Zero-blur violation in StudioProSlider.kt", sliderUiSrc.contains(".blur("))
+        assertFalse("Zero-blur violation in StudioWorkspaceSettingsDialog.kt", wsSettingsSrc.contains(".blur("))
+        assertFalse("Zero-blur violation in LiveInspectorDockFrame.kt", liveDockSrc.contains(".blur("))
+        assertFalse("Zero-blur violation in LandscapeToolRail.kt", railSrc.contains(".blur("))
     }
 
     @Test

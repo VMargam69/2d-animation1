@@ -43,82 +43,40 @@ private fun FxInspectorFrame(
     testTagPrefix: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            color = StudioCharcoal,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, StudioBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 460.dp)
-        ) {
-            Column(
+    AdaptiveInspectorDialogOrDock(
+        title = title,
+        subtitle = subtitle,
+        accentColor = accent,
+        onDismiss = onDismiss,
+        testTag = "${testTagPrefix}_inspector",
+        headerExtra = {
+            Surface(
+                color = StudioCard,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onReset)
+                    .testTag("${testTagPrefix}_reset_btn")
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.padding(horizontal = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(accent.copy(alpha = 0.16f))
-                    ) {
-                        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = StudioTextPrimary
-                        )
-                        Text(
-                            text = subtitle,
-                            fontSize = 11.sp,
-                            color = StudioTextSecondary
-                        )
-                    }
-                    TextButton(
-                        onClick = onReset,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("${testTagPrefix}_reset_btn")
-                    ) {
-                        Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset", tint = StudioTextSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reset", color = StudioTextSecondary, fontSize = 12.sp)
-                    }
-                }
-
-                HorizontalDivider(color = StudioBorderSubtle)
-                content()
-                HorizontalDivider(color = StudioBorderSubtle)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Button(
-                        onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = StudioObsidian),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("${testTagPrefix}_done_btn")
-                    ) {
-                        Text("Done", fontWeight = FontWeight.Bold)
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = "Reset $title",
+                        tint = StudioTextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text("Reset", color = StudioTextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
+    ) {
+        content()
     }
 }
 

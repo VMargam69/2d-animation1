@@ -46,7 +46,8 @@ fun ProjectsHomeScreen(
     onDuplicateProject: (String) -> Unit,
     onDeleteProject: (String) -> Unit,
     onOpenCharacterLibrary: () -> Unit,
-    onOpenMediaLibrary: () -> Unit
+    onOpenMediaLibrary: () -> Unit,
+    onOpenWorkspaceSettings: () -> Unit = {}
 ) {
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var selectedTemplateForDialog by remember { mutableStateOf("tpl_village_walk") }
@@ -86,7 +87,8 @@ fun ProjectsHomeScreen(
                     hasRecoverableProject = hasRecoverableProject,
                     onRecoverLastProject = onRecoverLastProject,
                     onOpenCharacterLibrary = onOpenCharacterLibrary,
-                    onOpenMediaLibrary = onOpenMediaLibrary
+                    onOpenMediaLibrary = onOpenMediaLibrary,
+                    onOpenWorkspaceSettings = onOpenWorkspaceSettings
                 )
             }
 
@@ -227,7 +229,8 @@ private fun StudioHeaderCard(
     hasRecoverableProject: Boolean,
     onRecoverLastProject: () -> Unit,
     onOpenCharacterLibrary: () -> Unit,
-    onOpenMediaLibrary: () -> Unit
+    onOpenMediaLibrary: () -> Unit,
+    onOpenWorkspaceSettings: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -303,6 +306,26 @@ private fun StudioHeaderCard(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Surface(
+                            color = StudioObsidian.copy(alpha = 0.72f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onOpenWorkspaceSettings)
+                                .testTag("home_workspace_settings_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Studio Workspace Settings",
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 

@@ -10,9 +10,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,10 +26,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.engine.KeyframeEvaluator
 import com.example.engine.SceneRenderer
 import com.example.model.*
+import com.example.ui.components.StudioWorkspaceSettingsDialog
 import com.example.ui.theme.*
 import com.example.viewmodel.ActiveEditorSheet
 import com.example.viewmodel.StudioUiState
@@ -32,6 +40,8 @@ import com.example.viewmodel.StudioUiState
 @Composable
 fun EditorScreen(
     state: StudioUiState,
+    workspaceSettings: StudioWorkspaceSettings = StudioWorkspaceSettings(),
+    onUpdateWorkspaceSettings: ((StudioWorkspaceSettings) -> StudioWorkspaceSettings) -> Unit = {},
     playbackFrameFlow: kotlinx.coroutines.flow.StateFlow<Int>,
     bitmapVersionFlow: kotlinx.coroutines.flow.StateFlow<Int>,
     sceneRenderer: SceneRenderer,
@@ -197,8 +207,9 @@ fun EditorScreen(
     loadCharacterBitmap: (String?) -> android.graphics.Bitmap? = { null },
     loadAtlasSlices: (String?) -> Map<AtlasPartSlot, android.graphics.Bitmap>? = { null }
 ) {
-    // Non-exported stage composition grid toggle & resizable canvas/timeline split
+    // Non-exported stage composition grid toggle, Zen fullscreen mode & resizable canvas/timeline split
     var showGridOverlay by remember { mutableStateOf(false) }
+    var isZenMode by remember { mutableStateOf(false) }
     var canvasSplitFraction by remember { mutableFloatStateOf(0.52f) }
     var isDraggingSplitHandle by remember { mutableStateOf(false) }
     var isBonePoseMode by remember { mutableStateOf(false) }
@@ -304,22 +315,32 @@ fun EditorScreen(
     }
     val isAudioMuted = audioLayer?.isVisible == false
     val isWorldVfxDockOpen = state.activeSheet == ActiveEditorSheet.SCENE_VFX_STUDIO
+    val isInlineInspectorSheetOpen = state.activeSheet.isInlineLiveInspector()
+    val hasAnyLiveDockOpen = isInlineInspectorSheetOpen ||
+        (isBonePoseMode && selectedCharacterClip != null) ||
+        (isBoneSocketDockOpen && selectedCharacterClip != null)
     var activeWorldDragTarget by remember { mutableStateOf<com.example.engine.WorldDragTarget?>(null) }
 
-    LaunchedEffect(isWorldVfxDockOpen) {
+    LaunchedEffect(state.activeSheet) {
         if (!isWorldVfxDockOpen) {
             activeWorldDragTarget = null
-        } else {
+        }
+        if (isInlineInspectorSheetOpen) {
+            isBonePoseMode = false
             isBoneSocketDockOpen = false
         }
     }
 
-    androidx.activity.compose.BackHandler(enabled = isWorldVfxDockOpen) {
+    BackHandler(enabled = isZenMode) {
+        isZenMode = false
+    }
+
+    BackHandler(enabled = isInlineInspectorSheetOpen) {
         activeWorldDragTarget = null
         onCloseSheet()
     }
 
-    androidx.activity.compose.BackHandler(enabled = isBoneSocketDockOpen) {
+    BackHandler(enabled = isBoneSocketDockOpen) {
         isBoneSocketDockOpen = false
     }
 
@@ -339,40 +360,481 @@ fun EditorScreen(
         }
     }
 
-    Box(
+    // Shared Zero-Blocking Live Inspector Dock renderer (used identically by Portrait bottom split & Landscape right split)
+    val renderActiveLiveDock: @Composable (isPortrait: Boolean, dockModifier: Modifier) -> Unit = { isPortrait, dockModifier ->
+        val dockContext = InlineDockContext(
+            isPlaying = state.isPlaying,
+            onTogglePlayback = onTogglePlayback,
+            isPortrait = isPortrait,
+            isCompactHeight = workspaceSettings.portraitDockCompact,
+            onToggleCompactHeight = {
+                onUpdateWorkspaceSettings { it.copy(portraitDockCompact = !it.portraitDockCompact) }
+            }
+        )
+        Box(modifier = dockModifier) {
+            if (isWorldVfxDockOpen) {
+                SceneVfxInlineDock(
+                    vfxConfig = activeScene.vfxConfig,
+                    activeDragTarget = activeWorldDragTarget,
+                    onSelectDragTarget = { activeWorldDragTarget = it },
+                    onUpdateVfx = onUpdateSceneVfx,
+                    onDone = {
+                        activeWorldDragTarget = null
+                        onCloseSheet()
+                    },
+                    isPlaying = state.isPlaying,
+                    onTogglePlayback = onTogglePlayback,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (isBonePoseMode && selectedCharacterClip != null) {
+                val localF = (state.currentFrame - selectedCharacterClip.startFrame).coerceAtLeast(0)
+                val hasKeyHere = selectedCharacterClip.keyframes.any { it.frame == localF }
+                val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
+                    ?: selectedCharacterClip.name
+                BonePoseInlineDock(
+                    characterName = charLabel,
+                    currentFrame = state.currentFrame,
+                    maxFrames = activeScene.durationFrames,
+                    hasKeyframeAtCurrentFrame = hasKeyHere,
+                    autoKeyEnabled = bonePoseAutoKey,
+                    boneState = bonePoseState,
+                    onToggleAutoKey = { bonePoseAutoKey = !bonePoseAutoKey },
+                    onStepFrame = { delta ->
+                        val nextFrame = (state.currentFrame + delta)
+                            .coerceIn(0, (activeScene.durationFrames - 1).coerceAtLeast(0))
+                        onSeekFrame(nextFrame)
+                    },
+                    onCommitPose = { offsets ->
+                        onCommitIkPose(selectedCharacterClip.id, offsets)
+                    },
+                    onDone = { isBonePoseMode = false },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (isBoneSocketDockOpen && selectedCharacterClip != null) {
+                val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
+                    ?: selectedCharacterClip.name
+                BoneSocketPropDock(
+                    clip = selectedCharacterClip,
+                    characterName = charLabel,
+                    currentFrame = state.currentFrame,
+                    fps = state.project.fps,
+                    isPlaying = state.isPlaying,
+                    onTogglePlayback = onTogglePlayback,
+                    onUpdateClip = onUpdateSelectedClip,
+                    onDone = { isBoneSocketDockOpen = false },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CompositionLocalProvider(LocalInlineDockContext provides dockContext) {
+                    when (state.activeSheet) {
+                        ActiveEditorSheet.TRANSFORM_INSPECTOR -> {
+                            state.selectedClip?.let { clip ->
+                                TransformInspectorDialog(
+                                    clip = clip,
+                                    currentFrame = state.currentFrame,
+                                    onUpdateTransform = onUpdateTransform,
+                                    onFlipHorizontal = { onFlipClip(true) },
+                                    onFlipVertical = { onFlipClip(false) },
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    isIkPosingMode = state.isIkPosingMode,
+                                    onToggleIkPosingMode = onToggleIkPosingMode,
+                                    onOpenEasingCurveEditor = { onOpenSheet(ActiveEditorSheet.EASING_CURVE_EDITOR) },
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.CHARACTER_ACTING_PROPS -> {
+                            state.selectedClip?.let { clip ->
+                                CharacterActingAndPropsDialog(
+                                    clip = clip,
+                                    currentFrame = state.currentFrame,
+                                    fps = state.project.fps,
+                                    dialogueOverlays = state.project.activeScene.dialogueOverlays,
+                                    isIkPosingMode = state.isIkPosingMode,
+                                    onToggleIkPosingMode = onToggleIkPosingMode,
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    onUpdateTransform = onUpdateTransform,
+                                    onUpsertDialogueOverlay = onUpsertDialogueOverlay,
+                                    onRemoveDialogueOverlay = onRemoveDialogueOverlay,
+                                    onResetPoseAtFrame = onResetPoseAtCurrentFrame,
+                                    onImportCustomPropPng = { _ ->
+                                        customPropPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onFlipHorizontal = { onFlipClip(true) },
+                                    onFlipVertical = { onFlipClip(false) },
+                                    onOpenModularControl = { onOpenIkStudio(1) },
+                                    onOpenBoneSocketDock = {
+                                        onCloseSheet()
+                                        isBonePoseMode = false
+                                        isBoneSocketDockOpen = true
+                                    },
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.CAMERA_CHROMA_STUDIO -> {
+                            CameraAndChromaKeyDialog(
+                                scene = state.project.activeScene,
+                                currentFrame = state.currentFrame,
+                                isCameraKeyMode = state.isCameraKeyMode,
+                                onToggleCameraKeyMode = onToggleCameraKeyMode,
+                                onSetChromaKeyMode = onSetChromaKeyMode,
+                                onSetCameraFocusClip = onSetCameraFocusClip,
+                                onToggleCameraLayerEnabled = onToggleCameraLayerEnabled,
+                                onToggleCameraLayerLocked = onToggleCameraLayerLocked,
+                                onSelectCameraKeyframe = onSelectCameraKeyframe,
+                                onUpdateCameraEasing = onUpdateCameraEasing,
+                                onUpdateCamera = onUpdateCamera,
+                                onDeleteCameraKeyframeAtFrame = onDeleteCameraKeyframeAtFrame,
+                                onResetAllCameraKeyframes = onResetAllCameraKeyframes,
+                                onApplyCinematicPreset = onApplyCinematicCameraPreset,
+                                onDismiss = onCloseSheet
+                            )
+                        }
+                        ActiveEditorSheet.EASING_CURVE_EDITOR -> {
+                            val targetClip = state.selectedClip ?: state.project.activeScene.clips.firstOrNull()
+                            if (targetClip != null) {
+                                EasingCurveEditorDialog(
+                                    clip = targetClip,
+                                    currentFrame = state.currentFrame,
+                                    onApplyEasing = onApplyEasingCurve,
+                                    onApplyQuickMotion = onApplyQuickMotion,
+                                    onDismiss = onCloseSheet
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { onCloseSheet() }
+                            }
+                        }
+                        ActiveEditorSheet.SPEED_SETTINGS -> {
+                            state.selectedClip?.let { clip ->
+                                SpeedAndDurationDialog(
+                                    clip = clip,
+                                    audioDucking = state.project.audioDucking,
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    onUpdateAudioDucking = onUpdateAudioDucking,
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.TRANSITIONS -> {
+                            state.selectedClip?.let { clip ->
+                                TransitionsDialog(
+                                    clip = clip,
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.LAYER_MANAGER -> {
+                            LayerManagerDialog(
+                                layers = state.project.activeScene.layers,
+                                onAddLayer = onAddLayer,
+                                onRenameLayer = onRenameLayer,
+                                onReorderLayer = onReorderLayer,
+                                onUpdateLayerParallaxDepth = onUpdateLayerParallaxDepth,
+                                onToggleVisibility = onToggleLayerVisibility,
+                                onToggleLock = onToggleLayerLock,
+                                onDuplicateLayer = onDuplicateLayer,
+                                onDeleteLayer = onDeleteLayer,
+                                onDismiss = onCloseSheet
+                            )
+                        }
+                        ActiveEditorSheet.BACKGROUND_PICKER -> {
+                            BackgroundPickerDialog(
+                                onSelectBundled = onSetBackgroundBundled,
+                                onSelectSolidColor = onSetBackgroundColor,
+                                onOpenMediaLibrary = onOpenMediaLibrary,
+                                onDismiss = onCloseSheet
+                            )
+                        }
+                        ActiveEditorSheet.TEARS_FX_INSPECTOR -> {
+                            state.selectedClip?.let { targetClip ->
+                                TearsFxInspectorDialog(
+                                    clip = targetClip,
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.SHADOW_INSPECTOR -> {
+                            state.selectedClip?.let { targetClip ->
+                                ShadowInspectorDialog(
+                                    clip = targetClip,
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.COLOR_ADJUST_INSPECTOR -> {
+                            state.selectedClip?.let { targetClip ->
+                                ColorAdjustInspectorDialog(
+                                    clip = targetClip,
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.MASK_INSPECTOR -> {
+                            state.selectedClip?.let { targetClip ->
+                                MaskInspectorDialog(
+                                    clip = targetClip,
+                                    onUpdateClip = onUpdateSelectedClip,
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        ActiveEditorSheet.PSEUDO_3D_INSPECTOR -> {
+                            state.selectedClip?.let { targetClip ->
+                                Pseudo3DInspectorDialog(
+                                    clip = targetClip,
+                                    universalTracks = state.project.activeScene.universalKeyframeTracks,
+                                    currentFrame = state.currentFrame,
+                                    onConfigChange = onUpdateSelectedClipPseudo3D,
+                                    onToggleKeyframe = { path, value ->
+                                        onToggleUniversalFloatKeyframe(targetClip.id, path, value)
+                                    },
+                                    onUpsertKeyframeCoalesced = { path, value ->
+                                        onUpsertUniversalFloatKeyframeCoalesced(targetClip.id, path, value)
+                                    },
+                                    onDismiss = onCloseSheet
+                                )
+                            } ?: LaunchedEffect(Unit) { onCloseSheet() }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioObsidian)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // A. Compact Single-Row Top Toolbar (~50dp)
-            EditorTopToolbar(
-                project = state.project,
-                canUndo = state.canUndo,
-                canRedo = state.canRedo,
-                onBack = onBack,
-                onOpenSettings = { onOpenSheet(ActiveEditorSheet.PROJECT_SETTINGS) },
-                onToggleOnionSkin = onToggleOnionSkin,
-                onUndo = onUndo,
-                onRedo = onRedo,
-                onSave = onSave,
-                onOpenExport = { onOpenSheet(ActiveEditorSheet.EXPORT_DIALOG) },
-                onResetProject = onResetProject,
-                onOpenGuide = { onOpenSheet(ActiveEditorSheet.TUTORIAL_GUIDE) },
-                onOpenDirectorScript = { onOpenSheet(ActiveEditorSheet.DIRECTOR_SCRIPT_STUDIO) }
-            )
+        val isLandscapeWide = StudioWorkspaceLayoutMath.isLandscapeStudioLayout(
+            maxWidthDp = maxWidth.value,
+            maxHeightDp = maxHeight.value
+        )
 
-            // B. Adaptive Portrait (Resizable Split) vs Landscape Workspace
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                val isLandscapeWide = maxWidth > maxHeight && maxWidth >= 600.dp
-                val workspaceHeightPx = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(240f) }
+        if (isZenMode) {
+            // 100% Pure Live 2D Stage Fullscreen Preview (Zen Mode)
+            Box(modifier = Modifier.fillMaxSize()) {
+                EditorCanvasPane(
+                    project = state.project,
+                    currentFrame = state.currentFrame,
+                    playbackFrameFlow = playbackFrameFlow,
+                    bitmapVersionFlow = bitmapVersionFlow,
+                    isPlaying = state.isPlaying,
+                    charactersById = state.charactersById,
+                    selectedClipId = state.selectedClipId,
+                    canvasZoom = state.canvasZoom,
+                    canvasPanX = state.canvasPanX,
+                    canvasPanY = state.canvasPanY,
+                    isDrawingMode = state.isDrawingMode,
+                    isIkPosingMode = state.isIkPosingMode,
+                    ikFlipBend = state.ikFlipBend,
+                    ikJointLimitsEnabled = state.ikJointLimitsEnabled,
+                    isCameraKeyMode = state.isCameraKeyMode,
+                    selectedCameraBoxId = state.selectedCameraBoxId,
+                    isCameraPreviewMode = state.isCameraPreviewMode,
+                    isBonePoseMode = isBonePoseMode,
+                    liveBonePoseState = bonePoseState,
+                    showGridOverlay = showGridOverlay,
+                    brushColorHex = state.brushColorHex,
+                    brushWidthRatio = state.brushWidthRatio,
+                    brushStyle = state.brushStyle,
+                    sceneRenderer = sceneRenderer,
+                    onSelectClip = onSelectClip,
+                    onCommitClipTranslation = onCommitClipTranslation,
+                    onCommitIkPose = onCommitIkPose,
+                    onCommitCameraPan = onCommitCameraPan,
+                    onSelectCameraBox = onSelectCameraBox,
+                    onAddCameraBox = onAddCameraBox,
+                    onToggleCameraViewportMode = onToggleCameraViewportMode,
+                    onCommitCameraBoxTransform = onCommitCameraBoxTransform,
+                    onUpdateCamera = onUpdateCamera,
+                    onOpenCameraStudio = { isZenMode = false; onOpenSheet(ActiveEditorSheet.CAMERA_CHROMA_STUDIO) },
+                    onResetCamera = onResetAllCameraKeyframes,
+                    onExitCameraKeyMode = onToggleCameraKeyMode,
+                    onToggleIkFlipBend = onToggleIkFlipBend,
+                    onToggleIkJointLimits = onToggleIkJointLimits,
+                    onMirrorIkPose = onMirrorIkPose,
+                    onStampPoseKey = onStampPoseKey,
+                    onResetPoseAtFrame = onResetPoseAtCurrentFrame,
+                    onOpenIkStudio = { tab -> isZenMode = false; onOpenIkStudio(tab) },
+                    onExitIkPosingMode = onToggleIkPosingMode,
+                    onToggleBonePoseMode = { isZenMode = false; isBonePoseMode = !isBonePoseMode },
+                    onFinishStroke = onFinishStroke,
+                    onBrushStyleChange = onBrushStyleChange,
+                    onUndoStroke = onUndoStroke,
+                    onClearStrokes = onClearStrokes,
+                    onExitDrawingMode = onToggleDrawingMode,
+                    onZoomBy = onZoomCanvas,
+                    onResetViewport = onResetViewport,
+                    onQuickAddCharacter = onOpenCharacterLibrary,
+                    isWorldStudioOpen = false,
+                    worldDragTargetLabel = null,
+                    onWorldDragDelta = { _, _ -> },
+                    modifier = Modifier.fillMaxSize()
+                )
 
-                if (isLandscapeWide) {
-                    Row(modifier = Modifier.fillMaxSize()) {
+                // Minimal Floating Zen Exit + Play Pill (Top-Right)
+                Surface(
+                    color = StudioObsidian.copy(alpha = 0.84f),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(10.dp)
+                        .testTag("zen_floating_bar")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        IconButton(
+                            onClick = onTogglePlayback,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .testTag("zen_play_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (state.isPlaying) "Pause" else "Play",
+                                tint = if (state.isPlaying) CoralPlayhead else EmeraldLayer
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { isZenMode = false }
+                                .padding(horizontal = 10.dp)
+                                .testTag("zen_exit_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FullscreenExit,
+                                contentDescription = "Exit Zen Preview",
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Exit Zen",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ElectricCyan
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // A. Compact Single-Row Top Toolbar (42dp in Landscape Pro, 50dp in Portrait)
+                EditorTopToolbar(
+                    project = state.project,
+                    canUndo = state.canUndo,
+                    canRedo = state.canRedo,
+                    onBack = onBack,
+                    onOpenSettings = { onOpenSheet(ActiveEditorSheet.PROJECT_SETTINGS) },
+                    onOpenWorkspaceSettings = { onOpenSheet(ActiveEditorSheet.WORKSPACE_SETTINGS) },
+                    onToggleZenMode = { isZenMode = true },
+                    isZenMode = isZenMode,
+                    compactLandscape = isLandscapeWide,
+                    onToggleOnionSkin = onToggleOnionSkin,
+                    onUndo = onUndo,
+                    onRedo = onRedo,
+                    onSave = onSave,
+                    onOpenExport = { onOpenSheet(ActiveEditorSheet.EXPORT_DIALOG) },
+                    onResetProject = onResetProject,
+                    onOpenGuide = { onOpenSheet(ActiveEditorSheet.TUTORIAL_GUIDE) },
+                    onOpenDirectorScript = { onOpenSheet(ActiveEditorSheet.DIRECTOR_SCRIPT_STUDIO) }
+                )
+
+                // B. Adaptive Portrait (Vertical Split) vs Landscape Pro (Left Tool Rail + 60-64% Canvas + 36-40% Right Dock)
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    val workspaceHeightPx = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(240f) }
+
+                    if (isLandscapeWide) {
+                        val (canvasWeight, rightDockWeight) =
+                            StudioWorkspaceLayoutMath.computeLandscapeSplitWeights(hasAnyLiveDockOpen)
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            LandscapeToolRail(
+                                selectedClip = state.selectedClip,
+                                activeSheet = state.activeSheet,
+                                isDrawingMode = state.isDrawingMode,
+                                isIkPosingMode = state.isIkPosingMode,
+                                isBonePoseMode = isBonePoseMode,
+                                isBoneSocketDockOpen = isBoneSocketDockOpen,
+                                isCameraKeyMode = state.isCameraKeyMode,
+                                hasActiveVfx = activeScene.vfxConfig.hasActiveVfx,
+                                showGridOverlay = showGridOverlay,
+                                onOpenCharacters = onOpenCharacterLibrary,
+                                onOpenPresetsForSelectedChar = {
+                                    val clip = state.selectedClip
+                                    val charId = clip?.characterId
+                                    if (clip != null && charId != null) {
+                                        onOpenPresetsForSelectedChar(charId, clip.id)
+                                    }
+                                },
+                                onToggleIkPosing = onToggleIkPosingMode,
+                                onOpenIkStudio = { onOpenIkStudio(0) },
+                                onToggleBonePose = {
+                                    if (isInlineInspectorSheetOpen) onCloseSheet()
+                                    isBoneSocketDockOpen = false
+                                    isBonePoseMode = !isBonePoseMode
+                                },
+                                onOpenBoneSocketDock = {
+                                    if (isInlineInspectorSheetOpen) onCloseSheet()
+                                    isBonePoseMode = false
+                                    isBoneSocketDockOpen = !isBoneSocketDockOpen
+                                },
+                                onOpenCharacterActingProps = { onOpenSheet(ActiveEditorSheet.CHARACTER_ACTING_PROPS) },
+                                onOpenTransform = { onOpenSheet(ActiveEditorSheet.TRANSFORM_INSPECTOR) },
+                                onOpenCameraStudio = { onOpenSheet(ActiveEditorSheet.CAMERA_CHROMA_STUDIO) },
+                                onToggleCameraKeyMode = onToggleCameraKeyMode,
+                                onOpenSceneVfx = { onOpenSheet(ActiveEditorSheet.SCENE_VFX_STUDIO) },
+                                onOpenPseudo3D = { onOpenSheet(ActiveEditorSheet.PSEUDO_3D_INSPECTOR) },
+                                onOpenColorAdjust = { onOpenSheet(ActiveEditorSheet.COLOR_ADJUST_INSPECTOR) },
+                                onOpenShadowFx = { onOpenSheet(ActiveEditorSheet.SHADOW_INSPECTOR) },
+                                onOpenTearsFx = { onOpenSheet(ActiveEditorSheet.TEARS_FX_INSPECTOR) },
+                                onOpenMaskInspector = { onOpenSheet(ActiveEditorSheet.MASK_INSPECTOR) },
+                                onOpenSpeed = { onOpenSheet(ActiveEditorSheet.SPEED_SETTINGS) },
+                                onOpenTransitions = { onOpenSheet(ActiveEditorSheet.TRANSITIONS) },
+                                onOpenEasingCurve = { onOpenSheet(ActiveEditorSheet.EASING_CURVE_EDITOR) },
+                                onOpenLayers = { onOpenSheet(ActiveEditorSheet.LAYER_MANAGER) },
+                                onOpenBackground = { onOpenSheet(ActiveEditorSheet.BACKGROUND_PICKER) },
+                                onOpenShapes = { onOpenSheet(ActiveEditorSheet.ADD_SHAPE) },
+                                onOpenText = { onOpenSheet(ActiveEditorSheet.ADD_TEXT) },
+                                onToggleDrawing = onToggleDrawingMode,
+                                onOpenMedia = onOpenMediaLibrary,
+                                onQuickAddImage = {
+                                    quickImagePicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onQuickAddAudio = { quickAudioPicker.launch(arrayOf("audio/*")) },
+                                onOpenTemplates = { onOpenSheet(ActiveEditorSheet.TEMPLATES) },
+                                onOpenDirectorScript = { onOpenSheet(ActiveEditorSheet.DIRECTOR_SCRIPT_STUDIO) },
+                                onToggleGridOverlay = { showGridOverlay = !showGridOverlay },
+                                onSplitClip = onSplitClip,
+                                onDuplicateClip = onDuplicateClip,
+                                onFlipHorizontal = { onFlipClip(true) },
+                                onDeleteClip = onDeleteClip,
+                                onOpenWorkspaceSettings = { onOpenSheet(ActiveEditorSheet.WORKSPACE_SETTINGS) }
+                            )
+                            VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
                         EditorCanvasPane(
                             project = state.project,
                             currentFrame = state.currentFrame,
@@ -430,66 +892,15 @@ fun EditorScreen(
                             worldDragTargetLabel = activeWorldDragTarget?.label,
                             onWorldDragDelta = handleWorldDragDelta,
                             modifier = Modifier
-                                .weight(0.58f)
+                                .weight(canvasWeight)
                                 .fillMaxHeight()
                         )
                         VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
-                        if (isWorldVfxDockOpen) {
-                            SceneVfxInlineDock(
-                                vfxConfig = activeScene.vfxConfig,
-                                activeDragTarget = activeWorldDragTarget,
-                                onSelectDragTarget = { activeWorldDragTarget = it },
-                                onUpdateVfx = onUpdateSceneVfx,
-                                onDone = {
-                                    activeWorldDragTarget = null
-                                    onCloseSheet()
-                                },
-                                isPlaying = state.isPlaying,
-                                onTogglePlayback = onTogglePlayback,
-                                modifier = Modifier
-                                    .weight(0.42f)
-                                    .fillMaxHeight()
-                            )
-                        } else if (isBonePoseMode && selectedCharacterClip != null) {
-                            val localF = (state.currentFrame - selectedCharacterClip.startFrame).coerceAtLeast(0)
-                            val hasKeyHere = selectedCharacterClip.keyframes.any { it.frame == localF }
-                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
-                                ?: selectedCharacterClip.name
-                            BonePoseInlineDock(
-                                characterName = charLabel,
-                                currentFrame = state.currentFrame,
-                                maxFrames = activeScene.durationFrames,
-                                hasKeyframeAtCurrentFrame = hasKeyHere,
-                                autoKeyEnabled = bonePoseAutoKey,
-                                boneState = bonePoseState,
-                                onToggleAutoKey = { bonePoseAutoKey = !bonePoseAutoKey },
-                                onStepFrame = { delta ->
-                                    val nextFrame = (state.currentFrame + delta)
-                                        .coerceIn(0, (activeScene.durationFrames - 1).coerceAtLeast(0))
-                                    onSeekFrame(nextFrame)
-                                },
-                                onCommitPose = { offsets ->
-                                    onCommitIkPose(selectedCharacterClip.id, offsets)
-                                },
-                                onDone = { isBonePoseMode = false },
-                                modifier = Modifier
-                                    .weight(0.42f)
-                                    .fillMaxHeight()
-                            )
-                        } else if (isBoneSocketDockOpen && selectedCharacterClip != null) {
-                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
-                                ?: selectedCharacterClip.name
-                            BoneSocketPropDock(
-                                clip = selectedCharacterClip,
-                                characterName = charLabel,
-                                currentFrame = state.currentFrame,
-                                fps = state.project.fps,
-                                isPlaying = state.isPlaying,
-                                onTogglePlayback = onTogglePlayback,
-                                onUpdateClip = onUpdateSelectedClip,
-                                onDone = { isBoneSocketDockOpen = false },
-                                modifier = Modifier
-                                    .weight(0.42f)
+                        if (hasAnyLiveDockOpen) {
+                            renderActiveLiveDock(
+                                false,
+                                Modifier
+                                    .weight(rightDockWeight)
                                     .fillMaxHeight()
                             )
                         } else {
@@ -563,13 +974,19 @@ fun EditorScreen(
                             onSelectAllClips = onSelectAllTimelineClips,
                             onDeleteSelectedClips = onDeleteSelectedTimelineClips,
                                 modifier = Modifier
-                                    .weight(0.42f)
+                                    .weight(rightDockWeight)
                                     .fillMaxHeight()
                             )
                         }
                     }
                 } else {
-                    // Portrait Resizable Split: Default ~45% Canvas / ~42% Timeline of viewport height
+                    // Portrait Resizable Vertical Split: 0% Viewport Blocking (52% Half / 64% Compact when Dock open)
+                    val (effectiveCanvasFrac, effectiveDockFrac) =
+                        StudioWorkspaceLayoutMath.computePortraitSplitFractions(
+                            hasLiveInspectorOpen = hasAnyLiveDockOpen,
+                            compactDock = workspaceSettings.portraitDockCompact,
+                            userCanvasFraction = canvasSplitFraction
+                        )
                     Column(modifier = Modifier.fillMaxSize()) {
                         EditorCanvasPane(
                             project = state.project,
@@ -628,7 +1045,7 @@ fun EditorScreen(
                             worldDragTargetLabel = activeWorldDragTarget?.label,
                             onWorldDragDelta = handleWorldDragDelta,
                             modifier = Modifier
-                                .weight(canvasSplitFraction)
+                                .weight(effectiveCanvasFrac)
                                 .fillMaxWidth()
                         )
 
@@ -639,15 +1056,23 @@ fun EditorScreen(
                                 .fillMaxWidth()
                                 .height(14.dp)
                                 .background(StudioCharcoal)
-                                .pointerInput(workspaceHeightPx) {
+                                .pointerInput(workspaceHeightPx, hasAnyLiveDockOpen) {
                                     detectVerticalDragGestures(
                                         onDragStart = { isDraggingSplitHandle = true },
                                         onDragEnd = { isDraggingSplitHandle = false },
                                         onDragCancel = { isDraggingSplitHandle = false }
                                     ) { change, dragAmount ->
                                         change.consume()
-                                        val deltaFraction = dragAmount / workspaceHeightPx
-                                        canvasSplitFraction = (canvasSplitFraction + deltaFraction).coerceIn(0.28f, 0.72f)
+                                        if (hasAnyLiveDockOpen) {
+                                            if (dragAmount > 18f && !workspaceSettings.portraitDockCompact) {
+                                                onUpdateWorkspaceSettings { it.copy(portraitDockCompact = true) }
+                                            } else if (dragAmount < -18f && workspaceSettings.portraitDockCompact) {
+                                                onUpdateWorkspaceSettings { it.copy(portraitDockCompact = false) }
+                                            }
+                                        } else {
+                                            val deltaFraction = dragAmount / workspaceHeightPx
+                                            canvasSplitFraction = (canvasSplitFraction + deltaFraction).coerceIn(0.32f, 0.72f)
+                                        }
                                     }
                                 }
                                 .testTag("canvas_timeline_drag_handle")
@@ -666,62 +1091,11 @@ fun EditorScreen(
                             )
                         }
 
-                        if (isWorldVfxDockOpen) {
-                            SceneVfxInlineDock(
-                                vfxConfig = activeScene.vfxConfig,
-                                activeDragTarget = activeWorldDragTarget,
-                                onSelectDragTarget = { activeWorldDragTarget = it },
-                                onUpdateVfx = onUpdateSceneVfx,
-                                onDone = {
-                                    activeWorldDragTarget = null
-                                    onCloseSheet()
-                                },
-                                isPlaying = state.isPlaying,
-                                onTogglePlayback = onTogglePlayback,
-                                modifier = Modifier
-                                    .weight(1f - canvasSplitFraction)
-                                    .fillMaxWidth()
-                            )
-                        } else if (isBonePoseMode && selectedCharacterClip != null) {
-                            val localF = (state.currentFrame - selectedCharacterClip.startFrame).coerceAtLeast(0)
-                            val hasKeyHere = selectedCharacterClip.keyframes.any { it.frame == localF }
-                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
-                                ?: selectedCharacterClip.name
-                            BonePoseInlineDock(
-                                characterName = charLabel,
-                                currentFrame = state.currentFrame,
-                                maxFrames = activeScene.durationFrames,
-                                hasKeyframeAtCurrentFrame = hasKeyHere,
-                                autoKeyEnabled = bonePoseAutoKey,
-                                boneState = bonePoseState,
-                                onToggleAutoKey = { bonePoseAutoKey = !bonePoseAutoKey },
-                                onStepFrame = { delta ->
-                                    val nextFrame = (state.currentFrame + delta)
-                                        .coerceIn(0, (activeScene.durationFrames - 1).coerceAtLeast(0))
-                                    onSeekFrame(nextFrame)
-                                },
-                                onCommitPose = { offsets ->
-                                    onCommitIkPose(selectedCharacterClip.id, offsets)
-                                },
-                                onDone = { isBonePoseMode = false },
-                                modifier = Modifier
-                                    .weight(1f - canvasSplitFraction)
-                                    .fillMaxWidth()
-                            )
-                        } else if (isBoneSocketDockOpen && selectedCharacterClip != null) {
-                            val charLabel = state.charactersById[selectedCharacterClip.characterId]?.name
-                                ?: selectedCharacterClip.name
-                            BoneSocketPropDock(
-                                clip = selectedCharacterClip,
-                                characterName = charLabel,
-                                currentFrame = state.currentFrame,
-                                fps = state.project.fps,
-                                isPlaying = state.isPlaying,
-                                onTogglePlayback = onTogglePlayback,
-                                onUpdateClip = onUpdateSelectedClip,
-                                onDone = { isBoneSocketDockOpen = false },
-                                modifier = Modifier
-                                    .weight(1f - canvasSplitFraction)
+                        if (hasAnyLiveDockOpen) {
+                            renderActiveLiveDock(
+                                true,
+                                Modifier
+                                    .weight(effectiveDockFrac)
                                     .fillMaxWidth()
                             )
                         } else {
@@ -795,7 +1169,7 @@ fun EditorScreen(
                             onSelectAllClips = onSelectAllTimelineClips,
                             onDeleteSelectedClips = onDeleteSelectedTimelineClips,
                                 modifier = Modifier
-                                    .weight(1f - canvasSplitFraction)
+                                    .weight(effectiveDockFrac)
                                     .fillMaxWidth()
                             )
                         }
@@ -803,8 +1177,9 @@ fun EditorScreen(
                 }
             }
 
-            // C. CapCut Pro-Style Flat Hierarchical Bottom Toolbar (Zero AI tools)
-            BottomEditingToolbar(
+            // C. Portrait Bottom Toolbar (hidden in Landscape Pro where LandscapeToolRail sits on the left!)
+            if (!isLandscapeWide) {
+                BottomEditingToolbar(
                 selectedClip = state.selectedClip,
                 isDrawingMode = state.isDrawingMode,
                 isIkPosingMode = state.isIkPosingMode,
@@ -944,6 +1319,8 @@ fun EditorScreen(
                     if (selLayerId != null) onSendLayerToBack(selLayerId)
                 }
             )
+            }
+        }
         }
 
         // Floating Status Pill Feedback
@@ -973,9 +1350,31 @@ fun EditorScreen(
         }
     }
 
-    // Active Editor Modals & Inspectors (100% preserved)
+    // Active Setup & Creation Modals (All 14 live inspectors are docked non-blocking inside the Split Workspace above!)
     when (state.activeSheet) {
-        ActiveEditorSheet.NONE -> Unit
+        ActiveEditorSheet.NONE,
+        ActiveEditorSheet.SCENE_VFX_STUDIO,
+        ActiveEditorSheet.TRANSFORM_INSPECTOR,
+        ActiveEditorSheet.CHARACTER_ACTING_PROPS,
+        ActiveEditorSheet.CAMERA_CHROMA_STUDIO,
+        ActiveEditorSheet.EASING_CURVE_EDITOR,
+        ActiveEditorSheet.SPEED_SETTINGS,
+        ActiveEditorSheet.TRANSITIONS,
+        ActiveEditorSheet.LAYER_MANAGER,
+        ActiveEditorSheet.BACKGROUND_PICKER,
+        ActiveEditorSheet.TEARS_FX_INSPECTOR,
+        ActiveEditorSheet.SHADOW_INSPECTOR,
+        ActiveEditorSheet.COLOR_ADJUST_INSPECTOR,
+        ActiveEditorSheet.MASK_INSPECTOR,
+        ActiveEditorSheet.PSEUDO_3D_INSPECTOR -> Unit
+
+        ActiveEditorSheet.WORKSPACE_SETTINGS -> {
+            StudioWorkspaceSettingsDialog(
+                settings = workspaceSettings,
+                onUpdateSettings = onUpdateWorkspaceSettings,
+                onDismiss = onCloseSheet
+            )
+        }
         ActiveEditorSheet.PROJECT_SETTINGS -> {
             ProjectSettingsDialog(
                 project = state.project,
@@ -983,136 +1382,11 @@ fun EditorScreen(
                 onApply = onUpdateProjectSettings
             )
         }
-        ActiveEditorSheet.TRANSFORM_INSPECTOR -> {
-            state.selectedClip?.let { clip ->
-                TransformInspectorDialog(
-                    clip = clip,
-                    currentFrame = state.currentFrame,
-                    onUpdateTransform = onUpdateTransform,
-                    onFlipHorizontal = { onFlipClip(true) },
-                    onFlipVertical = { onFlipClip(false) },
-                    onUpdateClip = onUpdateSelectedClip,
-                    isIkPosingMode = state.isIkPosingMode,
-                    onToggleIkPosingMode = onToggleIkPosingMode,
-                    onOpenEasingCurveEditor = { onOpenSheet(ActiveEditorSheet.EASING_CURVE_EDITOR) },
-                    onDismiss = onCloseSheet
-                )
-            }
-        }
-        ActiveEditorSheet.CHARACTER_ACTING_PROPS -> {
-            state.selectedClip?.let { clip ->
-                CharacterActingAndPropsDialog(
-                    clip = clip,
-                    currentFrame = state.currentFrame,
-                    fps = state.project.fps,
-                    dialogueOverlays = state.project.activeScene.dialogueOverlays,
-                    isIkPosingMode = state.isIkPosingMode,
-                    onToggleIkPosingMode = onToggleIkPosingMode,
-                    onUpdateClip = onUpdateSelectedClip,
-                    onUpdateTransform = onUpdateTransform,
-                    onUpsertDialogueOverlay = onUpsertDialogueOverlay,
-                    onRemoveDialogueOverlay = onRemoveDialogueOverlay,
-                    onResetPoseAtFrame = onResetPoseAtCurrentFrame,
-                    onImportCustomPropPng = { _ ->
-                        customPropPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    onFlipHorizontal = { onFlipClip(true) },
-                    onFlipVertical = { onFlipClip(false) },
-                    onOpenModularControl = { onOpenIkStudio(1) },
-                    onOpenBoneSocketDock = {
-                        onCloseSheet()
-                        isBonePoseMode = false
-                        isBoneSocketDockOpen = true
-                    },
-                    onDismiss = onCloseSheet
-                )
-            }
-        }
-        ActiveEditorSheet.CAMERA_CHROMA_STUDIO -> {
-            CameraAndChromaKeyDialog(
-                scene = state.project.activeScene,
-                currentFrame = state.currentFrame,
-                isCameraKeyMode = state.isCameraKeyMode,
-                onToggleCameraKeyMode = onToggleCameraKeyMode,
-                onSetChromaKeyMode = onSetChromaKeyMode,
-                onSetCameraFocusClip = onSetCameraFocusClip,
-                onToggleCameraLayerEnabled = onToggleCameraLayerEnabled,
-                onToggleCameraLayerLocked = onToggleCameraLayerLocked,
-                onSelectCameraKeyframe = onSelectCameraKeyframe,
-                onUpdateCameraEasing = onUpdateCameraEasing,
-                onUpdateCamera = onUpdateCamera,
-                onDeleteCameraKeyframeAtFrame = onDeleteCameraKeyframeAtFrame,
-                onResetAllCameraKeyframes = onResetAllCameraKeyframes,
-                onApplyCinematicPreset = onApplyCinematicCameraPreset,
-                onDismiss = onCloseSheet
-            )
-        }
-        ActiveEditorSheet.SCENE_VFX_STUDIO -> {
-            // Docked inline below/beside the live Preview Canvas via SceneVfxInlineDock (non-blocking)
-        }
-        ActiveEditorSheet.EASING_CURVE_EDITOR -> {
-            val targetClip = state.selectedClip ?: state.project.activeScene.clips.firstOrNull()
-            if (targetClip != null) {
-                EasingCurveEditorDialog(
-                    clip = targetClip,
-                    currentFrame = state.currentFrame,
-                    onApplyEasing = onApplyEasingCurve,
-                    onApplyQuickMotion = onApplyQuickMotion,
-                    onDismiss = onCloseSheet
-                )
-            } else {
-                onCloseSheet()
-            }
-        }
-        ActiveEditorSheet.SPEED_SETTINGS -> {
-            state.selectedClip?.let { clip ->
-                SpeedAndDurationDialog(
-                    clip = clip,
-                    audioDucking = state.project.audioDucking,
-                    onUpdateClip = onUpdateSelectedClip,
-                    onUpdateAudioDucking = onUpdateAudioDucking,
-                    onDismiss = onCloseSheet
-                )
-            }
-        }
-        ActiveEditorSheet.TRANSITIONS -> {
-            state.selectedClip?.let { clip ->
-                TransitionsDialog(
-                    clip = clip,
-                    onUpdateClip = onUpdateSelectedClip,
-                    onDismiss = onCloseSheet
-                )
-            }
-        }
-        ActiveEditorSheet.LAYER_MANAGER -> {
-            LayerManagerDialog(
-                layers = state.project.activeScene.layers,
-                onAddLayer = onAddLayer,
-                onRenameLayer = onRenameLayer,
-                onReorderLayer = onReorderLayer,
-                onUpdateLayerParallaxDepth = onUpdateLayerParallaxDepth,
-                onToggleVisibility = onToggleLayerVisibility,
-                onToggleLock = onToggleLayerLock,
-                onDuplicateLayer = onDuplicateLayer,
-                onDeleteLayer = onDeleteLayer,
-                onDismiss = onCloseSheet
-            )
-        }
         ActiveEditorSheet.ADD_SHAPE -> {
             AddShapeDialog(onAddShape = onAddShape, onDismiss = onCloseSheet)
         }
         ActiveEditorSheet.ADD_TEXT -> {
             AddTextDialog(onAddText = onAddText, onDismiss = onCloseSheet)
-        }
-        ActiveEditorSheet.BACKGROUND_PICKER -> {
-            BackgroundPickerDialog(
-                onSelectBundled = onSetBackgroundBundled,
-                onSelectSolidColor = onSetBackgroundColor,
-                onOpenMediaLibrary = onOpenMediaLibrary,
-                onDismiss = onCloseSheet
-            )
         }
         ActiveEditorSheet.TEMPLATES -> {
             TemplatesPickerDialog(onApplyTemplate = onApplyTemplate, onDismiss = onCloseSheet)
@@ -1191,74 +1465,6 @@ fun EditorScreen(
                     onCommitIkPose = onCommitIkStudioPose,
                     onChangeOrientation = { nextOri ->
                         onUpdateSelectedClip { it.copy(orientation = nextOri) }
-                    },
-                    onDismiss = onCloseSheet
-                )
-            } else {
-                onCloseSheet()
-            }
-        }
-        ActiveEditorSheet.TEARS_FX_INSPECTOR -> {
-            val targetClip = state.selectedClip
-            if (targetClip != null) {
-                TearsFxInspectorDialog(
-                    clip = targetClip,
-                    onUpdateClip = onUpdateSelectedClip,
-                    onDismiss = onCloseSheet
-                )
-            } else {
-                onCloseSheet()
-            }
-        }
-        ActiveEditorSheet.SHADOW_INSPECTOR -> {
-            val targetClip = state.selectedClip
-            if (targetClip != null) {
-                ShadowInspectorDialog(
-                    clip = targetClip,
-                    onUpdateClip = onUpdateSelectedClip,
-                    onDismiss = onCloseSheet
-                )
-            } else {
-                onCloseSheet()
-            }
-        }
-        ActiveEditorSheet.COLOR_ADJUST_INSPECTOR -> {
-            val targetClip = state.selectedClip
-            if (targetClip != null) {
-                ColorAdjustInspectorDialog(
-                    clip = targetClip,
-                    onUpdateClip = onUpdateSelectedClip,
-                    onDismiss = onCloseSheet
-                )
-            } else {
-                onCloseSheet()
-            }
-        }
-        ActiveEditorSheet.MASK_INSPECTOR -> {
-            val targetClip = state.selectedClip
-            if (targetClip != null) {
-                MaskInspectorDialog(
-                    clip = targetClip,
-                    onUpdateClip = onUpdateSelectedClip,
-                    onDismiss = onCloseSheet
-                )
-            } else {
-                onCloseSheet()
-            }
-        }
-        ActiveEditorSheet.PSEUDO_3D_INSPECTOR -> {
-            val targetClip = state.selectedClip
-            if (targetClip != null) {
-                Pseudo3DInspectorDialog(
-                    clip = targetClip,
-                    universalTracks = state.project.activeScene.universalKeyframeTracks,
-                    currentFrame = state.currentFrame,
-                    onConfigChange = onUpdateSelectedClipPseudo3D,
-                    onToggleKeyframe = { path, value ->
-                        onToggleUniversalFloatKeyframe(targetClip.id, path, value)
-                    },
-                    onUpsertKeyframeCoalesced = { path, value ->
-                        onUpsertUniversalFloatKeyframeCoalesced(targetClip.id, path, value)
                     },
                     onDismiss = onCloseSheet
                 )

@@ -67,7 +67,26 @@ enum class ActiveEditorSheet {
     COLOR_ADJUST_INSPECTOR,
     MASK_INSPECTOR,
     PSEUDO_3D_INSPECTOR,
-    TUTORIAL_GUIDE
+    TUTORIAL_GUIDE,
+    WORKSPACE_SETTINGS;
+
+    fun isInlineLiveInspector(): Boolean = when (this) {
+        SCENE_VFX_STUDIO,
+        TRANSFORM_INSPECTOR,
+        CHARACTER_ACTING_PROPS,
+        CAMERA_CHROMA_STUDIO,
+        PSEUDO_3D_INSPECTOR,
+        TEARS_FX_INSPECTOR,
+        SHADOW_INSPECTOR,
+        COLOR_ADJUST_INSPECTOR,
+        MASK_INSPECTOR,
+        SPEED_SETTINGS,
+        TRANSITIONS,
+        EASING_CURVE_EDITOR,
+        LAYER_MANAGER,
+        BACKGROUND_PICKER -> true
+        else -> false
+    }
 }
 
 sealed interface ExportUiState {

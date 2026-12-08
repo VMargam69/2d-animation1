@@ -223,75 +223,72 @@ fun BackgroundPickerDialog(
     onDismiss: () -> Unit
 ) {
     val bgColors = listOf("#151B28", "#0F172A", "#1E293B", "#14532D", "#451A03", "#312E81", "#F8FAFC", "#00B140")
+    val isDocked = LocalInlineDockContext.current != null
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioPanel,
-        title = { Text("Scene Background", color = StudioTextPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Bundled Offline Scenery", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(BuiltInCatalog.bundledMediaAssets) { asset ->
-                        val resId = BuiltInCatalog.bundledBackgroundDrawableRes(asset.bundledResKey)
-                        if (resId != null && asset.bundledResKey != null) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, StudioBorder),
-                                modifier = Modifier
-                                    .size(width = 112.dp, height = 68.dp)
-                                    .clickable {
-                                        onSelectBundled(asset.bundledResKey)
-                                        onDismiss()
-                                    }
-                            ) {
-                                Image(
-                                    painter = painterResource(resId),
-                                    contentDescription = asset.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+    AdaptiveInspectorDialogOrDock(
+        title = "Scene Background",
+        subtitle = "Tap scenery or studio colors for instant live preview",
+        accentColor = ElectricCyan,
+        onDismiss = onDismiss,
+        testTag = "background_picker_dock"
+    ) {
+        Text("Bundled Offline Scenery", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(BuiltInCatalog.bundledMediaAssets) { asset ->
+                val resId = BuiltInCatalog.bundledBackgroundDrawableRes(asset.bundledResKey)
+                if (resId != null && asset.bundledResKey != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier
+                            .size(width = 112.dp, height = 68.dp)
+                            .clickable {
+                                onSelectBundled(asset.bundledResKey)
+                                if (!isDocked) onDismiss()
                             }
-                        }
-                    }
-                }
-
-                Text("Solid Studio Colors (includes Chroma Green)", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(bgColors) { hex ->
-                        val c = Color(ProceduralRigRenderer.parseColorSafe(hex, 0xFF151B28.toInt()))
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(1.dp, StudioBorder, CircleShape)
-                                .clickable {
-                                    onSelectSolidColor(hex)
-                                    onDismiss()
-                                }
+                    ) {
+                        Image(
+                            painter = painterResource(resId),
+                            contentDescription = asset.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
-
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onOpenMediaLibrary()
-                    },
-                    border = BorderStroke(1.dp, ElectricCyan),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.PermMedia, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Pick From Offline Media Library", color = StudioTextPrimary)
-                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = StudioTextSecondary) }
         }
-    )
+
+        Text("Solid Studio Colors (includes Chroma Green)", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(bgColors) { hex ->
+                val c = Color(ProceduralRigRenderer.parseColorSafe(hex, 0xFF151B28.toInt()))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(c)
+                        .border(1.dp, StudioBorder, CircleShape)
+                        .clickable {
+                            onSelectSolidColor(hex)
+                            if (!isDocked) onDismiss()
+                        }
+                )
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                onDismiss()
+                onOpenMediaLibrary()
+            },
+            border = BorderStroke(1.dp, ElectricCyan),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.PermMedia, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Pick From Offline Media Library", color = StudioTextPrimary)
+        }
+    }
 }
 
 @Composable

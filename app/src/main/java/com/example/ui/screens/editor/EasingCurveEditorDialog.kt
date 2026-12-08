@@ -118,26 +118,13 @@ fun EasingCurveEditorDialog(
         p2y = p2y
     )
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    AdaptiveInspectorDialogOrDock(
+        title = "Motion Easing Curve",
+        subtitle = "Keyframe F${(activeKf?.frame ?: localFrame) + 1} • ${selectedEasing.displayName}",
+        accentColor = ElectricCyan,
+        onDismiss = onDismiss,
+        testTag = "easing_curve_dialog"
     ) {
-        Surface(
-            color = StudioPanel,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, StudioBorder),
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 520.dp)
-                .heightIn(max = 680.dp)
-                .testTag("easing_curve_dialog")
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -568,8 +555,6 @@ fun EasingCurveEditorDialog(
                         Text("Apply Curve", fontWeight = FontWeight.Bold)
                     }
                 }
-            }
-        }
     }
 }
 

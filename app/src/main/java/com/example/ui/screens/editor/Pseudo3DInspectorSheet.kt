@@ -86,72 +86,39 @@ fun Pseudo3DInspectorDialog(
             )
         }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            color = StudioCharcoal,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, StudioBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 480.dp)
-                .testTag("pseudo3d_inspector_dialog")
-        ) {
-            Column(
+    AdaptiveInspectorDialogOrDock(
+        title = "2.5D Live2D Depth",
+        subtitle = "5-angle parallax & rim light (F${currentFrame + 1})",
+        accentColor = ElectricCyan,
+        onDismiss = onDismiss,
+        testTag = "pseudo3d_inspector_dialog",
+        headerExtra = {
+            Surface(
+                color = StudioCard,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, StudioBorder),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onConfigChange(Pseudo3DConfig()) }
+                    .testTag("pseudo3d_reset_btn")
             ) {
-                // Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.padding(horizontal = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(ElectricCyan.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ViewInAr,
-                            contentDescription = "2.5D Live2D Depth",
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "2.5D Live2D Depth",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = StudioTextPrimary
-                        )
-                        Text(
-                            text = "5-angle parallax, depth shading & cel rim light (F${currentFrame + 1})",
-                            fontSize = 11.sp,
-                            color = StudioTextSecondary
-                        )
-                    }
-                    TextButton(
-                        onClick = { onConfigChange(Pseudo3DConfig()) },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("pseudo3d_reset_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RestartAlt,
-                            contentDescription = "Reset 2.5D",
-                            tint = StudioTextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reset", color = StudioTextSecondary, fontSize = 12.sp)
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = "Reset 2.5D",
+                        tint = StudioTextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text("Reset", color = StudioTextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+    ) {
 
                 HorizontalDivider(color = StudioBorderSubtle)
 
@@ -467,28 +434,6 @@ fun Pseudo3DInspectorDialog(
                     }
                 }
 
-                HorizontalDivider(color = StudioBorderSubtle)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Button(
-                        onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricCyan,
-                            contentColor = StudioObsidian
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("pseudo3d_done_btn")
-                    ) {
-                        Text("Done", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
     }
 }
 

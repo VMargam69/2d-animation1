@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.ComponentCallbacks2
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
@@ -11,15 +12,32 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.AtlasPoseTemplate
+import com.example.model.LocalWorkspaceSettings
 import com.example.model.MediaAssetType
+import com.example.model.ScreenOrientationPreference
+import com.example.model.StatusBarPreference
+import com.example.model.StudioWorkspaceLayoutMath
+import com.example.model.StudioWorkspaceSettings
+import com.example.model.StudioWorkspaceSettingsStore
 import com.example.navigation.HashRoute
+import com.example.ui.components.StudioWorkspaceSettingsDialog
 import com.example.ui.screens.AnimationLibraryScreen
 import com.example.ui.screens.CharacterLibraryScreen
 import com.example.ui.screens.MediaLibraryScreen
@@ -34,19 +52,68 @@ import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var workspaceSettingsStore: StudioWorkspaceSettingsStore
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        workspaceSettingsStore = StudioWorkspaceSettingsStore(applicationContext)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         setContent {
-            FrameCraftTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = StudioObsidian
-                ) {
-                    FrameCraftApp()
+            val workspaceSettings by workspaceSettingsStore.settings.collectAsStateWithLifecycle()
+
+            // Apply Orientation preference cleanly (Auto / Landscape Pro / Portrait)
+            LaunchedEffect(workspaceSettings.orientation) {
+                val targetOrientation = when (workspaceSettings.orientation) {
+                    ScreenOrientationPreference.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    ScreenOrientationPreference.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    ScreenOrientationPreference.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                if (requestedOrientation != targetOrientation) {
+                    requestedOrientation = targetOrientation
+                }
+            }
+
+            // Apply Status Bar Fullscreen preference safely (swipe-down-to-peek, skips multi-window override)
+            LaunchedEffect(workspaceSettings.statusBar) {
+                if (!isInMultiWindowMode) {
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    if (workspaceSettings.statusBar == StatusBarPreference.HIDDEN_FULLSCREEN) {
+                        controller.systemBarsBehavior =
+                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        controller.hide(WindowInsetsCompat.Type.statusBars())
+                    } else {
+                        controller.show(WindowInsetsCompat.Type.statusBars())
+                    }
+                }
+            }
+
+            val baseDensity = LocalDensity.current
+            val scaleFactor = StudioWorkspaceLayoutMath.resolveEffectiveDensityScale(workspaceSettings.uiSize)
+            val scaledDensity = remember(baseDensity.density, baseDensity.fontScale, scaleFactor) {
+                Density(
+                    density = baseDensity.density * scaleFactor,
+                    fontScale = baseDensity.fontScale
+                )
+            }
+
+            CompositionLocalProvider(
+                LocalWorkspaceSettings provides workspaceSettings,
+                LocalDensity provides scaledDensity
+            ) {
+                FrameCraftTheme {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = StudioObsidian
+                    ) {
+                        FrameCraftApp(
+                            workspaceSettings = workspaceSettings,
+                            onUpdateWorkspaceSettings = { workspaceSettingsStore.update(it) }
+                        )
+                    }
                 }
             }
         }
@@ -54,7 +121,12 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
+fun FrameCraftApp(
+    workspaceSettings: StudioWorkspaceSettings = StudioWorkspaceSettings(),
+    onUpdateWorkspaceSettings: ((StudioWorkspaceSettings) -> StudioWorkspaceSettings) -> Unit = {},
+    viewModel: StudioViewModel = viewModel()
+) {
+    var showHomeWorkspaceSettings by remember { mutableStateOf(false) }
     val appContext = LocalContext.current.applicationContext
     DisposableEffect(appContext, viewModel) {
         val memCallbacks = object : ComponentCallbacks2 {
@@ -99,8 +171,16 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
                 onDuplicateProject = { id -> viewModel.duplicateProject(id) },
                 onDeleteProject = { id -> viewModel.deleteProject(id) },
                 onOpenCharacterLibrary = { viewModel.openCharacterLibrary(StudioDestination.PROJECTS_HOME) },
-                onOpenMediaLibrary = { viewModel.openMediaLibrary(StudioDestination.PROJECTS_HOME) }
+                onOpenMediaLibrary = { viewModel.openMediaLibrary(StudioDestination.PROJECTS_HOME) },
+                onOpenWorkspaceSettings = { showHomeWorkspaceSettings = true }
             )
+            if (showHomeWorkspaceSettings) {
+                StudioWorkspaceSettingsDialog(
+                    settings = workspaceSettings,
+                    onUpdateSettings = onUpdateWorkspaceSettings,
+                    onDismiss = { showHomeWorkspaceSettings = false }
+                )
+            }
         }
 
         is HashRoute.CharacterLibrary -> {
@@ -202,7 +282,12 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
         }
 
         is HashRoute.AnimationEditor -> {
-            EditorRouteHost(state = state, viewModel = viewModel)
+            EditorRouteHost(
+                state = state,
+                viewModel = viewModel,
+                workspaceSettings = workspaceSettings,
+                onUpdateWorkspaceSettings = onUpdateWorkspaceSettings
+            )
         }
     }
 }
@@ -210,10 +295,14 @@ fun FrameCraftApp(viewModel: StudioViewModel = viewModel()) {
 @Composable
 private fun EditorRouteHost(
     state: StudioUiState,
-    viewModel: StudioViewModel
+    viewModel: StudioViewModel,
+    workspaceSettings: StudioWorkspaceSettings,
+    onUpdateWorkspaceSettings: ((StudioWorkspaceSettings) -> StudioWorkspaceSettings) -> Unit
 ) {
     EditorScreen(
         state = state,
+        workspaceSettings = workspaceSettings,
+        onUpdateWorkspaceSettings = onUpdateWorkspaceSettings,
         playbackFrameFlow = viewModel.playbackFrame,
         bitmapVersionFlow = viewModel.bitmapVersion,
         sceneRenderer = viewModel.sceneRenderer,

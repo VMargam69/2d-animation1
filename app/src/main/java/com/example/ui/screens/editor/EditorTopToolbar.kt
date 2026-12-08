@@ -37,6 +37,10 @@ fun EditorTopToolbar(
     canRedo: Boolean,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenWorkspaceSettings: () -> Unit = {},
+    onToggleZenMode: () -> Unit = {},
+    isZenMode: Boolean = false,
+    compactLandscape: Boolean = false,
     onToggleOnionSkin: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -58,7 +62,7 @@ fun EditorTopToolbar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .height(50.dp)
+                .height(if (compactLandscape) 42.dp else 50.dp)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -149,6 +153,28 @@ fun EditorTopToolbar(
                 onClick = onToggleOnionSkin
             )
 
+            // Zen / Fullscreen Stage Preview Toggle
+            CompactTopIconAction(
+                icon = if (isZenMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                contentDescription = "Fullscreen Zen Preview",
+                tint = if (isZenMode) ElectricCyan else StudioTextSecondary,
+                enabled = true,
+                testTag = "editor_zen_mode_btn",
+                onClick = onToggleZenMode
+            )
+
+            // Direct Studio Workspace Settings shortcut on wide landscape screens
+            if (compactLandscape) {
+                CompactTopIconAction(
+                    icon = Icons.Rounded.Settings,
+                    contentDescription = "Studio Workspace Settings",
+                    tint = ElectricCyan,
+                    enabled = true,
+                    testTag = "editor_workspace_settings_btn",
+                    onClick = onOpenWorkspaceSettings
+                )
+            }
+
             // Save
             CompactTopIconAction(
                 icon = Icons.Rounded.Save,
@@ -205,6 +231,11 @@ fun EditorTopToolbar(
                     onDismissRequest = { overflowOpen = false },
                     containerColor = StudioPanel
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Studio Workspace Settings", color = ElectricCyan, fontWeight = FontWeight.Bold) },
+                        leadingIcon = { Icon(Icons.Rounded.Settings, null, tint = ElectricCyan) },
+                        onClick = { overflowOpen = false; onOpenWorkspaceSettings() }
+                    )
                     DropdownMenuItem(
                         text = { Text("Director Script Studio (.fcscript)", color = StudioTextPrimary, fontWeight = FontWeight.SemiBold) },
                         leadingIcon = { Icon(Icons.Rounded.MovieFilter, null, tint = EmeraldLayer) },

@@ -171,23 +171,13 @@ fun TransformInspectorDialog(
     val localFrame = (currentFrame - clip.startFrame).coerceAtLeast(0)
     val currentEasing = clip.keyframes.lastOrNull { it.frame <= localFrame }?.easing ?: EasingType.LINEAR
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioPanel,
-        title = {
-            Column {
-                Text("Transform & Stage Controls", color = StudioTextPrimary)
-                Text("${clip.name} • Frame ${currentFrame + 1}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+    AdaptiveInspectorDialogOrDock(
+        title = "Transform & Stage",
+        subtitle = "${clip.name} • Frame ${currentFrame + 1}",
+        accentColor = ElectricCyan,
+        onDismiss = onDismiss,
+        testTag = "transform_inspector_dock"
+    ) {
                 LabeledSlider("Position X", eval.x, 0.05f..0.95f, "${(eval.x * 100).toInt()}%") { v ->
                     onUpdateTransform { it.copy(x = v) }
                 }
@@ -280,17 +270,7 @@ fun TransformInspectorDialog(
                         )
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian)
-            ) {
-                Text("Done", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
+    }
 }
 
 @Composable
@@ -302,17 +282,13 @@ fun SpeedAndDurationDialog(
     onDismiss: () -> Unit
 ) {
     val isAudioClip = !clip.audioPath.isNullOrBlank() || clip.audioLabel != null
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioPanel,
-        title = { Text(if (isAudioClip) "Audio Timing & Auto Ducking" else "Speed & Clip Timing", color = StudioTextPrimary) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+    AdaptiveInspectorDialogOrDock(
+        title = if (isAudioClip) "Audio Timing & Ducking" else "Speed & Clip Timing",
+        subtitle = clip.name,
+        accentColor = AmberKeyframe,
+        onDismiss = onDismiss,
+        testTag = "speed_duration_dock"
+    ) {
                 LabeledSlider(
                     "Playback Speed",
                     clip.speedMultiplier,
@@ -428,17 +404,7 @@ fun SpeedAndDurationDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian)
-            ) {
-                Text("Done", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
+    }
 }
 
 @Composable
@@ -447,12 +413,13 @@ fun TransitionsDialog(
     onUpdateClip: ((TimelineClip) -> TimelineClip) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioPanel,
-        title = { Text("Clip Transitions", color = StudioTextPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    AdaptiveInspectorDialogOrDock(
+        title = "Clip Transitions",
+        subtitle = clip.name,
+        accentColor = ElectricCyan,
+        onDismiss = onDismiss,
+        testTag = "transitions_inspector_dock"
+    ) {
                 Text("Transition In", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(TransitionType.entries) { tr ->
@@ -481,17 +448,7 @@ fun TransitionsDialog(
                 ) { v ->
                     onUpdateClip { it.copy(transitionFrames = v.toInt()) }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian)
-            ) {
-                Text("Apply", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
+    }
 }
 
 @Composable
@@ -512,18 +469,13 @@ fun LayerManagerDialog(
     var renamingLayer by remember { mutableStateOf<AnimationLayer?>(null) }
     val sorted = layers.sortedByDescending { it.orderIndex }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioPanel,
-        title = { Text("Layer Manager", color = StudioTextPrimary) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+    AdaptiveInspectorDialogOrDock(
+        title = "Layer Manager",
+        subtitle = "${sorted.size} Layers • Parallax & Order",
+        accentColor = ElectricCyan,
+        onDismiss = onDismiss,
+        testTag = "layer_manager_dock"
+    ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -647,17 +599,7 @@ fun LayerManagerDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian)
-            ) {
-                Text("Close")
-            }
-        }
-    )
+    }
 
     renamingLayer?.let { target ->
         var text by remember { mutableStateOf(target.name) }
@@ -704,27 +646,13 @@ fun CharacterActingAndPropsDialog(
     val activeBlinkOverride = eval.blinkOverride ?: if (clip.forceBlink) true else null
     val pose = eval.poseOffsets
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioPanel,
-        title = {
-            Column {
-                Text("Character Stage, Face & Props", color = StudioTextPrimary)
-                Text(
-                    "${clip.name} • Frame ${currentFrame + 1}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ElectricCyan
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 470.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+    AdaptiveInspectorDialogOrDock(
+        title = "Character Stage, Face & Cloth",
+        subtitle = "${clip.name} • Frame ${currentFrame + 1}",
+        accentColor = EmeraldLayer,
+        onDismiss = onDismiss,
+        testTag = "character_acting_dock"
+    ) {
                 // 0. Character Stage Controls: Size, Fade, Black Shade, Depth, Flip, IK
                 Text("Character Stage Controls", style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
                 LabeledSlider(
@@ -1458,17 +1386,7 @@ fun CharacterActingAndPropsDialog(
                         )
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian)
-            ) {
-                Text("Done", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
+    }
 }
 
 @Composable
@@ -1512,30 +1430,18 @@ fun CameraAndChromaKeyDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = StudioPanel,
-        title = {
-            Column {
-                Text("Advanced Camera Layer & Chroma", color = StudioTextPrimary)
-                Text(
-                    "Frame ${currentFrame + 1} • ${scene.cameraKeyframes.size} Keyframe(s) • " +
-                        (if (scene.cameraLayerEnabled) "Layer ON" else "Bypassed") +
-                        (if (scene.cameraLayerLocked) " • Locked" else "") +
-                        if (evalCam.trackedClipName != null) " • Tracking ${evalCam.trackedClipName}" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AmberKeyframe
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 490.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+    val camSubtitle = "F${currentFrame + 1} • ${scene.cameraKeyframes.size} KF • " +
+        (if (scene.cameraLayerEnabled) "ON" else "Bypass") +
+        (if (scene.cameraLayerLocked) " • Lock" else "") +
+        if (evalCam.trackedClipName != null) " • ${evalCam.trackedClipName}" else ""
+
+    AdaptiveInspectorDialogOrDock(
+        title = "Camera Layer & Chroma",
+        subtitle = camSubtitle,
+        accentColor = AmberKeyframe,
+        onDismiss = onDismiss,
+        testTag = "camera_chroma_dock"
+    ) {
                 // 0. Camera Control Layer Enable / Lock Controls + Saved Keyframe Jumps
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1812,17 +1718,7 @@ fun CameraAndChromaKeyDialog(
                         Text("Reset All Camera Keyframes (100% Center View)", color = CoralPlayhead)
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian)
-            ) {
-                Text("Done", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
+    }
 }
 
 @Composable
