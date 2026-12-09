@@ -9,8 +9,8 @@
 #include <string>
 #include <vector>
 
-#define PK_IS_PUBLIC_INCLUDE
 #include "pocketpy.h"
+#include "pk_compat_rewriter.hpp"
 
 #define LOG_TAG "FrameCraftPy"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -28,6 +28,7 @@ struct ExecutionContext {
     std::string stdoutLog;
     std::string sceneSummary;
     std::string characterListCsv;
+    std::string animationsCatalogCsv;
     int opCount = 0;
     bool budgetExceeded = false;
 };
@@ -794,9 +795,91 @@ bool fpy_set_ambient_life(int argc, py_StackRef argv) {
     return true;
 }
 
+std::string toLowerAscii(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char c : input) {
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
+// 38. list_animations(category='', query='')
+bool fpy_list_animations(int argc, py_StackRef argv) {
+    std::string categoryFilter;
+    std::string queryFilter;
+    if (!readStrArg(py_arg(0), categoryFilter, "")) return false;
+    if (!readStrArg(py_arg(1), queryFilter, "")) return false;
+
+    const std::string catLower = toLowerAscii(categoryFilter);
+    const std::string queryLower = toLowerAscii(queryFilter);
+
+    py_newlist(py_retval());
+    if (!g_ctx || g_ctx->animationsCatalogCsv.empty()) {
+        return true;
+    }
+
+    const std::string& csv = g_ctx->animationsCatalogCsv;
+    size_t pos = 0;
+    while (pos < csv.size()) {
+        size_t nl = csv.find('\n', pos);
+        if (nl == std::string::npos) nl = csv.size();
+        std::string line = csv.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        pos = nl + 1;
+        if (line.empty()) continue;
+
+        // Format: id|name|category|tags
+        size_t p1 = line.find('|');
+        std::string id = (p1 == std::string::npos) ? line : line.substr(0, p1);
+        if (id.empty()) continue;
+
+        std::string name;
+        std::string category;
+        std::string tags;
+        if (p1 != std::string::npos) {
+            size_t p2 = line.find('|', p1 + 1);
+            if (p2 == std::string::npos) {
+                name = line.substr(p1 + 1);
+            } else {
+                name = line.substr(p1 + 1, p2 - p1 - 1);
+                size_t p3 = line.find('|', p2 + 1);
+                if (p3 == std::string::npos) {
+                    category = line.substr(p2 + 1);
+                } else {
+                    category = line.substr(p2 + 1, p3 - p2 - 1);
+                    tags = line.substr(p3 + 1);
+                }
+            }
+        }
+
+        if (!catLower.empty() && catLower != "all") {
+            const std::string lineCatLower = toLowerAscii(category);
+            if (lineCatLower.find(catLower) == std::string::npos) {
+                continue;
+            }
+        }
+
+        if (!queryLower.empty()) {
+            const std::string haystack = toLowerAscii(id + " " + name + " " + category + " " + tags);
+            if (haystack.find(queryLower) == std::string::npos) {
+                continue;
+            }
+        }
+
+        py_ItemRef slot = py_list_emplace(py_retval());
+        py_newstr(slot, id.c_str());
+    }
+    return true;
+}
+
 void bindFpyModule() {
     py_GlobalRef mod = py_newmodule("fpy");
-    // PocketPy v2.1.6 rule:
+    // PocketPy v2.2.0 rule:
     //  1) Every signature strictly < 244 chars, ZERO [] or {} default args.
     //  2) EVERY parameter has an explicit `=` default value so PocketPy places all args into
     //     decl->kwargs, allowing BOTH positional AND keyword calls seamlessly like Python 3!
@@ -837,6 +920,7 @@ void bindFpyModule() {
     py_bind(mod, "set_audio_ducking(enabled=True, bgm_duck_volume=0.25)", fpy_set_audio_ducking);
     py_bind(mod, "get_scene_summary()", fpy_get_scene_summary);
     py_bind(mod, "list_characters()", fpy_list_characters);
+    py_bind(mod, "list_animations(category='', query='')", fpy_list_animations);
 }
 
 std::string buildResultJson(bool ok, const std::string& errorMsg, const ExecutionContext& ctx) {
@@ -866,7 +950,7 @@ Java_com_example_engine_NativePythonBridge_nativeGetVersion(JNIEnv* env, jobject
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_example_engine_NativePythonBridge_nativeGetBoundCommandCount(JNIEnv* /* env */, jobject /* thiz */) {
-    return 37;
+    return 38;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -875,19 +959,23 @@ Java_com_example_engine_NativePythonBridge_nativeExecuteScript(
     jobject /* thiz */,
     jstring jScript,
     jstring jSceneSummary,
-    jstring jCharacterListCsv
+    jstring jCharacterListCsv,
+    jstring jAnimationsCatalogCsv
 ) {
     const char* rawScript = jScript ? env->GetStringUTFChars(jScript, nullptr) : "";
     const char* rawSummary = jSceneSummary ? env->GetStringUTFChars(jSceneSummary, nullptr) : "";
     const char* rawChars = jCharacterListCsv ? env->GetStringUTFChars(jCharacterListCsv, nullptr) : "";
+    const char* rawAnims = jAnimationsCatalogCsv ? env->GetStringUTFChars(jAnimationsCatalogCsv, nullptr) : "";
 
     std::string script(rawScript ? rawScript : "");
     std::string summary(rawSummary ? rawSummary : "");
     std::string charsCsv(rawChars ? rawChars : "");
+    std::string animsCsv(rawAnims ? rawAnims : "");
 
     if (jScript && rawScript) env->ReleaseStringUTFChars(jScript, rawScript);
     if (jSceneSummary && rawSummary) env->ReleaseStringUTFChars(jSceneSummary, rawSummary);
     if (jCharacterListCsv && rawChars) env->ReleaseStringUTFChars(jCharacterListCsv, rawChars);
+    if (jAnimationsCatalogCsv && rawAnims) env->ReleaseStringUTFChars(jAnimationsCatalogCsv, rawAnims);
 
     std::lock_guard<std::mutex> lock(g_vm_mutex);
 
@@ -902,6 +990,7 @@ Java_com_example_engine_NativePythonBridge_nativeExecuteScript(
     ExecutionContext ctx;
     ctx.sceneSummary = std::move(summary);
     ctx.characterListCsv = std::move(charsCsv);
+    ctx.animationsCatalogCsv = std::move(animsCsv);
     g_ctx = &ctx;
 
     py_callbacks()->print = onPocketPyPrint;
@@ -909,11 +998,15 @@ Java_com_example_engine_NativePythonBridge_nativeExecuteScript(
 
     bindFpyModule();
 
-    // Pre-import fpy into __main__ so users can write either `import fpy` or call `fpy.*` directly!
-    py_exec("import fpy\nimport math\n", "<bootstrap>", EXEC_MODE, nullptr);
+    // Pre-import fpy into __main__ and auto-populate live fpy.ANIMATIONS from studio catalog!
+    py_exec("import fpy\nimport math\nfpy.ANIMATIONS = fpy.list_animations()\n", "<bootstrap>", EXEC_MODE, nullptr);
+
+    // Auto-rewrite nested tuple unpacking in `for` loops (e.g. `for idx, (x, y) in enumerate(...):`)
+    // into flat PocketPy-compatible unpacking while preserving strings, comments, and flat loops.
+    const std::string compatScript = pk_compat::rewriteNestedTupleForLoops(script);
 
     py_watchdog_begin(kWatchdogTimeoutMs);
-    bool ok = py_exec(script.c_str(), "<framecraft_script.py>", EXEC_MODE, nullptr);
+    bool ok = py_exec(compatScript.c_str(), "<framecraft_script.py>", EXEC_MODE, nullptr);
     py_watchdog_end();
 
     std::string errorMsg;

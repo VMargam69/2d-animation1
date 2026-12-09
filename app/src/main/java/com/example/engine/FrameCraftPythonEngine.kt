@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 /**
  * 100% Offline FrameCraft 2D Python Script Engine (`fpy`).
  *
- * Executes real Python 3 scripts inside embedded C++ PocketPy v2.1.6 ([NativePythonBridge])
+ * Executes real Python 3 scripts inside embedded C++ PocketPy v2.2.0 ([NativePythonBridge])
  * and compiles the emitted sandboxed `fpy` operations into fully editable [ProjectDocument]
  * scenes, characters, lip-sync dialogue beats, camera boxes, weather/VFX, props, inline SVGs,
  * and keyframes.
@@ -71,7 +71,8 @@ object FrameCraftPythonEngine {
     ): PythonCompileReport {
         val summary = FpyApiRegistry.buildLiveSceneSummary(currentProject, existingCharacters, existingMediaAssets)
         val charsCsv = FpyApiRegistry.buildCharacterCsv(existingCharacters)
-        val exec = NativePythonBridge.execute(rawScript, summary, charsCsv)
+        val animsCsv = FpyApiRegistry.buildAnimationCatalogCsv()
+        val exec = NativePythonBridge.execute(rawScript, summary, charsCsv, animsCsv)
         val cleaned = NativePythonBridge.sanitizePythonInput(rawScript)
         if (!exec.ok) {
             return PythonCompileReport(
@@ -98,7 +99,7 @@ object FrameCraftPythonEngine {
     }
 
     /**
-     * Executes [rawScript] in PocketPy v2.1.6 and compiles all emitted `fpy` ops into a [ProjectDocument].
+     * Executes [rawScript] in PocketPy v2.2.0 and compiles all emitted `fpy` ops into a [ProjectDocument].
      */
     fun executeAndCompile(
         context: Context?,
@@ -110,8 +111,9 @@ object FrameCraftPythonEngine {
     ): Result<PythonCompileResult> {
         val summary = FpyApiRegistry.buildLiveSceneSummary(currentProject, existingCharacters, existingMediaAssets)
         val charsCsv = FpyApiRegistry.buildCharacterCsv(existingCharacters)
+        val animsCsv = FpyApiRegistry.buildAnimationCatalogCsv()
         val cleaned = NativePythonBridge.sanitizePythonInput(rawScript)
-        val exec = NativePythonBridge.execute(cleaned, summary, charsCsv)
+        val exec = NativePythonBridge.execute(cleaned, summary, charsCsv, animsCsv)
         if (!exec.ok) {
             return Result.failure(IllegalArgumentException(exec.error.ifBlank { "Python script error" }))
         }
@@ -363,8 +365,15 @@ object FrameCraftPythonEngine {
                     val y = op.num("y", 0.65f).coerceIn(0.05f, 0.96f)
                     val scale = op.num("scale", 1.0f).coerceIn(0.2f, 3.0f)
                     val orient = parseOrientation(op.str("orientation", "FRONT"))
-                    val preset = parsePreset(op.str("preset", "IDLE"))
-                    val expr = parseExpression(op.str("expression", "NEUTRAL"))
+                    val presetRaw = op.str("preset", "IDLE")
+                    val resolvedFb = resolveFullBodyForPython(presetRaw)
+                    val preset = resolvedFb?.fallbackPreset ?: parsePreset(presetRaw)
+                    val exprRaw = op.str("expression", "NEUTRAL")
+                    val expr = if (resolvedFb != null && (exprRaw.equals("NEUTRAL", true) || exprRaw.equals("AUTO", true))) {
+                        resolvedFb.defaultExpression
+                    } else {
+                        parseExpression(exprRaw)
+                    }
                     val startS = op.num("start", 0f).coerceAtLeast(0f)
                     val durS = op.num("duration", 0f)
                     val charId = op.str("character_id")
@@ -382,7 +391,9 @@ object FrameCraftPythonEngine {
                             characterId = rig?.id,
                             orientation = orient,
                             animationPresetType = preset,
+                            fullBodyAnimationId = resolvedFb?.id,
                             facialExpression = expr,
+                            handPose = resolvedFb?.defaultHandPose ?: HandPoseType.OPEN,
                             keyframes = listOf(
                                 TransformKeyframe(
                                     frame = 0,
@@ -404,10 +415,17 @@ object FrameCraftPythonEngine {
 
                 "set_action" -> {
                     val target = op.str("target")
-                    val preset = parsePreset(op.str("preset", "IDLE"))
-                    val expr = parseExpression(op.str("expression", "AUTO"))
+                    val presetRaw = op.str("preset", "IDLE")
+                    val exprRaw = op.str("expression", "AUTO")
                     val orientRaw = op.str("orientation")
-                    val fbId = op.str("full_body_id").ifBlank { null }
+                    val fbIdRaw = op.str("full_body_id")
+                    val resolvedFb = resolveFullBodyForPython(presetRaw, fbIdRaw)
+                    val preset = resolvedFb?.fallbackPreset ?: parsePreset(presetRaw)
+                    val expr = if (resolvedFb != null && exprRaw.equals("AUTO", true)) {
+                        resolvedFb.defaultExpression
+                    } else {
+                        parseExpression(exprRaw)
+                    }
                     updateActiveScene { sc ->
                         val idx = findClipIndex(sc, target)
                         if (idx < 0) {
@@ -415,11 +433,18 @@ object FrameCraftPythonEngine {
                             sc
                         } else {
                             val clip = sc.clips[idx]
+                            val nextFbId = when {
+                                resolvedFb != null -> resolvedFb.id
+                                fbIdRaw.isNotBlank() -> fbIdRaw
+                                isExactLegacyPreset(presetRaw) -> null
+                                else -> clip.fullBodyAnimationId
+                            }
                             val updated = clip.copy(
                                 animationPresetType = preset,
                                 facialExpression = expr,
                                 orientation = if (orientRaw.isNotBlank()) parseOrientation(orientRaw) else clip.orientation,
-                                fullBodyAnimationId = fbId ?: clip.fullBodyAnimationId
+                                fullBodyAnimationId = nextFbId,
+                                handPose = resolvedFb?.defaultHandPose ?: clip.handPose
                             )
                             sc.copy(clips = sc.clips.toMutableList().apply { this[idx] = updated })
                         }
@@ -478,6 +503,7 @@ object FrameCraftPythonEngine {
                                     orientation = requestedOrient,
                                     flipHorizontal = if (requestedOrient == CharacterOrientation.FRONT || requestedOrient == CharacterOrientation.BACK) false else clip.flipHorizontal,
                                     animationPresetType = AnimationPresetType.TALKING,
+                                    fullBodyAnimationId = null,
                                     facialExpression = expr,
                                     speakingMode = CharacterSpeakingMode.AUTO_LIP_SYNC,
                                     keyframes = listOf(focusTf.copy(frame = 0)),
@@ -555,7 +581,10 @@ object FrameCraftPythonEngine {
                     val startS = op.num("start", 0f).coerceAtLeast(0f)
                     val durS = op.num("duration", 2.0f).coerceIn(0.2f, 60f)
                     val orientRaw = op.str("orientation")
-                    val preset = parsePreset(op.str("preset", "WALK"))
+                    val presetRaw = op.str("preset", "WALK")
+                    val resolvedFb = resolveFullBodyForPython(presetRaw)
+                    val preset = resolvedFb?.fallbackPreset ?: parsePreset(presetRaw)
+                    val walkFbId = resolvedFb?.id
 
                     updateActiveScene { sc ->
                         val walkStartGlobal = secToFrame(startS)
@@ -575,7 +604,7 @@ object FrameCraftPythonEngine {
                             val resolvedFlip = if (abs(toX - sampledStart.x) > 0.01f) walkingLeft else clip.flipHorizontal
 
                             val needsBeatSplit = walkStartGlobal > clip.startFrame &&
-                                (resolvedOrient != clip.orientation || preset != clip.animationPresetType || resolvedFlip != clip.flipHorizontal)
+                                (resolvedOrient != clip.orientation || preset != clip.animationPresetType || walkFbId != clip.fullBodyAnimationId || resolvedFlip != clip.flipHorizontal)
 
                             val clipsMut = sc.clips.toMutableList()
                             if (needsBeatSplit) {
@@ -593,6 +622,7 @@ object FrameCraftPythonEngine {
                                     orientation = resolvedOrient,
                                     flipHorizontal = resolvedFlip,
                                     animationPresetType = preset,
+                                    fullBodyAnimationId = walkFbId,
                                     speakingMode = CharacterSpeakingMode.AUTO_LIP_SYNC,
                                     keyframes = listOf(kfStart, kfEnd),
                                     simultaneousTracks = emptyList()
@@ -608,6 +638,7 @@ object FrameCraftPythonEngine {
                                     orientation = resolvedOrient,
                                     flipHorizontal = resolvedFlip,
                                     animationPresetType = preset,
+                                    fullBodyAnimationId = walkFbId,
                                     durationFrames = max(clip.durationFrames, localEnd + 1),
                                     keyframes = mergedKfs
                                 )
@@ -1505,9 +1536,37 @@ object FrameCraftPythonEngine {
         else -> CharacterOrientation.FRONT
     }
 
+    private fun isExactLegacyPreset(raw: String): Boolean {
+        val norm = raw.trim().uppercase().replace(" ", "_")
+        return AnimationPresetType.entries.any { it.name == norm }
+    }
+
+    /**
+     * Dynamically resolves ANY animation in [FullBodyAnimationCatalog] by ID (`fb_cricket_batting`),
+     * slug (`cricket_batting`), or human name (`Cricket Batting`, `Old Man Walk`, `Sitting Talking`)
+     * while preserving exact basic enum names (`WALK`, `IDLE`, `TALKING`, etc.) as clean presets.
+     */
+    private fun resolveFullBodyForPython(
+        rawPreset: String,
+        explicitFullBodyId: String = ""
+    ): FullBodyAnimationDef? {
+        if (explicitFullBodyId.isNotBlank()) {
+            return FullBodyAnimationCatalog.resolveByIdOrName(explicitFullBodyId)
+        }
+        val trimmed = rawPreset.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("fb_", ignoreCase = true)) {
+            return FullBodyAnimationCatalog.resolveByIdOrName(trimmed)
+        }
+        if (isExactLegacyPreset(trimmed)) return null
+        return FullBodyAnimationCatalog.resolveByIdOrName(trimmed)
+    }
+
     private fun parsePreset(raw: String): AnimationPresetType {
         val norm = raw.trim().uppercase().replace(" ", "_")
-        return AnimationPresetType.entries.firstOrNull { it.name == norm } ?: AnimationPresetType.IDLE
+        return AnimationPresetType.entries.firstOrNull { it.name == norm }
+            ?: FullBodyAnimationCatalog.resolveByIdOrName(raw)?.fallbackPreset
+            ?: AnimationPresetType.IDLE
     }
 
     private fun parseExpression(raw: String): FacialExpression {

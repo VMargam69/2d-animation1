@@ -417,6 +417,135 @@ object CharacterAngleSystem {
     }
 
     /**
+     * Orientation-aware leg kinematics for walking, jogging, running, sprinting, sneaking, and prop-walks.
+     *
+     * Provides both planar joint angles (`leftLegDeg`, `rightLegDeg`, `leftKneeDeg`, `rightKneeDeg`) and
+     * 2D perspective foreshortening channels (`*ThighScaleY`, `*ShinScaleY`, `*HipLiftY`, `*DepthBias`)
+     * so `FRONT` and `BACK` locomotion renders natural vertical knee-lift & foot-step depth instead of
+     * sideways broken knees or wide X-scissor swings.
+     */
+    data class LocomotionLegPose(
+        val leftLegDeg: Float,
+        val rightLegDeg: Float,
+        val leftKneeDeg: Float,
+        val rightKneeDeg: Float,
+        val leftThighScaleY: Float = 1f,
+        val rightThighScaleY: Float = 1f,
+        val leftShinScaleY: Float = 1f,
+        val rightShinScaleY: Float = 1f,
+        val leftHipLiftY: Float = 0f,
+        val rightHipLiftY: Float = 0f,
+        val leftDepthBias: Float = 0f,
+        val rightDepthBias: Float = 0f
+    )
+
+    /**
+     * Computes anatomically accurate, orientation-aware locomotion leg & knee kinematics across all 5 views:
+     * - `SIDE` (90°, facing +X): full sagittal thigh stride (`-stride * strideAmp`) + backward knee flexion (`+deg`).
+     * - `THREE_QUARTER_FRONT` (45°, facing +X): 0.78x diagonal thigh stride + 0.94x backward knee flexion (`+deg`).
+     * - `THREE_QUARTER_BACK` (135°, facing -X): mirrored sagittal thigh stride (`+stride * strideAmp * 0.78`)
+     *   and backward knee flexion toward +X (`-deg`) so knees NEVER hyperextend forward like a flamingo.
+     * - `FRONT` (0°) & `BACK` (180°): zero sideways knee breaking and zero X-scissor leg crossing!
+     *   Instead drives authentic 2D perspective foreshortening (thigh/shin Y-compression during knee lift,
+     *   pelvic hip lift, subtle anatomical outward tracking, and alternating Z-depth bias).
+     */
+    fun computeLocomotionLegPose(
+        orientation: CharacterOrientation,
+        rad: Float,
+        strideAmp: Float,
+        kneeLift: Float,
+        crouchOffsetY: Float = 0f
+    ): LocomotionLegPose {
+        val stride = kotlin.math.sin(rad)
+        val swL = kotlin.math.max(0f, kotlin.math.cos(rad))
+        val swR = kotlin.math.max(0f, -kotlin.math.cos(rad))
+        val toeOffL = kotlin.math.max(0f, -kotlin.math.sin(rad - 0.55f)) * 8.5f
+        val toeOffR = kotlin.math.max(0f, kotlin.math.sin(rad - 0.55f)) * 8.5f
+        val rawKneeL = swL * kneeLift + toeOffL + 3f
+        val rawKneeR = swR * kneeLift + toeOffR + 3f
+
+        return when (orientation) {
+            CharacterOrientation.SIDE -> LocomotionLegPose(
+                leftLegDeg = -stride * strideAmp,
+                rightLegDeg = stride * strideAmp,
+                leftKneeDeg = rawKneeL,
+                rightKneeDeg = rawKneeR
+            )
+
+            CharacterOrientation.THREE_QUARTER_FRONT -> LocomotionLegPose(
+                leftLegDeg = -stride * strideAmp * 0.78f,
+                rightLegDeg = stride * strideAmp * 0.78f,
+                leftKneeDeg = rawKneeL * 0.94f,
+                rightKneeDeg = rawKneeR * 0.94f
+            )
+
+            CharacterOrientation.THREE_QUARTER_BACK -> LocomotionLegPose(
+                leftLegDeg = stride * strideAmp * 0.78f,
+                rightLegDeg = -stride * strideAmp * 0.78f,
+                leftKneeDeg = -rawKneeL * 0.94f,
+                rightKneeDeg = -rawKneeR * 0.94f
+            )
+
+            CharacterOrientation.FRONT,
+            CharacterOrientation.BACK -> {
+                val strideFactor = (strideAmp / 32f).coerceIn(0.45f, 1.55f)
+                val kneeFactor = (kneeLift / 34f).coerceIn(0.45f, 1.55f)
+                val crouchCompress = (crouchOffsetY.coerceAtLeast(0f) / 18f).coerceIn(0f, 0.22f)
+
+                val stanceOut = (2.6f + 0.95f * strideFactor + crouchCompress * 5f).coerceIn(2.4f, 5.8f)
+                val forwardL = kotlin.math.max(0f, stride)
+                val backL = kotlin.math.max(0f, -stride)
+                val forwardR = kotlin.math.max(0f, -stride)
+                val backR = kotlin.math.max(0f, stride)
+                val toeNormL = toeOffL / 8.5f
+                val toeNormR = toeOffR / 8.5f
+
+                // Keep left leg cleanly >= +1.5° (left side) and right leg <= -1.5° (right side) — zero X-scissor!
+                val leftLegDeg = (stanceOut + swL * 1.4f - backL * 1.0f).coerceIn(1.5f, 7.5f)
+                val rightLegDeg = (-stanceOut - swR * 1.4f + backR * 1.0f).coerceIn(-7.5f, -1.5f)
+
+                // Tiny symmetrical knee-tracking compensation (<= 3.5°) so shins stay vertical, NEVER bent sideways!
+                val leftKneeDeg = -(swL * 2.2f + crouchCompress * 4.5f).coerceIn(0f, 3.8f)
+                val rightKneeDeg = (swR * 2.2f + crouchCompress * 4.5f).coerceIn(0f, 3.8f)
+
+                // 2D perspective foreshortening: lifting knee points toward camera -> thigh & shin compress vertically
+                val leftThighScaleY = (1.0f - crouchCompress * 0.65f - swL * 0.24f * kneeFactor - backL * 0.08f * strideFactor + forwardL * 0.03f)
+                    .coerceIn(0.58f, 1.05f)
+                val rightThighScaleY = (1.0f - crouchCompress * 0.65f - swR * 0.24f * kneeFactor - backR * 0.08f * strideFactor + forwardR * 0.03f)
+                    .coerceIn(0.58f, 1.05f)
+                val leftShinScaleY = (1.0f - crouchCompress * 0.30f - swL * 0.14f * kneeFactor - toeNormL * 0.10f * strideFactor)
+                    .coerceIn(0.68f, 1.04f)
+                val rightShinScaleY = (1.0f - crouchCompress * 0.30f - swR * 0.14f * kneeFactor - toeNormR * 0.10f * strideFactor)
+                    .coerceIn(0.68f, 1.04f)
+
+                // Subtle pelvic lift raises the passing foot cleanly off the ground plane
+                val leftHipLiftY = -(swL * 4.8f * kneeFactor + toeNormL * 2.2f * strideFactor).coerceIn(0f, 11f)
+                val rightHipLiftY = -(swR * 4.8f * kneeFactor + toeNormR * 2.2f * strideFactor).coerceIn(0f, 11f)
+
+                // Z-depth bias (+ closer to viewer / drawn on top, - farther / subtly shaded behind)
+                val depthSign = if (orientation == CharacterOrientation.FRONT) 1f else -1f
+                val leftDepthBias = depthSign * (stride * 0.72f + swL * 0.28f)
+                val rightDepthBias = depthSign * (-stride * 0.72f + swR * 0.28f)
+
+                LocomotionLegPose(
+                    leftLegDeg = leftLegDeg,
+                    rightLegDeg = rightLegDeg,
+                    leftKneeDeg = leftKneeDeg,
+                    rightKneeDeg = rightKneeDeg,
+                    leftThighScaleY = leftThighScaleY,
+                    rightThighScaleY = rightThighScaleY,
+                    leftShinScaleY = leftShinScaleY,
+                    rightShinScaleY = rightShinScaleY,
+                    leftHipLiftY = leftHipLiftY,
+                    rightHipLiftY = rightHipLiftY,
+                    leftDepthBias = leftDepthBias,
+                    rightDepthBias = rightDepthBias
+                )
+            }
+        }
+    }
+
+    /**
      * Subtle shoulder follow-through translation when the upper arm swings forward/backward,
      * keeping the shoulder joint organically anchored to the torso without detaching.
      */

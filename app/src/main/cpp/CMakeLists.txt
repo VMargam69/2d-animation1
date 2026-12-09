@@ -6,7 +6,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Compile PocketPy v2.1.6 (MIT License) with watchdog enabled & OS/filesystem disabled for sandbox safety
+# Compile PocketPy v2.2.0 (MIT License) with watchdog enabled & OS/filesystem disabled for sandbox safety
 add_library(pocketpy_core STATIC
     pocketpy/pocketpy.c
 )

@@ -4,7 +4,7 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
 /**
- * Strongly-typed JNI bridge to the embedded C++ PocketPy v2.1.6 (MIT) engine (`libframecraft_py.so`).
+ * Strongly-typed JNI bridge to the embedded C++ PocketPy v2.2.0 (MIT) engine (`libframecraft_py.so`).
  *
  * Maintains strict 4-way synchronization with:
  *  - `app/src/main/cpp/pocketpy_jni.cpp`
@@ -49,7 +49,7 @@ object NativePythonBridge {
 
     data class PythonExecutionResult(
         val ok: Boolean = false,
-        val engine: String = "PocketPy 2.1.6",
+        val engine: String = "PocketPy 2.2.0",
         val opCount: Int = 0,
         val budgetExceeded: Boolean = false,
         val stdout: String = "",
@@ -78,6 +78,9 @@ object NativePythonBridge {
     @Volatile
     internal var testExecutorOverride: ((script: String, summary: String, charsCsv: String) -> String)? = null
 
+    @Volatile
+    internal var lastAnimationsCatalogCsvForTest: String = ""
+
     init {
         try {
             System.loadLibrary("framecraft_py")
@@ -93,14 +96,15 @@ object NativePythonBridge {
     private external fun nativeExecuteScript(
         script: String,
         sceneSummary: String,
-        characterListCsv: String
+        characterListCsv: String,
+        animationsCatalogCsv: String
     ): String
 
     fun engineVersion(): String =
         if (isNativeLoaded) {
-            runCatching { nativeGetVersion() }.getOrDefault("PocketPy 2.1.6 (MIT)")
+            runCatching { nativeGetVersion() }.getOrDefault("PocketPy 2.2.0 (MIT)")
         } else {
-            "PocketPy 2.1.6 (NDK)"
+            "PocketPy 2.2.0 (NDK)"
         }
 
     fun nativeBoundCommandCount(): Int =
@@ -131,12 +135,13 @@ object NativePythonBridge {
     }
 
     /**
-     * Executes [rawScript] inside PocketPy v2.1.6 (MIT) with 3s watchdog & 500-op sandbox budget.
+     * Executes [rawScript] inside PocketPy v2.2.0 (MIT) with 3s watchdog & 500-op sandbox budget.
      */
     fun execute(
         rawScript: String,
         sceneSummary: String = "",
-        characterListCsv: String = ""
+        characterListCsv: String = "",
+        animationsCatalogCsv: String = FpyApiRegistry.buildAnimationCatalogCsv()
     ): PythonExecutionResult {
         val cleaned = sanitizePythonInput(rawScript)
         if (cleaned.isBlank()) {
@@ -146,12 +151,14 @@ object NativePythonBridge {
                 error = "Script is empty. Write or paste a Python `fpy` script first."
             )
         }
+        val compatScript = PythonSyntaxCompatRewriter.rewriteNestedTupleForLoops(cleaned)
+        lastAnimationsCatalogCsvForTest = animationsCatalogCsv
 
         val rawJson = try {
             val override = testExecutorOverride
             when {
-                override != null -> override(cleaned, sceneSummary, characterListCsv)
-                isNativeLoaded -> nativeExecuteScript(cleaned, sceneSummary, characterListCsv)
+                override != null -> override(compatScript, sceneSummary, characterListCsv)
+                isNativeLoaded -> nativeExecuteScript(compatScript, sceneSummary, characterListCsv, animationsCatalogCsv)
                 else -> return PythonExecutionResult(
                     ok = false,
                     engine = engineVersion(),

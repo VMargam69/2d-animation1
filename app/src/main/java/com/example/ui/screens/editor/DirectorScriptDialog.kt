@@ -42,12 +42,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 100% Offline 2D Python Script Studio (`fpy`) powered by PocketPy v2.1.6 (MIT) via Android NDK.
+ * 100% Offline 2D Python Script Studio (`fpy`) powered by PocketPy v2.2.0 (MIT) via Android NDK.
  *
  * - Tab 0 (`Python`): 1-Tap Pro 2D Templates, Run Mode selector, Monospace Code Editor,
  *                     Live PocketPy Dry-Run & Stdout preview, 1-Tap AI Fix Prompt, Run & 1-Tap Undo Safety.
- * - Tab 1 (`AI Prompts`): Trademark-free Dual AI Prompt Helper (`New Story` vs `Edit Current Scene`),
- *                         Live Scene Summary copy, `.py` export, and 32-command `fpy` API Cheat Sheet.
+ * - Tab 1 (`AI Skills`): Trademark-free 3 Quick Copy Prompts (`New Story`, `Edit Scene`, `Character & Acting`),
+ *                        3 Downloadable Skill `.zip` packages (with Leader-Line snapshots & 5-Angle Turnarounds),
+ *                        Live Scene Summary copy, `.py` export, and full 38-command `fpy` API Reference.
  * - Tab 2 (`History`): Last 10 offline applied Python/legacy scripts with 1-tap Load, Copy, Re-Run & Delete.
  */
 @Composable
@@ -57,6 +58,8 @@ fun DirectorScriptDialog(
     mediaAssets: List<LocalMediaAsset>,
     scriptHistory: List<DirectorScriptHistoryEntry> = emptyList(),
     canUndo: Boolean = false,
+    selectedClipId: String? = null,
+    sceneRenderer: SceneRenderer? = null,
     onUndo: () -> Unit = {},
     onRunPythonScript: (
         script: String,
@@ -75,12 +78,14 @@ fun DirectorScriptDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Python, 1 = AI Prompts, 2 = History
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Python, 1 = AI Skills, 2 = History
     var pythonCode by remember { mutableStateOf(FpyApiRegistry.proTemplates.first().code) }
     var runMode by remember { mutableStateOf(FrameCraftPythonEngine.ScriptRunMode.REPLACE_PROJECT) }
     var storyInstructions by remember { mutableStateOf("") }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var showApiCheatSheet by remember { mutableStateOf(false) }
+    var pendingSkillExportKind by remember { mutableStateOf<FrameCraftAiKnowledgeCore.SkillPackageKind?>(null) }
+    var skillExportBusy by remember { mutableStateOf(false) }
 
     val engineVersion = remember { NativePythonBridge.engineVersion() }
     val boundCmdCount = remember { FpyApiRegistry.commands.size }
@@ -138,6 +143,43 @@ fun DirectorScriptDialog(
         if (uri != null && pythonCode.isNotBlank()) {
             onExportBlueprintToSaf(uri, pythonCode)
             statusBanner = "Saved .py script successfully."
+        }
+    }
+
+    val saveSkillZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        val kind = pendingSkillExportKind
+        pendingSkillExportKind = null
+        if (uri != null && kind != null) {
+            skillExportBusy = true
+            statusBanner = "Packaging ${kind.displayTitle}..."
+            scope.launch {
+                val res = withContext(Dispatchers.Default) {
+                    SkillPackageExporter.exportSkillZipToSafUri(
+                        context = context,
+                        uri = uri,
+                        kind = kind,
+                        project = project,
+                        characters = characters,
+                        mediaAssets = mediaAssets,
+                        userInstructions = storyInstructions,
+                        selectedClipId = selectedClipId,
+                        sceneRenderer = sceneRenderer
+                    )
+                }
+                skillExportBusy = false
+                statusBanner = res.fold(
+                    onSuccess = { sum ->
+                        val kb = (sum.totalBytes / 1024).coerceAtLeast(1)
+                        val snapNote = if (sum.snapshotCount > 0) " • ${sum.snapshotCount} callout views" else ""
+                        "Saved ${sum.fileName} ($kb KB • ${sum.entryCount} files$snapNote)"
+                    },
+                    onFailure = { err ->
+                        "Skill ZIP export failed: ${err.message ?: "unknown error"}"
+                    }
+                )
+            }
         }
     }
 
@@ -237,7 +279,7 @@ fun DirectorScriptDialog(
                         onClick = { activeTab = 0 }
                     )
                     ScriptStudioTabPill(
-                        label = "AI Prompts",
+                        label = "AI Skills",
                         icon = Icons.Rounded.AutoAwesome,
                         selected = activeTab == 1,
                         modifier = Modifier
@@ -336,6 +378,7 @@ fun DirectorScriptDialog(
                             mediaAssets = mediaAssets,
                             storyInstructions = storyInstructions,
                             showApiCheatSheet = showApiCheatSheet,
+                            skillExportBusy = skillExportBusy,
                             onStoryInstructionsChange = { storyInstructions = it },
                             onToggleCheatSheet = { showApiCheatSheet = !showApiCheatSheet },
                             onCopyNewStoryPrompt = {
@@ -346,20 +389,38 @@ fun DirectorScriptDialog(
                                     storyInstructions = storyInstructions
                                 )
                                 copyTextToClipboard(context, "2D New Story Python Prompt", prompt)
-                                statusBanner = "Copied New Story AI Prompt! Paste in any AI chat, then paste returned Python here."
+                                statusBanner = "Copied New Story AI Prompt (${prompt.length / 1024} KB)! Paste in any AI chat."
                             },
                             onCopyEditScenePrompt = {
                                 val prompt = FpyApiRegistry.buildEditCurrentSceneAiPrompt(
                                     project = project,
                                     characters = characters,
                                     mediaAssets = mediaAssets,
-                                    editInstructions = storyInstructions
+                                    editInstructions = storyInstructions,
+                                    selectedClipId = selectedClipId
                                 )
                                 copyTextToClipboard(context, "2D Edit Current Scene Python Prompt", prompt)
-                                statusBanner = "Copied Edit Current Scene AI Prompt with live scene state!"
+                                statusBanner = "Copied Edit Current Scene AI Prompt with live telemetry!"
+                            },
+                            onCopyCharacterActingPrompt = {
+                                val prompt = FpyApiRegistry.buildCharacterActingAiPrompt(
+                                    project = project,
+                                    characters = characters,
+                                    mediaAssets = mediaAssets,
+                                    actingInstructions = storyInstructions,
+                                    selectedClipId = selectedClipId
+                                )
+                                copyTextToClipboard(context, "2D Character & Acting Python Prompt", prompt)
+                                statusBanner = "Copied Character & 5-Angle Acting AI Prompt!"
+                            },
+                            onExportSkillZip = { kind ->
+                                if (!skillExportBusy) {
+                                    pendingSkillExportKind = kind
+                                    saveSkillZipLauncher.launch(kind.zipFileName)
+                                }
                             },
                             onCopySceneSummary = {
-                                val summary = FpyApiRegistry.buildLiveSceneSummary(project, characters, mediaAssets)
+                                val summary = FpyApiRegistry.buildLiveSceneSummary(project, characters, mediaAssets, selectedClipId)
                                 copyTextToClipboard(context, "Live 2D Scene Summary", summary)
                                 statusBanner = "Copied live 2D scene summary."
                             },
@@ -745,10 +806,13 @@ private fun DualAiPromptsTabContent(
     mediaAssets: List<LocalMediaAsset>,
     storyInstructions: String,
     showApiCheatSheet: Boolean,
+    skillExportBusy: Boolean,
     onStoryInstructionsChange: (String) -> Unit,
     onToggleCheatSheet: () -> Unit,
     onCopyNewStoryPrompt: () -> Unit,
     onCopyEditScenePrompt: () -> Unit,
+    onCopyCharacterActingPrompt: () -> Unit,
+    onExportSkillZip: (FrameCraftAiKnowledgeCore.SkillPackageKind) -> Unit,
     onCopySceneSummary: () -> Unit,
     onSavePyFile: () -> Unit
 ) {
@@ -765,7 +829,7 @@ private fun DualAiPromptsTabContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             BlueprintStatChip("Stage", "${project.aspectRatioPreset.label} • ${project.fps}fps", ElectricCyan, Modifier.weight(1f))
-            BlueprintStatChip("Rigs / Clips", "${characters.size} / ${project.activeScene.clips.size}", EmeraldLayer, Modifier.weight(1f))
+            BlueprintStatChip("Anims / Rigs", "${FullBodyAnimationCatalog.allAnimations.size} / ${characters.size}", EmeraldLayer, Modifier.weight(1f))
             BlueprintStatChip("Python API", "${FpyApiRegistry.commands.size} fpy cmds", AmberKeyframe, Modifier.weight(1f))
         }
 
@@ -795,19 +859,26 @@ private fun DualAiPromptsTabContent(
                 .testTag("python_ai_story_input")
         )
 
-        // Dual AI Prompt Buttons (100% Trademark-Free)
+        // Section 1: 3 Quick Copy Prompts (<= 48 KB clipboard-safe, 100% parity with SKILL.md)
+        Text(
+            text = "Quick Copy Prompts (Self-Contained • Auto-Synced)",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = StudioTextSecondary
+        )
+
         Button(
             onClick = onCopyNewStoryPrompt,
             colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .height(48.dp)
                 .testTag("python_copy_new_story_prompt_btn")
         ) {
             Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(7.dp))
-            Text("Copy New Story AI Prompt (Python)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            Text("Copy New Story AI Prompt", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
         }
 
         Button(
@@ -816,12 +887,79 @@ private fun DualAiPromptsTabContent(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .height(48.dp)
                 .testTag("python_copy_edit_scene_prompt_btn")
         ) {
             Icon(Icons.Rounded.EditNote, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(7.dp))
             Text("Copy Edit Current Scene AI Prompt", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        }
+
+        Button(
+            onClick = onCopyCharacterActingPrompt,
+            colors = ButtonDefaults.buttonColors(containerColor = AmberKeyframe, contentColor = StudioObsidian),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("python_copy_character_acting_prompt_btn")
+        ) {
+            Icon(Icons.Rounded.AccessibilityNew, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
+            Text("Copy Character & 5-Angle Acting Prompt", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        }
+
+        // Section 2: 3 Downloadable Skill .zip Packages (Zero Storage Permission SAF)
+        Surface(
+            color = StudioObsidian,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.FolderZip, null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (skillExportBusy) "Exporting Skill Package..." else "Downloadable AI Skill Packages (.zip)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = StudioTextPrimary
+                    )
+                }
+                Text(
+                    text = "Includes full SKILL.md, PROMPT.txt, 38 fpy cmds, 200+ animations & Leader-Line scene/5-angle snapshots.",
+                    fontSize = 10.5.sp,
+                    color = StudioTextSecondary,
+                    lineHeight = 14.sp
+                )
+                FrameCraftAiKnowledgeCore.SkillPackageKind.entries.forEach { kind ->
+                    val accent = when (kind) {
+                        FrameCraftAiKnowledgeCore.SkillPackageKind.NEW_STORY -> ElectricCyan
+                        FrameCraftAiKnowledgeCore.SkillPackageKind.EDIT_SCENE -> EmeraldLayer
+                        FrameCraftAiKnowledgeCore.SkillPackageKind.CHARACTER_ACTING -> AmberKeyframe
+                    }
+                    OutlinedButton(
+                        onClick = { onExportSkillZip(kind) },
+                        enabled = !skillExportBusy,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("python_export_skill_${kind.name.lowercase()}_btn")
+                    ) {
+                        Icon(Icons.Rounded.Download, null, tint = accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(kind.shortButtonLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                    }
+                }
+            }
         }
 
         Row(
@@ -856,7 +994,7 @@ private fun DualAiPromptsTabContent(
             }
         }
 
-        // Expandable 32-Command fpy API Reference
+        // Expandable Full fpy API Reference
         Surface(
             color = StudioObsidian,
             shape = RoundedCornerShape(12.dp),

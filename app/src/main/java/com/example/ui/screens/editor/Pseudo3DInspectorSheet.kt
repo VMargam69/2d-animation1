@@ -39,7 +39,7 @@ private const val PATH_PSEUDO3D_PITCH = "pseudo3d.headPitchDeg"
 private const val PATH_PSEUDO3D_BODY_TURN = "pseudo3d.bodyTurnDeg"
 
 /**
- * CapCut-style 2.5D Live2D Character Depth Inspector.
+ * Pro Studio 2.5D Live2D Character Depth Inspector.
  * Supports 1-tap studio presets, 8 depth/rig sliders, amber timeline keyframe diamonds for
  * Head Turn (Yaw), Head Tilt (Pitch), and Body Turn, plus Auto-Drive & 5-Angle Auto-Turn toggles.
  */

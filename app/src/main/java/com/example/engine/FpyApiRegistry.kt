@@ -6,7 +6,7 @@ import com.example.model.*
  * Single Source of Truth for the 4-way synchronized FrameCraft 2D Offline Python API (`fpy`).
  *
  * Strictly synchronized with:
- *  1) `app/src/main/cpp/pocketpy_jni.cpp` (PocketPy v2.1.6 MIT native bindings)
+ *  1) `app/src/main/cpp/pocketpy_jni.cpp` (PocketPy v2.2.0 MIT native bindings)
  *  2) `NativePythonBridge.kt` (JNI bridge + JSON op parser)
  *  3) `FrameCraftPythonEngine.kt` (2D scene/timeline compiler)
  *  4) `FpyApiRegistry.kt` (this registry, Pro templates, and Dual AI Prompt builders)
@@ -270,6 +270,12 @@ object FpyApiRegistry {
             "list_characters()",
             CommandCategory.AUDIO_INSPECT,
             "Returns comma-separated character rig names available in this studio."
+        ),
+        FpyCommandSpec(
+            "list_animations",
+            "list_animations(category='', query='')",
+            CommandCategory.AUDIO_INSPECT,
+            "Returns a Python list of all studio full-body animation IDs (auto-synced with catalog; filterable by category or search query). Also available as fpy.ANIMATIONS."
         )
     )
 
@@ -409,78 +415,30 @@ fpy.talk(hero, "Look at that glowing lantern!", start=1.2, duration=3.2, express
     fun buildLiveSceneSummary(
         project: ProjectDocument,
         characters: List<CharacterRigDefinition>,
-        mediaAssets: List<LocalMediaAsset>
-    ): String {
-        val sb = StringBuilder()
-        sb.appendLine("PROJECT: \"${project.name}\" | Ratio=${project.aspectRatioPreset.label} (${project.width}x${project.height}) | FPS=${project.fps} | Scenes=${project.scenes.size}")
-        val scene = project.activeScene
-        val durSec = scene.durationFrames.toFloat() / project.fps.coerceAtLeast(1)
-        sb.appendLine("ACTIVE_SCENE[${project.activeSceneIndex}]: \"${scene.name}\" | duration=${"%.2f".format(durSec)}s (${scene.durationFrames}f) | bg=${scene.backgroundColorHex} | chroma=${scene.chromaKeyMode.name}")
-        if (scene.vfxConfig.worldConfig.isActive) {
-            val wc = scene.vfxConfig.worldConfig
-            val wa = wc.animation
-            sb.appendLine(
-                "WORLD_2D: biome=${wc.biome.name}, time=${"%.1f".format(wc.timeOfDayHours)}h, seed=${wc.seed}, " +
-                    "scroll=${wa.scrollMode.name}(${"%.2f".format(wa.scrollSpeed)}), motion=${"%.1f".format(wa.motionSpeed)}x, " +
-                    "timelapse=${wa.timelapseEnabled}->${"%.1f".format(wa.timelapseEndHour)}h, drift_zoom=${"%.2f".format(wa.driftZoomAmount)}"
-            )
-        }
-        if (scene.vfxConfig.hasActiveVfx) {
-            sb.appendLine("VFX: particles=${scene.vfxConfig.particleType.name}, mood=${scene.vfxConfig.lightingMood.name}, weather=${scene.vfxConfig.weatherConfig.style.name}")
-        }
-        sb.appendLine("AVAILABLE_RIGS (${characters.size}): " + characters.take(24).joinToString(", ") { "${it.name}[id=${it.id}]" })
-        if (mediaAssets.isNotEmpty()) {
-            sb.appendLine("LOCAL_MEDIA (${mediaAssets.size}): " + mediaAssets.take(16).joinToString(", ") { "${it.name}(${it.type.name},id=${it.id})" })
-        }
-        sb.appendLine("CLIPS (${scene.clips.size}):")
-        scene.clips.forEach { clip ->
-            val kf = clip.keyframes.firstOrNull()
-            val startS = clip.startFrame.toFloat() / project.fps.coerceAtLeast(1)
-            val durS = clip.durationFrames.toFloat() / project.fps.coerceAtLeast(1)
-            val activeSockets = PropSocketAssetCache.resolveEditableProps(clip)
-                .filter { it.isActiveProp }
-                .joinToString(",") { "${it.socket.name}=${it.propType.name}" }
-            val socketSuffix = if (activeSockets.isNotBlank()) ", props=[$activeSockets]" else ""
-            sb.appendLine(
-                "  - \"${clip.name}\" [t=${"%.1f".format(startS)}s..${"%.1f".format(startS + durS)}s, " +
-                    "pos=(${"%.2f".format(kf?.x ?: 0.5f)},${"%.2f".format(kf?.y ?: 0.65f)}), " +
-                    "scale=${"%.2f".format(kf?.scaleX ?: 1f)}, orient=${clip.orientation.name}, " +
-                    "preset=${clip.animationPresetType.name}, expr=${clip.facialExpression.name}, kfs=${clip.keyframes.size}$socketSuffix]"
-            )
-        }
-        if (scene.cameraBoxes.isNotEmpty() || scene.cameraKeyframes.isNotEmpty()) {
-            sb.appendLine("CAMERA: boxes=${scene.cameraBoxes.size}, keyframes=${scene.cameraKeyframes.size}")
-        }
-        return sb.toString().trim()
-    }
+        mediaAssets: List<LocalMediaAsset>,
+        selectedClipId: String? = null
+    ): String = FrameCraftAiKnowledgeCore.buildSceneTelemetryBlock(
+        project = project,
+        characters = characters,
+        mediaAssets = mediaAssets,
+        selectedClipId = selectedClipId,
+        groupLargeAssemblies = true
+    )
 
     fun buildCharacterCsv(characters: List<CharacterRigDefinition>): String =
         characters.joinToString(",") { it.name }
 
-    private fun buildCompactApiReference(): String = buildString {
-        appendLine("AVAILABLE `fpy` COMMANDS (PocketPy v2.1.6 Offline Python 3 Sandbox, max $MAX_SANDBOX_OPS ops):")
-        CommandCategory.entries.forEach { cat ->
-            appendLine("# ${cat.displayName}")
-            commands.filter { it.category == cat }.forEach { spec ->
-                appendLine("- fpy.${spec.signature}  # ${spec.summary}")
-            }
+    /**
+     * Dynamically serializes EVERY animation in [FullBodyAnimationCatalog.allAnimations] as
+     * `id|name|category|tags` lines for PocketPy (`fpy.list_animations()` and `fpy.ANIMATIONS`).
+     * Any future animation added to [FullBodyAnimationCatalog] auto-syncs into Python with zero edits!
+     */
+    fun buildAnimationCatalogCsv(): String =
+        FullBodyAnimationCatalog.allAnimations.joinToString("\n") { def ->
+            val safeName = def.name.replace('|', ' ').replace('\n', ' ')
+            val safeTags = def.tags.replace('|', ' ').replace('\n', ' ')
+            "${def.id}|$safeName|${def.category.name}|$safeTags"
         }
-        appendLine()
-        appendLine("VALID ENUMS:")
-        appendLine("- orientation: FRONT, THREE_QUARTER_FRONT, SIDE, THREE_QUARTER_BACK, BACK")
-        appendLine("- preset: IDLE, IDLE_HAPPY, WALK, JOGGING, RUNNING, SITTING, STANDING, TALKING, WAVING, JUMPING, DANCING, FIGHTING, FLYING, CRYING, CELEBRATING, FALLING, SLEEPING")
-        appendLine("- expression: AUTO, NEUTRAL, HAPPY, ANGRY, SAD, SHOCKED, LAUGHING, TALKING, SLEEPING")
-        appendLine("- camera_shot: WIDE, MEDIUM, CLOSE_UP, EXTREME_CLOSE_UP, OVER_THE_SHOULDER, SLOW_PUSH_IN, WHIP_PAN, DUTCH_TILT, CAMERA_SHAKE")
-        appendLine("- world biome: NONE, VILLAGE_COURTYARD, FOREST_RIVER, MOUNTAIN_DAWN, CITY_NIGHT, TEMPLE_FESTIVAL, DESERT_DUNES")
-        appendLine("- world scroll: NONE, SCROLL_LEFT, SCROLL_RIGHT")
-        appendLine("- weather: NONE, RAIN, FOG, FALLING_LEAVES, FIRE_SPARKS, SMOKE, DUST_MOTES, SNOW")
-        appendLine("- vfx style: NONE, RAIN, SNOW, FIREFLIES, PETALS, SPARKLES, CONFETTI, EMBERS")
-        appendLine("- color_grade: NONE, GOLDEN_HOUR, MIDNIGHT_BLUE, NOIR_DRAMATIC, NEON_CYBER, WARM_CINEMA")
-        appendLine("- prop_type: NONE, SWORD, SHIELD, CROWN, SUNGLASSES, BACKPACK, GUITAR, WINGS, LANTERN, UMBRELLA, MICROPHONE, MAGIC_WAND, BOOK, FLOWER, COFFEE_MUG, SMARTPHONE")
-        appendLine("- socket: RIGHT_HAND, LEFT_HAND, HEAD, FACE, BACK, WAIST")
-        appendLine("- bubble_style: SPEECH, THOUGHT, SHOUT, SUBTITLE, NONE")
-        appendLine("- easing: LINEAR, EASE_IN, EASE_OUT, EASE_IN_OUT, BOUNCE")
-    }
 
     /**
      * Trademark-free AI Prompt Builder for generating a BRAND-NEW 2D animated story in Python (`fpy`).
@@ -490,31 +448,13 @@ fpy.talk(hero, "Look at that glowing lantern!", start=1.2, duration=3.2, express
         characters: List<CharacterRigDefinition>,
         mediaAssets: List<LocalMediaAsset>,
         storyInstructions: String
-    ): String {
-        val storyBlock = storyInstructions.trim().ifBlank {
-            "Create a lively 8-second 2D animated short story with 2 expressive characters, natural dialogue, smooth camera cuts, and atmospheric lighting."
-        }
-        return buildString {
-            appendLine("You are a 2D Animation Director writing an offline Python 3 script for a native 2D Animation Studio.")
-            appendLine("Output ONLY a clean, runnable Python script starting with `import fpy` inside a single ```python code block (no extra prose).")
-            appendLine()
-            appendLine("RULES:")
-            appendLine("1. Use ONLY `import fpy` and standard `math` / `random` (no external libraries or file I/O).")
-            appendLine("2. Normalized stage coordinates: x=0.0 (left) to 1.0 (right), y=0.0 (top) to 1.0 (bottom). Ground level for characters is around y=0.65..0.72.")
-            appendLine("3. Use Python loops, variables, and `fpy.talk(...)` / `fpy.walk_to(...)` / `fpy.add_camera_shot(...)` cleanly. Stay under $MAX_SANDBOX_OPS fpy calls.")
-            appendLine("4. Preserve Unicode Odia/Hindi/English dialogue text accurately inside `fpy.talk(...)` or `fpy.add_text(...)`.")
-            appendLine("5. Match character names to available rigs when possible:")
-            appendLine("   Available Rigs: ${characters.take(18).joinToString(", ") { it.name }.ifBlank { "Hero, Friend" }}")
-            if (mediaAssets.isNotEmpty()) {
-                appendLine("   Local Media Assets: ${mediaAssets.take(12).joinToString(", ") { "${it.name}[id=${it.id}]" }}")
-            }
-            appendLine()
-            append(buildCompactApiReference())
-            appendLine()
-            appendLine("STORY BRIEF:")
-            appendLine(storyBlock)
-        }
-    }
+    ): String = FrameCraftAiKnowledgeCore.buildQuickCopyPrompt(
+        kind = FrameCraftAiKnowledgeCore.SkillPackageKind.NEW_STORY,
+        project = project,
+        characters = characters,
+        mediaAssets = mediaAssets,
+        userInstructions = storyInstructions
+    )
 
     /**
      * Trademark-free AI Prompt Builder for EDITING / ENHANCING the CURRENT active 2D scene in Python (`fpy`).
@@ -523,42 +463,46 @@ fpy.talk(hero, "Look at that glowing lantern!", start=1.2, duration=3.2, express
         project: ProjectDocument,
         characters: List<CharacterRigDefinition>,
         mediaAssets: List<LocalMediaAsset>,
-        editInstructions: String
-    ): String {
-        val request = editInstructions.trim().ifBlank {
-            "Enhance the current scene with smoother character acting, expressive talking dialogue, dynamic camera close-ups, and subtle atmosphere."
-        }
-        return buildString {
-            appendLine("You are a 2D Animation Director editing an EXISTING scene in an offline 2D Animation Studio via Python (`fpy`).")
-            appendLine("Output ONLY a runnable Python script starting with `import fpy` inside a single ```python code block.")
-            appendLine()
-            appendLine("CURRENT LIVE SCENE STATE:")
-            appendLine(buildLiveSceneSummary(project, characters, mediaAssets))
-            appendLine()
-            appendLine("EDITING RULES:")
-            appendLine("1. Refer to existing clips by their EXACT name (e.g. `fpy.talk(\"Aarav\", ...)`, `fpy.walk_to(\"Hero\", ...)`, `fpy.add_keyframe(...)`, `fpy.set_weather(...)`).")
-            appendLine("2. Do NOT call `fpy.add_scene(...)` unless the user explicitly asks to add a brand-new scene; modify the current active scene directly.")
-            appendLine("3. You may inspect `fpy.get_scene_summary()` or `fpy.list_characters()` inside the script if needed.")
-            appendLine("4. Stay strictly under $MAX_SANDBOX_OPS fpy calls and use ONLY `fpy` and `math`/`random`.")
-            appendLine()
-            append(buildCompactApiReference())
-            appendLine()
-            appendLine("REQUESTED EDITS:")
-            appendLine(request)
-        }
-    }
+        editInstructions: String,
+        selectedClipId: String? = null
+    ): String = FrameCraftAiKnowledgeCore.buildQuickCopyPrompt(
+        kind = FrameCraftAiKnowledgeCore.SkillPackageKind.EDIT_SCENE,
+        project = project,
+        characters = characters,
+        mediaAssets = mediaAssets,
+        userInstructions = editInstructions,
+        selectedClipId = selectedClipId
+    )
+
+    /**
+     * Trademark-free AI Prompt Builder for CHARACTER & 5-ANGLE ACTING in Python (`fpy`).
+     */
+    fun buildCharacterActingAiPrompt(
+        project: ProjectDocument,
+        characters: List<CharacterRigDefinition>,
+        mediaAssets: List<LocalMediaAsset>,
+        actingInstructions: String,
+        selectedClipId: String? = null
+    ): String = FrameCraftAiKnowledgeCore.buildQuickCopyPrompt(
+        kind = FrameCraftAiKnowledgeCore.SkillPackageKind.CHARACTER_ACTING,
+        project = project,
+        characters = characters,
+        mediaAssets = mediaAssets,
+        userInstructions = actingInstructions,
+        selectedClipId = selectedClipId
+    )
 
     /**
      * 1-Tap AI Error Fix Prompt whenever PocketPy reports a syntax/runtime traceback.
      */
     fun buildFixErrorAiPrompt(script: String, errorMsg: String): String = buildString {
-        appendLine("Fix the following Python (`fpy`) 2D animation script so it runs cleanly in PocketPy v2.1.6.")
+        appendLine("Fix the following Python (`fpy`) 2D animation script so it runs cleanly in ${NativePythonBridge.engineVersion()}.")
         appendLine("Return ONLY the corrected Python script inside a single ```python code block.")
         appendLine()
         appendLine("ERROR TRACEBACK:")
         appendLine(errorMsg)
         appendLine()
-        append(buildCompactApiReference())
+        appendLine(FrameCraftAiKnowledgeCore.buildFullApiReferenceMarkdown())
         appendLine()
         appendLine("BROKEN SCRIPT:")
         appendLine("```python")

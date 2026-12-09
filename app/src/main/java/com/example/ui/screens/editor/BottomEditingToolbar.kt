@@ -68,7 +68,7 @@ private data class DockToolAction(
 )
 
 /**
- * CapCut Pro-style Flat Hierarchical Contextual Bottom Dock (strictly ZERO AI tools):
+ * Pro NLE-style Flat Hierarchical Contextual Bottom Dock (strictly ZERO AI tools):
  * - Sleek flat elevated surface (#141923) with crisp 22dp icons and 1-word 10.5sp labels (no boxed cards).
  * - Level 1 (nothing selected): Add | Camera | Draw | Audio | Scenes | Canvas.
  * - Level 2 (clip/character selected): smoothly swaps in contextual groups with a pinned '<' back button.

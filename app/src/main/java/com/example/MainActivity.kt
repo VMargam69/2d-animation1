@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -161,25 +162,27 @@ fun FrameCraftApp(
 
     when (currentRoute) {
         is HashRoute.ProjectDashboard -> {
-            ProjectsHomeScreen(
-                projects = state.projects,
-                hasRecoverableProject = state.hasLastRecoverableProject,
-                onCreateProject = { name, tplId -> viewModel.createNewProject(name, tplId) },
-                onOpenProject = { id -> viewModel.openProject(id) },
-                onRecoverLastProject = { viewModel.recoverLastProject() },
-                onRenameProject = { id, newName -> viewModel.renameProject(id, newName) },
-                onDuplicateProject = { id -> viewModel.duplicateProject(id) },
-                onDeleteProject = { id -> viewModel.deleteProject(id) },
-                onOpenCharacterLibrary = { viewModel.openCharacterLibrary(StudioDestination.PROJECTS_HOME) },
-                onOpenMediaLibrary = { viewModel.openMediaLibrary(StudioDestination.PROJECTS_HOME) },
-                onOpenWorkspaceSettings = { showHomeWorkspaceSettings = true }
-            )
-            if (showHomeWorkspaceSettings) {
-                StudioWorkspaceSettingsDialog(
-                    settings = workspaceSettings,
-                    onUpdateSettings = onUpdateWorkspaceSettings,
-                    onDismiss = { showHomeWorkspaceSettings = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                ProjectsHomeScreen(
+                    projects = state.projects,
+                    hasRecoverableProject = state.hasLastRecoverableProject,
+                    onCreateProject = { name, tplId -> viewModel.createNewProject(name, tplId) },
+                    onOpenProject = { id -> viewModel.openProject(id) },
+                    onRecoverLastProject = { viewModel.recoverLastProject() },
+                    onRenameProject = { id, newName -> viewModel.renameProject(id, newName) },
+                    onDuplicateProject = { id -> viewModel.duplicateProject(id) },
+                    onDeleteProject = { id -> viewModel.deleteProject(id) },
+                    onOpenCharacterLibrary = { viewModel.openCharacterLibrary(StudioDestination.PROJECTS_HOME) },
+                    onOpenMediaLibrary = { viewModel.openMediaLibrary(StudioDestination.PROJECTS_HOME) },
+                    onOpenWorkspaceSettings = { showHomeWorkspaceSettings = true }
                 )
+                if (showHomeWorkspaceSettings) {
+                    StudioWorkspaceSettingsDialog(
+                        settings = workspaceSettings,
+                        onUpdateSettings = onUpdateWorkspaceSettings,
+                        onDismiss = { showHomeWorkspaceSettings = false }
+                    )
+                }
             }
         }
 

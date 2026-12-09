@@ -56,7 +56,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Compact, high-density CapCut Pro-style Timeline Panel:
+ * Compact, high-density Pro NLE-style Timeline Panel:
  * - Single unified 42dp Transport + Scene + Keyframe strip (merges the old two-row header).
  * - Collapsible left LAYERS rail (116dp full <-> 40dp icon-only rail) to maximize track width.
  * - Deduplicated frame-scrubbing & GPU-translated playhead for lag-free interaction.

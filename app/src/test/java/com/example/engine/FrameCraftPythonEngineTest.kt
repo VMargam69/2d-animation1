@@ -39,18 +39,26 @@ class FrameCraftPythonEngineTest {
         val cppBindings = bindRegex.findAll(jniSrc).map { it.groupValues[1] }.toList()
         val cppCmdNames = cppBindings.map { it.substringBefore("(").trim() }
 
-        assertEquals("Expected 37 PocketPy py_bind entries in pocketpy_jni.cpp", 37, cppBindings.size)
+        assertEquals("Expected 38 PocketPy py_bind entries in pocketpy_jni.cpp", 38, cppBindings.size)
         assertEquals("Duplicate command detected in pocketpy_jni.cpp", cppCmdNames.size, cppCmdNames.toSet().size)
         assertEquals(
             "4-Way Sync mismatch: pocketpy_jni.cpp vs FpyApiRegistry",
             FpyApiRegistry.allCommandNames,
             cppCmdNames.toSet()
         )
+        assertTrue(
+            "nativeGetBoundCommandCount must return 38",
+            jniSrc.contains("return 38;")
+        )
+        assertTrue(
+            "Bootstrap must auto-populate fpy.ANIMATIONS = fpy.list_animations()",
+            jniSrc.contains("fpy.ANIMATIONS = fpy.list_animations()")
+        )
 
         // 2. Enforce PocketPy py_bind safety rules:
         //    - < 244 chars
         //    - ZERO [] or {} default args
-        //    - EVERY parameter has an explicit `=` default value (PocketPy v2.1.6 treats non-default
+        //    - EVERY parameter has an explicit `=` default value (PocketPy v2.2.0 treats non-default
         //      args as strictly positional-only and throws TypeError when passed as kwargs!)
         val cppParamMap = mutableMapOf<String, Set<String>>()
         for (sig in cppBindings) {
@@ -65,7 +73,7 @@ class FrameCraftPythonEngineTest {
                 val params = inner.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                 for (p in params) {
                     assertTrue(
-                        "PocketPy v2.1.6 safety violation in fpy.$fnName: parameter '$p' MUST have a default '=' so keyword calls never throw TypeError!",
+                        "PocketPy v2.2.0 safety violation in fpy.$fnName: parameter '$p' MUST have a default '=' so keyword calls never throw TypeError!",
                         p.contains("=")
                     )
                     paramNames.add(p.substringBefore("=").trim())
@@ -108,7 +116,7 @@ class FrameCraftPythonEngineTest {
 
         // 5. Verify FrameCraftPythonEngine handles every non-query command
         val engineSrc = resolveAppFile("src/main/java/com/example/engine/FrameCraftPythonEngine.kt").readText()
-        val queryOnly = setOf("get_scene_summary", "list_characters")
+        val queryOnly = setOf("get_scene_summary", "list_characters", "list_animations")
         for (cmd in FpyApiRegistry.allCommandNames - queryOnly) {
             assertTrue("FrameCraftPythonEngine missing handler for '$cmd'", engineSrc.contains("\"$cmd\" ->"))
         }
@@ -164,7 +172,7 @@ class FrameCraftPythonEngineTest {
             """
             {
               "ok": true,
-              "engine": "PocketPy 2.1.6 (Test)",
+              "engine": "PocketPy 2.2.0 (Test)",
               "opCount": 8,
               "budgetExceeded": false,
               "stdout": "Compiled 2D scene!",
@@ -316,5 +324,81 @@ class FrameCraftPythonEngineTest {
         FpyApiRegistry.proTemplates.forEach { tpl ->
             assertTrue("Template ${tpl.id} must import fpy", tpl.code.contains("import fpy"))
         }
+    }
+
+    @Test
+    fun verifyAllFullBodyAnimationsAutoSyncIntoPythonCatalogPromptsAndCompiler() {
+        val allAnims = FullBodyAnimationCatalog.allAnimations
+        assertEquals("Expected 200 full-body animations in SSOT catalog", 200, allAnims.size)
+
+        // 1. Dynamic CSV passed into PocketPy MUST contain every single animation from FullBodyAnimationCatalog
+        val csv = FpyApiRegistry.buildAnimationCatalogCsv()
+        val csvLines = csv.lines().filter { it.isNotBlank() }
+        assertEquals("Catalog CSV line count must auto-match FullBodyAnimationCatalog.allAnimations", allAnims.size, csvLines.size)
+        val csvIds = csvLines.map { it.substringBefore("|") }.toSet()
+        for (def in allAnims) {
+            assertTrue("Missing animation '${def.id}' in buildAnimationCatalogCsv()", def.id in csvIds)
+        }
+
+        // 2. Dynamic AI prompts MUST auto-inject live catalog count & all animation IDs
+        val sampleChars = listOf(CharacterRigDefinition(id = "r1", name = "Aarav", category = CharacterCategory.DESI))
+        val proj = ProjectDocument(name = "Village Cricket")
+        val newPrompt = FpyApiRegistry.buildNewStoryAiPrompt(proj, sampleChars, emptyList(), "Cricket match")
+        val editPrompt = FpyApiRegistry.buildEditCurrentSceneAiPrompt(proj, sampleChars, emptyList(), "Make Aarav sit and talk")
+        assertTrue(newPrompt.contains("FULL-BODY ANIMATIONS (${allAnims.size} auto-synced"))
+        assertTrue(newPrompt.contains("fb_cricket_batting"))
+        assertTrue(newPrompt.contains("fb_sitting_talking"))
+        assertTrue(newPrompt.contains("fb_pulling_well_rope"))
+        assertTrue(newPrompt.contains("list_animations(category='', query='')"))
+        assertTrue(editPrompt.contains("fpy.list_animations()"))
+        assertTrue(editPrompt.contains("fb_cricket_bowling"))
+
+        // 3. Compiler auto-resolves full-body animations by ID, slug, AND display name in add_character, set_action, walk_to
+        NativePythonBridge.testExecutorOverride = { _, _, _ ->
+            """
+            {
+              "ok": true,
+              "engine": "PocketPy 2.2.0 (Test)",
+              "opCount": 4,
+              "budgetExceeded": false,
+              "stdout": "",
+              "error": "",
+              "ops": [
+                {"op":"add_scene","args":{"name":"Match","duration":6.0,"bg_top":"#122038","bg_bottom":"#283D5C","bg_asset":""}},
+                {"op":"add_character","args":{"name":"Aarav","x":0.25,"y":0.68,"scale":1.0,"orientation":"SIDE","preset":"fb_cricket_batting","expression":"NEUTRAL","start":0.0,"duration":0.0,"character_id":""}},
+                {"op":"add_character","args":{"name":"Rohan","x":0.65,"y":0.68,"scale":1.0,"orientation":"FRONT","preset":"Sitting Talking","expression":"AUTO","start":0.0,"duration":0.0,"character_id":""}},
+                {"op":"walk_to","args":{"target":"Aarav","to_x":0.55,"to_y":0.68,"start":2.0,"duration":2.0,"orientation":"SIDE","preset":"Old Man Walk"}},
+                {"op":"set_action","args":{"target":"Rohan","preset":"Namaskar","expression":"AUTO","orientation":"FRONT","full_body_id":""}}
+              ]
+            }
+            """.trimIndent()
+        }
+
+        val res = FrameCraftPythonEngine.executeAndCompile(
+            context = null,
+            rawScript = "import fpy\nprint(len(fpy.ANIMATIONS))",
+            currentProject = proj,
+            existingCharacters = sampleChars,
+            existingMediaAssets = emptyList(),
+            runMode = FrameCraftPythonEngine.ScriptRunMode.REPLACE_PROJECT
+        )
+        assertTrue("Full-body Python compile must succeed: ${res.exceptionOrNull()}", res.isSuccess)
+        assertEquals(
+            "NativePythonBridge.execute must automatically receive full catalog CSV",
+            allAnims.size,
+            NativePythonBridge.lastAnimationsCatalogCsvForTest.lines().filter { it.isNotBlank() }.size
+        )
+
+        val scene = res.getOrThrow().project.activeScene
+        val aaravClips = scene.clips.filter { it.name == "Aarav" }.sortedBy { it.startFrame }
+        assertEquals(2, aaravClips.size)
+        assertEquals("fb_cricket_batting", aaravClips[0].fullBodyAnimationId)
+        assertEquals(HandPoseType.PROP_GRIP, aaravClips[0].handPose)
+        assertEquals("fb_old_man_walk", aaravClips[1].fullBodyAnimationId)
+        assertEquals(AnimationPresetType.WALK, aaravClips[1].animationPresetType)
+
+        val rohan = scene.clips.first { it.name == "Rohan" }
+        assertEquals("fb_namaskar", rohan.fullBodyAnimationId)
+        assertEquals(FacialExpression.HAPPY, rohan.facialExpression)
     }
 }

@@ -394,11 +394,13 @@ internal object HumanRigDrawer {
 
         fun drawLeftLeg() {
             val fx = limbFX.leftLeg
-            val shade = if (p3dActive) fx.brightness else profile.leftLegDepthShade
+            val baseShade = if (p3dActive) fx.brightness else profile.leftLegDepthShade
+            val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
+            val shade = if (!p3dActive && isFrontOrBack && pose.leftLegDepthBias < -0.20f) baseShade * 0.93f else baseShade
             drawAnatomicalLeg(
                 canvas = canvas,
                 ox = leftHipX,
-                oy = 20f * s,
+                oy = (20f + pose.leftLegLiftY) * s,
                 thighDeg = pose.leftLegDeg,
                 kneeDeg = pose.leftKneeDeg,
                 s = s,
@@ -411,17 +413,21 @@ internal object HumanRigDrawer {
                 interiorOutline = interiorOutline,
                 alphaInt = alphaInt,
                 limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY
+                limbScaleY = fx.scaleY,
+                thighScaleY = pose.leftThighScaleY,
+                shinScaleY = pose.leftShinScaleY
             )
         }
 
         fun drawRightLeg() {
             val fx = limbFX.rightLeg
-            val shade = if (p3dActive) fx.brightness else profile.rightLegDepthShade
+            val baseShade = if (p3dActive) fx.brightness else profile.rightLegDepthShade
+            val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
+            val shade = if (!p3dActive && isFrontOrBack && pose.rightLegDepthBias < -0.20f) baseShade * 0.93f else baseShade
             drawAnatomicalLeg(
                 canvas = canvas,
                 ox = rightHipX,
-                oy = 20f * s,
+                oy = (20f + pose.rightLegLiftY) * s,
                 thighDeg = pose.rightLegDeg,
                 kneeDeg = pose.rightKneeDeg,
                 s = s,
@@ -434,7 +440,9 @@ internal object HumanRigDrawer {
                 interiorOutline = interiorOutline,
                 alphaInt = alphaInt,
                 limbScaleX = fx.scaleX,
-                limbScaleY = fx.scaleY
+                limbScaleY = fx.scaleY,
+                thighScaleY = pose.rightThighScaleY,
+                shinScaleY = pose.rightShinScaleY
             )
         }
 
@@ -1051,7 +1059,12 @@ internal object HumanRigDrawer {
             if (armLayering.leftArmBehindTorso) drawLeftArm()
             if (armLayering.rightArmBehindTorso) drawRightArm()
             drawPelvisBridge()
-            val drawLeftLegFirst = profile.leftLegDepthShade <= profile.rightLegDepthShade
+            val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
+            val drawLeftLegFirst = if (isFrontOrBack) {
+                pose.leftLegDepthBias <= pose.rightLegDepthBias
+            } else {
+                profile.leftLegDepthShade <= profile.rightLegDepthShade
+            }
             if (drawLeftLegFirst) {
                 drawLeftLeg()
                 drawRightLeg()
@@ -2294,12 +2307,16 @@ internal object HumanRigDrawer {
         interiorOutline: Paint,
         alphaInt: Int,
         limbScaleX: Float = 1f,
-        limbScaleY: Float = 1f
+        limbScaleY: Float = 1f,
+        thighScaleY: Float = 1f,
+        shinScaleY: Float = 1f
     ) {
         val scratch = scratchLocal.get()!!
         val fill = scratch.fill
         val isDhotiStyle = costumeStyle == HumanCostumeStyle.DESI_KURTA_DHOTI ||
             costumeStyle == HumanCostumeStyle.VILLAGE_DHOTI
+        val effThighSY = thighScaleY.coerceIn(0.34f, 1.15f)
+        val effShinSY = shinScaleY.coerceIn(0.40f, 1.15f)
         canvas.save()
         canvas.translate(ox, oy)
         if (limbScaleX != 1f || limbScaleY != 1f) {
@@ -2308,7 +2325,7 @@ internal object HumanRigDrawer {
         canvas.rotate(thighDeg)
 
         // Seamless Organic Thigh Path + Rounded Hip & Knee Cloth Caps (zero alloc)
-        val thighLen = 32f * s
+        val thighLen = 32f * s * effThighSY
         val hipW = (if (isDhotiStyle) 9.8f else 7.6f) * s
         val kneeW = (if (isDhotiStyle) 6.6f else 5.6f) * s
         val thighPath = scratch.path
@@ -2356,7 +2373,7 @@ internal object HumanRigDrawer {
         // Knee pivot -> Seamless Continuous Cloth Calf (exact matching pantColor, zero robot-pipe seam!)
         canvas.translate(0f, thighLen - 2.5f * s)
         canvas.rotate(kneeDeg)
-        val calfLen = 31f * s
+        val calfLen = 31f * s * effShinSY
         val calfTopW = (if (isDhotiStyle) 6.7f else 5.6f) * s
         val ankleW = (if (isDhotiStyle) 4.4f else 4.1f) * s
         val calfClothBottom = if (isDhotiStyle) calfLen - 4.5f * s else calfLen

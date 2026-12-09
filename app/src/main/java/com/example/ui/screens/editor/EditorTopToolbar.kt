@@ -175,6 +175,28 @@ fun EditorTopToolbar(
                 )
             }
 
+            // Zen / Fullscreen Stage Preview Toggle
+            CompactTopIconAction(
+                icon = if (isZenMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                contentDescription = "Fullscreen Zen Preview",
+                tint = if (isZenMode) ElectricCyan else StudioTextSecondary,
+                enabled = true,
+                testTag = "editor_zen_mode_btn",
+                onClick = onToggleZenMode
+            )
+
+            // Direct Studio Workspace Settings shortcut on wide landscape screens
+            if (compactLandscape) {
+                CompactTopIconAction(
+                    icon = Icons.Rounded.Settings,
+                    contentDescription = "Studio Workspace Settings",
+                    tint = ElectricCyan,
+                    enabled = true,
+                    testTag = "editor_workspace_settings_btn",
+                    onClick = onOpenWorkspaceSettings
+                )
+            }
+
             // Save
             CompactTopIconAction(
                 icon = Icons.Rounded.Save,

@@ -1,5 +1,6 @@
 package com.example.ui.screens.editor
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,7 +27,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.BuiltInCatalog
 import com.example.engine.ProVideoRenderEngine
 import com.example.engine.ProceduralRigRenderer
@@ -355,302 +359,425 @@ fun OfflineExportDialog(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = {
-            if (exportState !is ExportUiState.Exporting) onDismiss()
-        },
-        containerColor = StudioPanel,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.MovieFilter, null, tint = ElectricCyan)
-                Text("Pro 4K / HD Offline Export", color = StudioTextPrimary)
-            }
-        },
-        text = {
-            Column(
+    BackHandler(enabled = exportState !is ExportUiState.Exporting, onBack = onDismiss)
+
+    Surface(
+        color = StudioObsidian,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("offline_export_fullpage_screen")
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Full-Page TopAppBar
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .background(StudioPanel)
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                when (exportState) {
-                    is ExportUiState.Exporting -> {
-                        val frac = (exportState.currentFrame.toFloat() / exportState.totalFrames.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val pct = (frac * 100).toInt()
-                        Text(
-                            "Rendering ${exportState.format.displayName} locally ($pct%)...",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = StudioTextPrimary
-                        )
-                        LinearProgressIndicator(
-                            progress = { frac },
-                            color = ElectricCyan,
-                            trackColor = StudioCard,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                        )
-                        Text(
-                            "Frame ${exportState.currentFrame} of ${exportState.totalFrames}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ElectricCyan
+                IconButton(
+                    onClick = { if (exportState !is ExportUiState.Exporting) onDismiss() },
+                    enabled = exportState !is ExportUiState.Exporting,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("export_screen_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back from Pro Export",
+                        tint = if (exportState is ExportUiState.Exporting) StudioTextMuted else StudioTextPrimary
+                    )
+                }
+                Surface(
+                    color = ElectricCyan.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.MovieFilter,
+                            contentDescription = null,
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Render Setup & 2D Pro Export",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = StudioTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${project.name} • ${project.aspectRatioPreset.label} • ${project.activeScene.chromaKeyMode.displayName}",
+                        fontSize = 11.5.sp,
+                        color = StudioTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
-                    is ExportUiState.Success -> {
-                        val out = exportState.output
-                        val sizeText = if (out.sizeBytes >= 1024L * 1024L) {
-                            String.format(Locale.US, "%.2f MB", out.sizeBytes / (1024.0 * 1024.0))
-                        } else {
-                            "${(out.sizeBytes / 1024L).coerceAtLeast(1L)} KB"
-                        }
-                        val specLine = buildString {
-                            if (out.width > 0 && out.height > 0) append("${out.width}×${out.height} • ")
-                            append("${out.fps} FPS")
-                            if (out.bitrateKbps > 0) {
-                                append(String.format(Locale.US, " • %.1f Mbps", out.bitrateKbps / 1000f))
-                            }
-                            if (out.codecLabel.isNotBlank()) {
-                                append(" • ${out.codecLabel}")
-                            }
-                            if (out.supersampleFactor > 1.05f) {
-                                append(String.format(Locale.US, " • %.2fx SSAA", out.supersampleFactor))
-                            }
-                        }
-                        Surface(
-                            color = EmeraldLayer.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, EmeraldLayer)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+            HorizontalDivider(color = StudioBorderSubtle, thickness = 1.dp)
+
+            // Scrollable Full-Page Configuration Content
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    when (exportState) {
+                        is ExportUiState.Exporting -> {
+                            val frac = (exportState.currentFrame.toFloat() / exportState.totalFrames.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val pct = (frac * 100).toInt()
+                            Surface(
+                                color = StudioPanel,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldLayer)
-                                    Text("Pro Export Verified & Saved", style = MaterialTheme.typography.titleSmall, color = EmeraldLayer)
-                                }
-                                Text("Format: ${out.format.displayName} (${out.quality.label})", style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
-                                Text(specLine, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary, fontWeight = FontWeight.SemiBold)
-                                Text("Frames: ${out.totalFrames} • Size: $sizeText", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
-                                Text("Saved to: ${out.displayPath}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-                            }
-                        }
-                    }
-
-                    is ExportUiState.Error -> {
-                        Surface(
-                            color = CoralPlayhead.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, CoralPlayhead)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("Export Failed", style = MaterialTheme.typography.titleSmall, color = CoralPlayhead)
-                                Text(exportState.message, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary)
-                            }
-                        }
-                    }
-
-                    ExportUiState.Idle -> {
-                        Text("Output Format", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ExportFormat.entries.forEach { fmt ->
-                                val selected = fmt == format
-                                Surface(
-                                    color = if (selected) ElectricCyanDim else StudioCard,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, if (selected) ElectricCyan else StudioBorderSubtle),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { format = fmt }
-                                        .testTag("export_format_${fmt.name.lowercase()}")
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(fmt.displayName, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
-                                        Text(fmt.description, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                                    Text(
+                                        "Rendering ${exportState.format.displayName} locally ($pct%)...",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = StudioTextPrimary
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { frac },
+                                        color = ElectricCyan,
+                                        trackColor = StudioCard,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                    )
+                                    Text(
+                                        "Frame ${exportState.currentFrame} of ${exportState.totalFrames}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ElectricCyan
+                                    )
+                                }
+                            }
+                        }
+
+                        is ExportUiState.Success -> {
+                            val out = exportState.output
+                            val sizeText = if (out.sizeBytes >= 1024L * 1024L) {
+                                String.format(Locale.US, "%.2f MB", out.sizeBytes / (1024.0 * 1024.0))
+                            } else {
+                                "${(out.sizeBytes / 1024L).coerceAtLeast(1L)} KB"
+                            }
+                            val specLine = buildString {
+                                if (out.width > 0 && out.height > 0) append("${out.width}×${out.height} • ")
+                                append("${out.fps} FPS")
+                                if (out.bitrateKbps > 0) {
+                                    append(String.format(Locale.US, " • %.1f Mbps", out.bitrateKbps / 1000f))
+                                }
+                                if (out.codecLabel.isNotBlank()) {
+                                    append(" • ${out.codecLabel}")
+                                }
+                                if (out.supersampleFactor > 1.05f) {
+                                    append(String.format(Locale.US, " • %.2fx SSAA", out.supersampleFactor))
+                                }
+                            }
+                            Surface(
+                                color = EmeraldLayer.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, EmeraldLayer),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(Icons.Rounded.CheckCircle, null, tint = EmeraldLayer)
+                                        Text("Pro Export Verified & Saved", style = MaterialTheme.typography.titleMedium, color = EmeraldLayer)
+                                    }
+                                    Text("Format: ${out.format.displayName} (${out.quality.label})", style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary)
+                                    Text(specLine, style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary, fontWeight = FontWeight.SemiBold)
+                                    Text("Frames: ${out.totalFrames} • Size: $sizeText", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                                    Text("Saved to: ${out.displayPath}", style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+                                }
+                            }
+                        }
+
+                        is ExportUiState.Error -> {
+                            Surface(
+                                color = CoralPlayhead.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, CoralPlayhead),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text("Export Failed", style = MaterialTheme.typography.titleMedium, color = CoralPlayhead)
+                                    Text(exportState.message, style = MaterialTheme.typography.bodyMedium, color = StudioTextPrimary)
+                                }
+                            }
+                        }
+
+                        ExportUiState.Idle -> {
+                            Text("Output Format", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ExportFormat.entries.forEach { fmt ->
+                                    val selected = fmt == format
+                                    Surface(
+                                        color = if (selected) ElectricCyanDim else StudioPanel,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) ElectricCyan else StudioBorderSubtle),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { format = fmt }
+                                            .testTag("export_format_${fmt.name.lowercase()}")
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Text(fmt.displayName, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                                            Text(fmt.description, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        Text("Resolution", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ExportResolution.entries.forEach { res ->
-                                FilterChip(
-                                    selected = resolution == res,
-                                    onClick = { resolution = res },
-                                    label = { Text(res.label) },
-                                    modifier = Modifier.testTag("export_res_${res.name.lowercase()}")
-                                )
-                            }
-                        }
-
-                        Text("Video Quality & Clarity", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ExportQuality.entries.forEach { q ->
-                                FilterChip(
-                                    selected = quality == q,
-                                    onClick = { quality = q },
-                                    label = { Text(q.label) },
-                                    modifier = Modifier.testTag("export_quality_${q.name.lowercase()}")
-                                )
-                            }
-                        }
-                        if (format != ExportFormat.GIF) {
-                            Text("Detail Sharpness (Edge-Preserving)", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                            Text("Resolution", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                ExportSharpness.entries.forEach { sh ->
+                                ExportResolution.entries.forEach { res ->
                                     FilterChip(
-                                        selected = sharpness == sh,
-                                        onClick = { sharpness = sh },
-                                        label = { Text(sh.label) },
-                                        modifier = Modifier.testTag("export_sharpness_${sh.name.lowercase()}")
+                                        selected = resolution == res,
+                                        onClick = { resolution = res },
+                                        label = { Text(res.label) },
+                                        modifier = Modifier.testTag("export_res_${res.name.lowercase()}")
                                     )
                                 }
                             }
-                        }
 
-                        if (format == ExportFormat.MP4) {
-                            Text("Video Codec", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                            Text("Video Quality & Clarity", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                ExportVideoCodec.entries.forEach { vc ->
+                                ExportQuality.entries.forEach { q ->
                                     FilterChip(
-                                        selected = codec == vc,
-                                        onClick = { codec = vc },
-                                        label = { Text(vc.label) },
-                                        modifier = Modifier.testTag("export_codec_${vc.name.lowercase()}")
+                                        selected = quality == q,
+                                        onClick = { quality = q },
+                                        label = { Text(q.label) },
+                                        modifier = Modifier.testTag("export_quality_${q.name.lowercase()}")
                                     )
                                 }
                             }
-                        }
 
-                        Surface(
-                            color = StudioCard,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, StudioBorderSubtle),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            if (format != ExportFormat.GIF) {
+                                Text("Detail Sharpness (Edge-Preserving)", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ExportSharpness.entries.forEach { sh ->
+                                        FilterChip(
+                                            selected = sharpness == sh,
+                                            onClick = { sharpness = sh },
+                                            label = { Text(sh.label) },
+                                            modifier = Modifier.testTag("export_sharpness_${sh.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (format == ExportFormat.MP4) {
+                                Text("Video Codec", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ExportVideoCodec.entries.forEach { vc ->
+                                        FilterChip(
+                                            selected = codec == vc,
+                                            onClick = { codec = vc },
+                                            label = { Text(vc.label) },
+                                            modifier = Modifier.testTag("export_codec_${vc.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = StudioPanel,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StudioBorderSubtle),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                val ssaaTag = if (renderPlan.usesSupersampling) {
-                                    String.format(
-                                        Locale.US,
-                                        "%.2fx SSAA (%d×%d → %d×%d)",
-                                        renderPlan.supersampleFactor,
-                                        renderPlan.renderWidth,
-                                        renderPlan.renderHeight,
-                                        renderPlan.outWidth,
-                                        renderPlan.outHeight
-                                    )
-                                } else {
-                                    "Native ${renderPlan.outWidth}×${renderPlan.outHeight} 32-bit"
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val ssaaTag = if (renderPlan.usesSupersampling) {
+                                        String.format(
+                                            Locale.US,
+                                            "%.2fx SSAA (%d×%d → %d×%d)",
+                                            renderPlan.supersampleFactor,
+                                            renderPlan.renderWidth,
+                                            renderPlan.renderHeight,
+                                            renderPlan.outWidth,
+                                            renderPlan.outHeight
+                                        )
+                                    } else {
+                                        "Native ${renderPlan.outWidth}×${renderPlan.outHeight} 32-bit"
+                                    }
+                                    val detailLine = if (format == ExportFormat.MP4) {
+                                        val codecTag = if (renderPlan.preferHevc) "H.265 4K HEVC" else "H.264 High"
+                                        String.format(
+                                            Locale.US,
+                                            "%d×%d • %d FPS • %.1f Mbps %s",
+                                            renderPlan.outWidth,
+                                            renderPlan.outHeight,
+                                            fps,
+                                            renderPlan.bitrateBps / 1_000_000f,
+                                            codecTag
+                                        )
+                                    } else {
+                                        "${renderPlan.outWidth}×${renderPlan.outHeight} • $fps FPS • 32-bit Full Clarity"
+                                    }
+                                    Text(detailLine, style = MaterialTheme.typography.labelLarge, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
+                                    if (format != ExportFormat.GIF) {
+                                        Text(
+                                            "$ssaaTag • ${sharpness.label}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = EmeraldLayer
+                                        )
+                                    }
+                                    Text(quality.description, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
                                 }
-                                val detailLine = if (format == ExportFormat.MP4) {
-                                    val codecTag = if (renderPlan.preferHevc) "H.265 4K HEVC" else "H.264 High"
-                                    String.format(
-                                        Locale.US,
-                                        "%d×%d • %d FPS • %.1f Mbps %s",
-                                        renderPlan.outWidth,
-                                        renderPlan.outHeight,
-                                        fps,
-                                        renderPlan.bitrateBps / 1_000_000f,
-                                        codecTag
-                                    )
-                                } else {
-                                    "${renderPlan.outWidth}×${renderPlan.outHeight} • $fps FPS • 32-bit Full Clarity"
-                                }
-                                Text(detailLine, style = MaterialTheme.typography.labelMedium, color = ElectricCyan, fontWeight = FontWeight.SemiBold)
-                                if (format != ExportFormat.GIF) {
-                                    Text(
-                                        "$ssaaTag • ${sharpness.label}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = EmeraldLayer
-                                    )
-                                }
-                                Text(quality.description, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
                             }
-                        }
 
-                        Text("Frame Rate", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(12, 24, 30, 60).forEach { r ->
-                                FilterChip(
-                                    selected = fps == r,
-                                    onClick = { fps = r },
-                                    label = { Text("$r FPS") },
-                                    modifier = Modifier.testTag("export_fps_$r")
-                                )
+                            Text("Frame Rate", style = MaterialTheme.typography.labelLarge, color = StudioTextSecondary)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(12, 24, 30, 60).forEach { r ->
+                                    FilterChip(
+                                        selected = fps == r,
+                                        onClick = { fps = r },
+                                        label = { Text("$r FPS") },
+                                        modifier = Modifier.testTag("export_fps_$r")
+                                    )
+                                }
                             }
-                        }
 
-                        val maxExportFrames = project.activeScene.durationFrames.coerceAtLeast(24).toFloat()
-                        StudioProSlider(
-                            label = "Export Frames",
-                            value = durationFrames.toFloat(),
-                            valueRange = 12f..maxExportFrames,
-                            valueText = "$durationFrames / ${project.activeScene.durationFrames}",
-                            defaultValue = maxExportFrames,
-                            onValueChange = { durationFrames = it.toInt() },
-                            compact = true,
-                            testTag = "export_frames_slider"
-                        )
+                            val maxExportFrames = project.activeScene.durationFrames.coerceAtLeast(24).toFloat()
+                            StudioProSlider(
+                                label = "Export Frames",
+                                value = durationFrames.toFloat(),
+                                valueRange = 12f..maxExportFrames,
+                                valueText = "$durationFrames / ${project.activeScene.durationFrames}",
+                                defaultValue = maxExportFrames,
+                                onValueChange = { durationFrames = it.toInt() },
+                                compact = false,
+                                testTag = "export_frames_slider"
+                            )
+                        }
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (exportState is ExportUiState.Idle || exportState is ExportUiState.Error) {
-                Button(
-                    onClick = { onStartExport(format, resolution, fps, durationFrames, quality, sharpness, codec) },
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
-                    modifier = Modifier.testTag("start_export_btn")
-                ) {
-                    Text(
-                        if (resolution == ExportResolution.UHD_4K) "Render 4K Pro Export" else "Render Pro Export",
-                        fontWeight = FontWeight.Bold
-                    )
+
+            // Sticky Full-Width Bottom Action Bar (zero overlap in Portrait & Landscape!)
+            HorizontalDivider(color = StudioBorderSubtle, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioPanel)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when (exportState) {
+                    is ExportUiState.Exporting -> {
+                        OutlinedButton(
+                            onClick = onCancelExport,
+                            border = BorderStroke(1.dp, CoralPlayhead),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("cancel_export_btn")
+                        ) {
+                            Text("Cancel Export", color = CoralPlayhead, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    is ExportUiState.Success -> {
+                        Button(
+                            onClick = onDismiss,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLayer, contentColor = StudioObsidian),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("export_done_btn")
+                        ) {
+                            Text("Done", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    ExportUiState.Idle, is ExportUiState.Error -> {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            border = BorderStroke(1.dp, StudioBorderSubtle),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("export_close_btn")
+                        ) {
+                            Text("Close", color = StudioTextSecondary, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = { onStartExport(format, resolution, fps, durationFrames, quality, sharpness, codec) },
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = StudioObsidian),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("start_export_btn")
+                        ) {
+                            Icon(Icons.Rounded.MovieCreation, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (resolution == ExportResolution.UHD_4K) "Render 4K Pro Export" else "Render Pro Export",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
-            } else if (exportState is ExportUiState.Success) {
-                Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldLayer, contentColor = StudioObsidian)
-                ) {
-                    Text("Done", fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        dismissButton = {
-            if (exportState is ExportUiState.Exporting) {
-                TextButton(
-                    onClick = onCancelExport,
-                    modifier = Modifier.testTag("cancel_export_btn")
-                ) {
-                    Text("Cancel Export", color = CoralPlayhead)
-                }
-            } else {
-                TextButton(onClick = onDismiss) { Text("Close", color = StudioTextSecondary) }
             }
         }
-    )
+    }
 }
 
 @Composable

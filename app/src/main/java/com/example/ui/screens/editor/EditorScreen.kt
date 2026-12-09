@@ -1348,11 +1348,33 @@ fun EditorScreen(
                 }
             }
         }
+        // Lag-Free Full-Page Screens (Zero Pop-Up Dialog Overlays!)
+        when (state.activeSheet) {
+            ActiveEditorSheet.WORKSPACE_SETTINGS -> {
+                StudioWorkspaceSettingsDialog(
+                    settings = workspaceSettings,
+                    onUpdateSettings = onUpdateWorkspaceSettings,
+                    onDismiss = onCloseSheet
+                )
+            }
+            ActiveEditorSheet.EXPORT_DIALOG -> {
+                OfflineExportDialog(
+                    project = state.project,
+                    exportState = state.exportState,
+                    onStartExport = onStartExport,
+                    onCancelExport = onCancelExport,
+                    onDismiss = onCloseSheet
+                )
+            }
+            else -> Unit
+        }
     }
 
     // Active Setup & Creation Modals (All 14 live inspectors are docked non-blocking inside the Split Workspace above!)
     when (state.activeSheet) {
         ActiveEditorSheet.NONE,
+        ActiveEditorSheet.WORKSPACE_SETTINGS,
+        ActiveEditorSheet.EXPORT_DIALOG,
         ActiveEditorSheet.SCENE_VFX_STUDIO,
         ActiveEditorSheet.TRANSFORM_INSPECTOR,
         ActiveEditorSheet.CHARACTER_ACTING_PROPS,
@@ -1368,13 +1390,6 @@ fun EditorScreen(
         ActiveEditorSheet.MASK_INSPECTOR,
         ActiveEditorSheet.PSEUDO_3D_INSPECTOR -> Unit
 
-        ActiveEditorSheet.WORKSPACE_SETTINGS -> {
-            StudioWorkspaceSettingsDialog(
-                settings = workspaceSettings,
-                onUpdateSettings = onUpdateWorkspaceSettings,
-                onDismiss = onCloseSheet
-            )
-        }
         ActiveEditorSheet.PROJECT_SETTINGS -> {
             ProjectSettingsDialog(
                 project = state.project,
@@ -1390,15 +1405,6 @@ fun EditorScreen(
         }
         ActiveEditorSheet.TEMPLATES -> {
             TemplatesPickerDialog(onApplyTemplate = onApplyTemplate, onDismiss = onCloseSheet)
-        }
-        ActiveEditorSheet.EXPORT_DIALOG -> {
-            OfflineExportDialog(
-                project = state.project,
-                exportState = state.exportState,
-                onStartExport = onStartExport,
-                onCancelExport = onCancelExport,
-                onDismiss = onCloseSheet
-            )
         }
         ActiveEditorSheet.WAVEFORM_EXPORT -> {
             val targetAudio = state.selectedClip?.takeIf { !it.audioPath.isNullOrBlank() } ?: audioClip
@@ -1422,6 +1428,8 @@ fun EditorScreen(
                 mediaAssets = state.mediaAssets,
                 scriptHistory = state.directorScriptHistory,
                 canUndo = state.canUndo,
+                selectedClipId = state.selectedClipId,
+                sceneRenderer = sceneRenderer,
                 onUndo = onUndo,
                 onRunPythonScript = onRunPythonScript,
                 onApplyDirectorScript = onApplyDirectorScript,

@@ -35,7 +35,15 @@ object ProceduralRigRenderer {
         val propSwayDeg: Float = 0f,
         val propSwayOffsetX: Float = 0f,
         val propSwayOffsetY: Float = 0f,
-        val accessoryFlutterDeg: Float = 0f
+        val accessoryFlutterDeg: Float = 0f,
+        val leftThighScaleY: Float = 1f,
+        val rightThighScaleY: Float = 1f,
+        val leftShinScaleY: Float = 1f,
+        val rightShinScaleY: Float = 1f,
+        val leftLegLiftY: Float = 0f,
+        val rightLegLiftY: Float = 0f,
+        val leftLegDepthBias: Float = 0f,
+        val rightLegDepthBias: Float = 0f
     ) {
         fun withOffsets(
             offsets: PoseKeyframeOffsets,
@@ -1331,10 +1339,30 @@ object ProceduralRigRenderer {
                 blinkClosed = sample.blinkClosed,
                 wingFlapDeg = sample.wingFlapDeg,
                 wheelSpinDeg = sample.wheelSpinDeg,
-                facialExpression = sample.facialExpression
+                facialExpression = sample.facialExpression,
+                leftThighScaleY = sample.leftThighScaleY,
+                rightThighScaleY = sample.rightThighScaleY,
+                leftShinScaleY = sample.leftShinScaleY,
+                rightShinScaleY = sample.rightShinScaleY,
+                leftLegLiftY = sample.leftLegLiftY,
+                rightLegLiftY = sample.rightLegLiftY,
+                leftLegDepthBias = sample.leftLegDepthBias,
+                rightLegDepthBias = sample.rightLegDepthBias
             )
         }
         val base = computePose(preset, phase, orientation)
+        val isLocomotionLegsReady = preset == AnimationPresetType.WALK ||
+            preset == AnimationPresetType.JOGGING ||
+            preset == AnimationPresetType.RUNNING
+        val legacyStyle = when (preset) {
+            AnimationPresetType.SITTING -> FullBodySilhouetteStyle.SEATED_CHAIR
+            AnimationPresetType.SLEEPING -> FullBodySilhouetteStyle.RECLINING_BACK
+            else -> FullBodySilhouetteStyle.FULL_BODY
+        }
+        val isLateralPreset = preset == AnimationPresetType.IDLE_HAPPY ||
+            preset == AnimationPresetType.DANCING ||
+            preset == AnimationPresetType.CLAPPING ||
+            (isLocomotionLegsReady && (orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK))
         val adapted = FullBodyAnimationCatalog.adaptForOrientation(
             sample = FullBodyMotionSample(
                 bodyBobY = base.bodyBobY,
@@ -1355,7 +1383,18 @@ object ProceduralRigRenderer {
                 blinkClosed = base.blinkClosed,
                 wingFlapDeg = base.wingFlapDeg,
                 wheelSpinDeg = base.wheelSpinDeg,
-                facialExpression = base.facialExpression
+                facialExpression = base.facialExpression,
+                silhouetteStyle = legacyStyle,
+                leftThighScaleY = base.leftThighScaleY,
+                rightThighScaleY = base.rightThighScaleY,
+                leftShinScaleY = base.leftShinScaleY,
+                rightShinScaleY = base.rightShinScaleY,
+                leftLegLiftY = base.leftLegLiftY,
+                rightLegLiftY = base.rightLegLiftY,
+                leftLegDepthBias = base.leftLegDepthBias,
+                rightLegDepthBias = base.rightLegDepthBias,
+                legsAlreadyAdapted = isLocomotionLegsReady,
+                isLateralTilt = isLateralPreset
             ),
             orientation = orientation
         )
@@ -1375,7 +1414,15 @@ object ProceduralRigRenderer {
             rightKneeDeg = adapted.rightKneeDeg,
             mouthOpen = adapted.mouthOpen,
             happySmile = adapted.happySmile,
-            blinkClosed = adapted.blinkClosed
+            blinkClosed = adapted.blinkClosed,
+            leftThighScaleY = adapted.leftThighScaleY,
+            rightThighScaleY = adapted.rightThighScaleY,
+            leftShinScaleY = adapted.leftShinScaleY,
+            rightShinScaleY = adapted.rightShinScaleY,
+            leftLegLiftY = adapted.leftLegLiftY,
+            rightLegLiftY = adapted.rightLegLiftY,
+            leftLegDepthBias = adapted.leftLegDepthBias,
+            rightLegDepthBias = adapted.rightLegDepthBias
         )
     }
 
@@ -1414,11 +1461,6 @@ object ProceduralRigRenderer {
             AnimationPresetType.WALK -> {
                 val stride = sin(rad)
                 val doubleBounce = (1f - cos(rad * 2f)) * 0.5f // 0 at contact, 1 at passing peak
-                // True swing-forward knee flexion: bends cleanly as each leg swings forward, lands heel-first
-                val swL = max(0f, cos(rad))
-                val swR = max(0f, -cos(rad))
-                val toeOffL = max(0f, -sin(rad - 0.55f)) * 8.5f
-                val toeOffR = max(0f, sin(rad - 0.55f)) * 8.5f
                 val arms = CharacterAngleSystem.computeLocomotionArmPose(
                     orientation = orientation,
                     rad = rad,
@@ -1430,9 +1472,16 @@ object ProceduralRigRenderer {
                     frontBackFlexDeg = 4.5f,
                     frontForwardFlexDeg = 10.5f
                 )
+                val legs = CharacterAngleSystem.computeLocomotionLegPose(
+                    orientation = orientation,
+                    rad = rad,
+                    strideAmp = 24f,
+                    kneeLift = 32f
+                )
+                val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
                 PoseAngles(
                     bodyBobY = -doubleBounce * 6.5f,
-                    bodyTiltDeg = 3.2f + stride * 1.4f,
+                    bodyTiltDeg = if (isFrontOrBack) stride * 1.6f else (3.2f + stride * 1.4f),
                     squashX = 1.015f - doubleBounce * 0.025f,
                     squashY = 0.985f + doubleBounce * 0.025f,
                     headNodDeg = -doubleBounce * 2.0f,
@@ -1440,10 +1489,18 @@ object ProceduralRigRenderer {
                     rightArmDeg = arms.rightArmDeg,
                     leftForearmDeg = arms.leftForearmDeg,
                     rightForearmDeg = arms.rightForearmDeg,
-                    leftLegDeg = -stride * 24f,
-                    rightLegDeg = stride * 24f,
-                    leftKneeDeg = swL * 32f + toeOffL + 3f,
-                    rightKneeDeg = swR * 32f + toeOffR + 3f,
+                    leftLegDeg = legs.leftLegDeg,
+                    rightLegDeg = legs.rightLegDeg,
+                    leftKneeDeg = legs.leftKneeDeg,
+                    rightKneeDeg = legs.rightKneeDeg,
+                    leftThighScaleY = legs.leftThighScaleY,
+                    rightThighScaleY = legs.rightThighScaleY,
+                    leftShinScaleY = legs.leftShinScaleY,
+                    rightShinScaleY = legs.rightShinScaleY,
+                    leftLegLiftY = legs.leftHipLiftY,
+                    rightLegLiftY = legs.rightHipLiftY,
+                    leftLegDepthBias = legs.leftDepthBias,
+                    rightLegDepthBias = legs.rightDepthBias,
                     wingFlapDeg = stride * 28f,
                     wheelSpinDeg = phase * 360f
                 )
@@ -1462,9 +1519,16 @@ object ProceduralRigRenderer {
                     frontBackFlexDeg = 10.0f,
                     frontForwardFlexDeg = 22.0f
                 )
+                val legs = CharacterAngleSystem.computeLocomotionLegPose(
+                    orientation = orientation,
+                    rad = rad,
+                    strideAmp = 48f,
+                    kneeLift = 38f
+                )
+                val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
                 PoseAngles(
                     bodyBobY = -doubleBounce * 11.5f,
-                    bodyTiltDeg = 9f + stride * 2f,
+                    bodyTiltDeg = if (isFrontOrBack) stride * 1.8f else (9f + stride * 2f),
                     squashX = 1.03f - doubleBounce * 0.05f,
                     squashY = 0.97f + doubleBounce * 0.05f,
                     headNodDeg = -4f - doubleBounce * 3f,
@@ -1472,10 +1536,18 @@ object ProceduralRigRenderer {
                     rightArmDeg = arms.rightArmDeg,
                     leftForearmDeg = arms.leftForearmDeg,
                     rightForearmDeg = arms.rightForearmDeg,
-                    leftLegDeg = -stride * 48f,
-                    rightLegDeg = stride * 48f,
-                    leftKneeDeg = 22f + max(0f, sin(rad - 0.3f)) * 38f,
-                    rightKneeDeg = 22f + max(0f, -sin(rad - 0.3f)) * 38f,
+                    leftLegDeg = legs.leftLegDeg,
+                    rightLegDeg = legs.rightLegDeg,
+                    leftKneeDeg = legs.leftKneeDeg,
+                    rightKneeDeg = legs.rightKneeDeg,
+                    leftThighScaleY = legs.leftThighScaleY,
+                    rightThighScaleY = legs.rightThighScaleY,
+                    leftShinScaleY = legs.leftShinScaleY,
+                    rightShinScaleY = legs.rightShinScaleY,
+                    leftLegLiftY = legs.leftHipLiftY,
+                    rightLegLiftY = legs.rightHipLiftY,
+                    leftLegDepthBias = legs.leftDepthBias,
+                    rightLegDepthBias = legs.rightDepthBias,
                     wingFlapDeg = stride * 42f,
                     wheelSpinDeg = phase * 720f
                 )
@@ -1494,9 +1566,16 @@ object ProceduralRigRenderer {
                     frontBackFlexDeg = 12.0f,
                     frontForwardFlexDeg = 26.0f
                 )
+                val legs = CharacterAngleSystem.computeLocomotionLegPose(
+                    orientation = orientation,
+                    rad = rad,
+                    strideAmp = 64f,
+                    kneeLift = 46f
+                )
+                val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
                 PoseAngles(
                     bodyBobY = -doubleBounce * 16f,
-                    bodyTiltDeg = 16f + stride * 2.5f,
+                    bodyTiltDeg = if (isFrontOrBack) stride * 2.0f else (16f + stride * 2.5f),
                     squashX = 1.045f - doubleBounce * 0.08f,
                     squashY = 0.955f + doubleBounce * 0.08f,
                     headNodDeg = -7f - doubleBounce * 3.5f,
@@ -1504,10 +1583,18 @@ object ProceduralRigRenderer {
                     rightArmDeg = arms.rightArmDeg,
                     leftForearmDeg = arms.leftForearmDeg,
                     rightForearmDeg = arms.rightForearmDeg,
-                    leftLegDeg = -stride * 64f,
-                    rightLegDeg = stride * 64f,
-                    leftKneeDeg = 32f + max(0f, sin(rad - 0.25f)) * 46f,
-                    rightKneeDeg = 32f + max(0f, -sin(rad - 0.25f)) * 46f,
+                    leftLegDeg = legs.leftLegDeg,
+                    rightLegDeg = legs.rightLegDeg,
+                    leftKneeDeg = legs.leftKneeDeg,
+                    rightKneeDeg = legs.rightKneeDeg,
+                    leftThighScaleY = legs.leftThighScaleY,
+                    rightThighScaleY = legs.rightThighScaleY,
+                    leftShinScaleY = legs.leftShinScaleY,
+                    rightShinScaleY = legs.rightShinScaleY,
+                    leftLegLiftY = legs.leftHipLiftY,
+                    rightLegLiftY = legs.rightHipLiftY,
+                    leftLegDepthBias = legs.leftDepthBias,
+                    rightLegDepthBias = legs.rightDepthBias,
                     wingFlapDeg = stride * 55f,
                     wheelSpinDeg = phase * 1080f
                 )

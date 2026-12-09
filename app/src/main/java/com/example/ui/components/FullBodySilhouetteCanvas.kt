@@ -142,10 +142,15 @@ private fun DrawScope.drawFullBodyAnatomicalSilhouette(
     val isKurtaLong = !isDynamicLocomotion && !isReclining
     val hemY = if (isKurtaLong) 27f * scale else 18f * scale
 
+    val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
     val leftArmColor = if (profile.leftArmDepthShade < 0.92f) StudioSilhouettePalette.BackLimbWhite else StudioSilhouettePalette.PureWhite
     val rightArmColor = if (profile.rightArmDepthShade < 0.92f) StudioSilhouettePalette.BackLimbWhite else StudioSilhouettePalette.PureWhite
-    val leftLegColor = if (profile.leftLegDepthShade < 0.92f) StudioSilhouettePalette.BackLimbWhite else StudioSilhouettePalette.PureWhite
-    val rightLegColor = if (profile.rightLegDepthShade < 0.92f) StudioSilhouettePalette.BackLimbWhite else StudioSilhouettePalette.PureWhite
+    val leftLegColor = if (
+        profile.leftLegDepthShade < 0.92f || (isFrontOrBack && sample.leftLegDepthBias < -0.18f)
+    ) StudioSilhouettePalette.BackLimbWhite else StudioSilhouettePalette.PureWhite
+    val rightLegColor = if (
+        profile.rightLegDepthShade < 0.92f || (isFrontOrBack && sample.rightLegDepthBias < -0.18f)
+    ) StudioSilhouettePalette.BackLimbWhite else StudioSilhouettePalette.PureWhite
 
     val leftThumbSign = if (CharacterAngleSystem.resolveHandMirrorThumb(orientation, isLeftArm = true)) 1f else -1f
     val rightThumbSign = if (CharacterAngleSystem.resolveHandMirrorThumb(orientation, isLeftArm = false)) 1f else -1f
@@ -191,45 +196,58 @@ private fun DrawScope.drawFullBodyAnatomicalSilhouette(
             cornerRadius = CornerRadius(7f * scale, 7f * scale)
         )
 
-        val leftLegFirst = profile.leftLegDepthShade <= profile.rightLegDepthShade
-        val isFrontOrBack = orientation == CharacterOrientation.FRONT || orientation == CharacterOrientation.BACK
+        val leftLegFirst = if (isFrontOrBack) {
+            sample.leftLegDepthBias <= sample.rightLegDepthBias
+        } else {
+            profile.leftLegDepthShade <= profile.rightLegDepthShade
+        }
+        val leftHipPos = Offset(lHipX, hipY + sample.leftLegLiftY * scale)
+        val rightHipPos = Offset(rHipX, hipY + sample.rightLegLiftY * scale)
         if (leftLegFirst) {
             drawSculptedSilhouetteLeg(
-                hip = Offset(lHipX, hipY),
+                hip = leftHipPos,
                 thighDeg = sample.leftLegDeg,
                 kneeDeg = sample.leftKneeDeg,
                 s = scale,
                 fillColor = leftLegColor,
                 separatorColor = if (isFrontOrBack) StudioSilhouettePalette.SeparatorDark else null,
-                shoeView = profile.leftShoeView
+                shoeView = profile.leftShoeView,
+                thighScaleY = sample.leftThighScaleY,
+                shinScaleY = sample.leftShinScaleY
             )
             drawSculptedSilhouetteLeg(
-                hip = Offset(rHipX, hipY),
+                hip = rightHipPos,
                 thighDeg = sample.rightLegDeg,
                 kneeDeg = sample.rightKneeDeg,
                 s = scale,
                 fillColor = rightLegColor,
                 separatorColor = StudioSilhouettePalette.SeparatorDark,
-                shoeView = profile.rightShoeView
+                shoeView = profile.rightShoeView,
+                thighScaleY = sample.rightThighScaleY,
+                shinScaleY = sample.rightShinScaleY
             )
         } else {
             drawSculptedSilhouetteLeg(
-                hip = Offset(rHipX, hipY),
+                hip = rightHipPos,
                 thighDeg = sample.rightLegDeg,
                 kneeDeg = sample.rightKneeDeg,
                 s = scale,
                 fillColor = rightLegColor,
-                separatorColor = null,
-                shoeView = profile.rightShoeView
+                separatorColor = if (isFrontOrBack) StudioSilhouettePalette.SeparatorDark else null,
+                shoeView = profile.rightShoeView,
+                thighScaleY = sample.rightThighScaleY,
+                shinScaleY = sample.rightShinScaleY
             )
             drawSculptedSilhouetteLeg(
-                hip = Offset(lHipX, hipY),
+                hip = leftHipPos,
                 thighDeg = sample.leftLegDeg,
                 kneeDeg = sample.leftKneeDeg,
                 s = scale,
                 fillColor = leftLegColor,
                 separatorColor = StudioSilhouettePalette.SeparatorDark,
-                shoeView = profile.leftShoeView
+                shoeView = profile.leftShoeView,
+                thighScaleY = sample.leftThighScaleY,
+                shinScaleY = sample.leftShinScaleY
             )
         }
 
@@ -299,14 +317,16 @@ private fun DrawScope.drawFullBodyAnatomicalSilhouette(
                 )
             }
 
-            // Head-mounted props (Water Matka / Basket on Head)
-            if (sample.propHint == "matka_head" || sample.propHint == "box_head") {
+            // Head-mounted props (Water Matka / Basket / Firewood Bundle on Head)
+            if (sample.propHint == "matka_head" || sample.propHint == "box_head" || sample.propHint == "firewood_head") {
                 drawHeadPropSilhouette(sample.propHint, headCy - headRy * 1.18f, scale)
             }
         }
 
         // 5. Foreground arm(s) in front of torso with crisp dark depth-overlap separation & sculpted 5-finger palms
-        val rightProp = sample.propHint?.takeIf { it != "matka_head" && it != "box_head" && it != "bori" && it != "matka" }
+        val rightProp = sample.propHint?.takeIf {
+            it != "matka_head" && it != "box_head" && it != "firewood_head" && it != "bori" && it != "matka"
+        }
         val leftProp = sample.propHint?.takeIf { it == "bori" || it == "matka" || it == "baby" || it == "plate" }
 
         if (!armLayering.leftArmBehindTorso) {
@@ -410,21 +430,26 @@ private fun DrawScope.drawSculptedSilhouetteLeg(
     s: Float,
     fillColor: Color,
     separatorColor: Color?,
-    shoeView: ShoeAngleView
+    shoeView: ShoeAngleView,
+    thighScaleY: Float = 1f,
+    shinScaleY: Float = 1f
 ) {
-    val thighLen = 33f * s
-    val shinLen = 33f * s
+    val effThighSY = thighScaleY.coerceIn(0.34f, 1.15f)
+    val effShinSY = shinScaleY.coerceIn(0.40f, 1.15f)
+    val thighLen = 33f * s * effThighSY
+    val shinLen = 33f * s * effShinSY
+    val depthWidthBoost = 1f + (1f - effThighSY).coerceIn(0f, 0.45f) * 0.16f
     val knee = fkEnd(hip, thighLen, thighDeg)
     val totalShinDeg = thighDeg + kneeDeg
     val ankle = fkEnd(knee, shinLen, totalShinDeg)
 
-    // Tapered trouser thigh (full hip -> contoured thigh -> sleek knee)
+    // Tapered trouser thigh (full hip -> contoured thigh -> sleek knee; foreshortens cleanly on knee lift)
     drawSculptedBezierLimb(
         start = hip,
         end = knee,
-        startRadius = 6.8f * s,
-        midRadius = 6.2f * s,
-        endRadius = 4.9f * s,
+        startRadius = 6.8f * s * depthWidthBoost,
+        midRadius = 6.2f * s * depthWidthBoost,
+        endRadius = 4.9f * s * depthWidthBoost,
         fillColor = fillColor,
         separatorColor = separatorColor,
         cuffFlareRatio = 1.0f
@@ -465,6 +490,19 @@ private fun DrawScope.drawHeadPropSilhouette(propHint: String, crownTopY: Float,
             topLeft = Offset(-7f * s, crownTopY - 23f * s),
             size = Size(14f * s, 4.8f * s),
             cornerRadius = CornerRadius(2.4f * s, 2.4f * s)
+        )
+    } else if (propHint == "firewood_head") {
+        drawRoundRect(
+            color = propColor,
+            topLeft = Offset(-20f * s, crownTopY - 11f * s),
+            size = Size(40f * s, 5.5f * s),
+            cornerRadius = CornerRadius(2.8f * s, 2.8f * s)
+        )
+        drawRoundRect(
+            color = propColor,
+            topLeft = Offset(-17f * s, crownTopY - 16.5f * s),
+            size = Size(34f * s, 5.2f * s),
+            cornerRadius = CornerRadius(2.6f * s, 2.6f * s)
         )
     } else {
         drawRoundRect(
@@ -564,6 +602,40 @@ private fun DrawScope.drawHandPropSilhouette(propHint: String, x: Float, y: Floa
         }
         "dhol" -> {
             drawRoundRect(propColor, Offset(x - 12f * s, y - 8f * s), Size(24f * s, 16f * s), CornerRadius(5f * s, 5f * s))
+        }
+        "rope" -> {
+            drawLine(propColor, Offset(x, y - 20f * s), Offset(x, y + 30f * s), strokeWidth = strokeW * 0.9f, cap = StrokeCap.Round)
+        }
+        "sickle" -> {
+            drawLine(propColor, Offset(x, y - 4f * s), Offset(x + 4f * s, y + 8f * s), strokeWidth = strokeW, cap = StrokeCap.Round)
+            val curve = Path().apply {
+                moveTo(x + 4f * s, y + 8f * s)
+                quadraticTo(x + 17f * s, y + 14f * s, x + 7f * s, y + 25f * s)
+            }
+            drawPath(curve, propColor, style = Stroke(width = strokeW * 1.1f, cap = StrokeCap.Round))
+        }
+        "fishing_rod" -> {
+            drawLine(propColor, Offset(x - 4f * s, y + 6f * s), Offset(x + 28f * s, y - 24f * s), strokeWidth = strokeW * 0.85f, cap = StrokeCap.Round)
+            drawLine(propColor, Offset(x + 28f * s, y - 24f * s), Offset(x + 28f * s, y + 18f * s), strokeWidth = strokeW * 0.45f, cap = StrokeCap.Round)
+        }
+        "bat" -> {
+            drawLine(propColor, Offset(x, y - 6f * s), Offset(x, y + 6f * s), strokeWidth = strokeW, cap = StrokeCap.Round)
+            drawRoundRect(propColor, Offset(x - 4.2f * s, y + 5f * s), Size(8.4f * s, 26f * s), CornerRadius(2.4f * s, 2.4f * s))
+        }
+        "pen" -> {
+            drawLine(propColor, Offset(x - 2f * s, y - 6f * s), Offset(x + 9f * s, y + 9f * s), strokeWidth = strokeW * 0.75f, cap = StrokeCap.Round)
+        }
+        "laptop" -> {
+            drawLine(propColor, Offset(x - 10f * s, y + 6f * s), Offset(x + 10f * s, y + 6f * s), strokeWidth = strokeW * 1.1f, cap = StrokeCap.Round)
+            drawLine(propColor, Offset(x + 8f * s, y + 6f * s), Offset(x + 14f * s, y - 8f * s), strokeWidth = strokeW * 1.1f, cap = StrokeCap.Round)
+        }
+        "toothbrush" -> {
+            drawLine(propColor, Offset(x - 8f * s, y), Offset(x + 9f * s, y), strokeWidth = strokeW * 0.7f, cap = StrokeCap.Round)
+            drawRoundRect(propColor, Offset(x + 6f * s, y - 4f * s), Size(5f * s, 4f * s), CornerRadius(1f * s, 1f * s))
+        }
+        "churner" -> {
+            drawLine(propColor, Offset(x, y - 14f * s), Offset(x, y + 26f * s), strokeWidth = strokeW, cap = StrokeCap.Round)
+            drawOval(propColor, Offset(x - 6f * s, y + 22f * s), Size(12f * s, 6f * s))
         }
         else -> Unit
     }

@@ -52,7 +52,7 @@ data class ClipOperationResult(
 )
 
 /**
- * Pure, deterministic Universal Pro NLE Timeline Engine powering CapCut/Premiere-grade
+ * Pure, deterministic Universal Pro NLE Timeline Engine powering broadcast-grade
  * clip editing across ALL FrameCraft track types (Camera, Character, Text, Image, Prop/SVG,
  * Shape, Drawing, and Audio).
  *

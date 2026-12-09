@@ -117,7 +117,7 @@ data class BlendedPreviewPose(
 )
 
 /**
- * Offline Pro "Control" Modular Action Engine, Non-Destructive Multi-Track Blender,
+ * Offline Pro "Control" Modular Action Engine, Non-Destructive Multi-Track Mixer,
  * Speaking/Eyeblink Evaluator, and Track-Isolated Timeline Committer.
  */
 object ModularActionEngine {
