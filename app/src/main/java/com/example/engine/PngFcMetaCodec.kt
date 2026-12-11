@@ -243,6 +243,8 @@ object PngFcMetaCodec {
         tolerance: Int = 34
     ): Int {
         if (width < 4 || height < 4 || pixels.size < width * height) return 0
+        val nativeRemoved = NativePixelTurbo.removeSolidCornerBackgroundArgb(pixels, width, height, tolerance)
+        if (nativeRemoved >= 0) return nativeRemoved
         val corners = intArrayOf(
             pixels[0],
             pixels[width - 1],

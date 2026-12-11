@@ -20,9 +20,9 @@ class GifEncoder(
     private val buffer = ByteArrayOutputStream(256 * 1024)
     private var started = false
 
-    // Reusable buffers across all frames (eliminates millions of GC allocations during GIF export)
-    private val pixelScratch = IntArray(width * height)
-    private val indexedScratch = ByteArray(width * height)
+    // Lazily allocated fallback buffers when pure-Kotlin path is used (zero wasted RAM when C++ Turbo runs)
+    private var pixelScratch: IntArray? = null
+    private var indexedScratch: ByteArray? = null
     private val subBlock = ByteArray(255)
 
     // Primitive open-addressed LZW dictionary (size 8192 = power of 2 for 4096 max entries, <50% load factor)
@@ -81,18 +81,40 @@ class GifEncoder(
         } else {
             Bitmap.createScaledBitmap(bitmap, width, height, true)
         }
-        scaled.getPixels(pixelScratch, 0, width, 0, 0, width, height)
+        val nativeSubBlocks = NativePixelTurbo.encodeGifFrameFromBitmap(scaled)
+        if (nativeSubBlocks != null) {
+            if (scaled !== bitmap) scaled.recycle()
+            writeFrameHeaders()
+            buffer.write(nativeSubBlocks)
+            buffer.write(0x00)
+            return
+        }
+        val scratch = pixelScratch ?: IntArray(width * height).also { pixelScratch = it }
+        scaled.getPixels(scratch, 0, width, 0, 0, width, height)
         if (scaled !== bitmap) scaled.recycle()
-        addPixels(pixelScratch)
+        addPixels(scratch)
     }
 
     fun addPixels(pixels: IntArray) {
         if (!started) start()
-        val count = minOf(pixels.size, indexedScratch.size)
-        for (i in 0 until count) {
-            indexedScratch[i] = quantizePixel(pixels[i]).toByte()
+        val count = minOf(pixels.size, width * height)
+        val nativeSubBlocks = NativePixelTurbo.encodeGifFrameFromArgb(pixels, count)
+        if (nativeSubBlocks != null) {
+            writeFrameHeaders()
+            buffer.write(nativeSubBlocks)
+            buffer.write(0x00)
+            return
         }
+        val idxBuf = indexedScratch ?: ByteArray(width * height).also { indexedScratch = it }
+        for (i in 0 until count) {
+            idxBuf[i] = quantizePixel(pixels[i]).toByte()
+        }
+        writeFrameHeaders()
+        writeLzwEncoded(idxBuf, count)
+        buffer.write(0x00)
+    }
 
+    private fun writeFrameHeaders() {
         // Graphic Control Extension
         buffer.write(0x21)
         buffer.write(0xF9)
@@ -112,8 +134,6 @@ class GifEncoder(
 
         // LZW Minimum Code Size = 8
         buffer.write(0x08)
-        writeLzwEncoded(indexedScratch, count)
-        buffer.write(0x00)
     }
 
     fun finish(output: OutputStream) {

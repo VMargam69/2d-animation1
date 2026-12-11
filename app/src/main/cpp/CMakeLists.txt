@@ -30,13 +30,19 @@ target_compile_options(pocketpy_core PRIVATE
     -Wno-sign-compare
 )
 
-# JNI Shared Library: libframecraft_py.so
+# JNI Shared Library: libframecraft_py.so (PocketPy v2.2.0 + C++17 Zero-Copy Pixel Turbo Engine)
 add_library(framecraft_py SHARED
     pocketpy_jni.cpp
+    pixel_turbo_jni.cpp
+)
+
+set_source_files_properties(pixel_turbo_jni.cpp PROPERTIES
+    COMPILE_OPTIONS "-O3;-Wall;-Wextra;-Werror;-fvisibility=hidden"
 )
 
 target_link_libraries(framecraft_py PRIVATE
     pocketpy_core
+    jnigraphics
     log
     m
 )

@@ -110,4 +110,211 @@ class StudioWorkspaceSettingsTest {
             assertFalse("Expected $sheet to stay modal/setup", sheet.isInlineLiveInspector())
         }
     }
+
+    @Test
+    fun landscapeCollapsedTimelineHeight_scalesWithUiSizeAndClampsOnCompactScreens() {
+        // Standard 412dp+ landscape workspace (~370dp below 42dp toolbar)
+        assertEquals(
+            68f,
+            StudioWorkspaceLayoutMath.computeLandscapeCollapsedTimelineHeightDp(370f, UiSizeScale.COMPACT),
+            0.001f
+        )
+        assertEquals(
+            70f,
+            StudioWorkspaceLayoutMath.computeLandscapeCollapsedTimelineHeightDp(370f, UiSizeScale.NORMAL),
+            0.001f
+        )
+        assertEquals(
+            74f,
+            StudioWorkspaceLayoutMath.computeLandscapeCollapsedTimelineHeightDp(370f, UiSizeScale.LARGE),
+            0.001f
+        )
+
+        // Compact 360dp landscape phone (~318dp workspace below 42dp toolbar)
+        val compactCollapsed = StudioWorkspaceLayoutMath.computeLandscapeCollapsedTimelineHeightDp(318f, UiSizeScale.NORMAL)
+        assertEquals(70f, compactCollapsed, 0.001f)
+        val canvasRemainingFraction = (318f - compactCollapsed) / 318f
+        assertTrue(
+            "Collapsed mode should give ~75%..80% live canvas height, got $canvasRemainingFraction",
+            canvasRemainingFraction in 0.74f..0.82f
+        )
+
+        // Ultra-short multi-window viewport (185dp workspace) clamps safely without collapsing canvas
+        val clampedShort = StudioWorkspaceLayoutMath.computeLandscapeCollapsedTimelineHeightDp(185f, UiSizeScale.LARGE)
+        assertTrue("Collapsed height should clamp safely on ultra-short viewports: $clampedShort", clampedShort in 64f..68f)
+        assertTrue("Canvas preview above collapsed timeline must stay >= 117dp", 185f - clampedShort >= 117f)
+    }
+
+    @Test
+    fun landscapeExpandedTimelineBounds_guaranteeMinimumLiveCanvasPreviewStrip() {
+        // Compact 360dp phone (~318dp workspace below toolbar)
+        val compactWorkspace = 318f
+        val compactExpanded = StudioWorkspaceLayoutMath.computeLandscapeExpandedTimelineHeightDp(compactWorkspace)
+        val compactFraction = StudioWorkspaceLayoutMath.computeLandscapeExpandedTimelineFraction(compactWorkspace)
+        assertEquals(159f, compactExpanded, 0.001f)
+        assertEquals(0.50f, compactFraction, 0.001f)
+        assertTrue(
+            "Compact phone expanded timeline must leave >= 120dp live canvas preview",
+            compactWorkspace - compactExpanded >= 120f
+        )
+
+        // Standard 412dp phone (~370dp workspace)
+        val stdWorkspace = 370f
+        val stdExpanded = StudioWorkspaceLayoutMath.computeLandscapeExpandedTimelineHeightDp(stdWorkspace)
+        val stdFraction = StudioWorkspaceLayoutMath.computeLandscapeExpandedTimelineFraction(stdWorkspace)
+        assertTrue("Standard expanded fraction must stay ~48%-52%, got $stdFraction", stdFraction in 0.48f..0.52f)
+        assertTrue("Standard expanded timeline must leave >= 120dp canvas", stdWorkspace - stdExpanded >= 120f)
+
+        // Tight 250dp split-screen height must clamp expanded timeline so canvas stays >= 120dp
+        val tightWorkspace = 250f
+        val tightExpanded = StudioWorkspaceLayoutMath.computeLandscapeExpandedTimelineHeightDp(tightWorkspace, minCanvasPreviewDp = 120f)
+        assertTrue(
+            "Tight viewport must preserve >= 120dp live canvas preview (left ${tightWorkspace - tightExpanded}dp)",
+            tightWorkspace - tightExpanded >= 120f
+        )
+    }
+
+    @Test
+    fun landscapeRightInspectorWidth_preservesAtLeast54PercentCanvasWidth() {
+        val narrowStage = 520f
+        val narrowInspector = StudioWorkspaceLayoutMath.computeLandscapeRightInspectorWidthDp(narrowStage)
+        assertTrue(
+            "Narrow landscape stage must keep >= 54% live canvas width",
+            (narrowStage - narrowInspector) / narrowStage >= 0.54f
+        )
+
+        val wideTabletStage = 1000f
+        val tabletInspector = StudioWorkspaceLayoutMath.computeLandscapeRightInspectorWidthDp(wideTabletStage)
+        assertEquals(360f, tabletInspector, 0.001f)
+        assertTrue("Wide tablet inspector must cap at 360dp", tabletInspector <= 360f)
+    }
+
+    @Test
+    fun landscapeLeftQuickStripVisibility_showsOnlyWhenWideMarginCollapsedUnzoomedNoInspector() {
+        // Wide landscape stage (780dp x 280dp, 16:9 aspect -> fitWidth = 270 * 1.7778 = 480dp, leftMargin = 150dp >= 52dp)
+        val wideLeftMargin = StudioWorkspaceLayoutMath.computeLandscapeCanvasLeftMarginDp(
+            canvasContainerWidthDp = 780f,
+            canvasContainerHeightDp = 280f,
+            stageAspectRatio = 16f / 9f
+        )
+        assertEquals(150f, wideLeftMargin, 0.5f)
+        assertTrue(
+            "Should show floating quick strip in wide collapsed unzoomed Landscape without inspector",
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = true,
+                hasAnyLiveDockOpen = false,
+                isTimelineExpanded = false,
+                canvasZoom = 1.0f,
+                canvasContainerWidthDp = 780f,
+                canvasContainerHeightDp = 280f,
+                stageAspectRatio = 16f / 9f
+            )
+        )
+        assertTrue(
+            "Boundary zoom 1.05f should still allow quick strip",
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = true,
+                hasAnyLiveDockOpen = false,
+                isTimelineExpanded = false,
+                canvasZoom = 1.05f,
+                canvasContainerWidthDp = 780f,
+                canvasContainerHeightDp = 280f,
+                stageAspectRatio = 16f / 9f
+            )
+        )
+
+        // Portrait mode -> always false
+        assertFalse(
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = false,
+                hasAnyLiveDockOpen = false,
+                isTimelineExpanded = false,
+                canvasZoom = 1.0f,
+                canvasContainerWidthDp = 780f,
+                canvasContainerHeightDp = 280f,
+                stageAspectRatio = 16f / 9f
+            )
+        )
+
+        // Right Inspector open -> auto-hide
+        assertFalse(
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = true,
+                hasAnyLiveDockOpen = true,
+                isTimelineExpanded = false,
+                canvasZoom = 1.0f,
+                canvasContainerWidthDp = 780f,
+                canvasContainerHeightDp = 280f,
+                stageAspectRatio = 16f / 9f
+            )
+        )
+
+        // Expanded NLE Timeline -> auto-hide
+        assertFalse(
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = true,
+                hasAnyLiveDockOpen = false,
+                isTimelineExpanded = true,
+                canvasZoom = 1.0f,
+                canvasContainerWidthDp = 780f,
+                canvasContainerHeightDp = 280f,
+                stageAspectRatio = 16f / 9f
+            )
+        )
+
+        // Zoomed canvas (> 1.05f) -> auto-hide
+        assertFalse(
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = true,
+                hasAnyLiveDockOpen = false,
+                isTimelineExpanded = false,
+                canvasZoom = 1.06f,
+                canvasContainerWidthDp = 780f,
+                canvasContainerHeightDp = 280f,
+                stageAspectRatio = 16f / 9f
+            )
+        )
+
+        // Narrow landscape stage where 16:9 canvas nearly fills width (520dp x 300dp -> leftMargin = 6dp < 52dp) -> auto-hide
+        val tightMargin = StudioWorkspaceLayoutMath.computeLandscapeCanvasLeftMarginDp(
+            canvasContainerWidthDp = 520f,
+            canvasContainerHeightDp = 300f,
+            stageAspectRatio = 16f / 9f
+        )
+        assertTrue("Expected tight left margin < 52dp, got $tightMargin", tightMargin < 52f)
+        assertFalse(
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = true,
+                hasAnyLiveDockOpen = false,
+                isTimelineExpanded = false,
+                canvasZoom = 1.0f,
+                canvasContainerWidthDp = 520f,
+                canvasContainerHeightDp = 300f,
+                stageAspectRatio = 16f / 9f
+            )
+        )
+    }
+
+    @Test
+    fun miniScrubberXToFrame_mapsInsetBoundsAccuratelyAcrossZeroToMaxFrame() {
+        val widthPx = 420f
+        val insetPx = 10f
+        val maxFrame = 240
+
+        // Touch at or left of start inset maps cleanly to frame 0
+        assertEquals(0, StudioWorkspaceLayoutMath.mapScrubberXToFrame(0f, widthPx, insetPx, maxFrame))
+        assertEquals(0, StudioWorkspaceLayoutMath.mapScrubberXToFrame(10f, widthPx, insetPx, maxFrame))
+
+        // Midpoint maps cleanly to half of maxFrame
+        assertEquals(120, StudioWorkspaceLayoutMath.mapScrubberXToFrame(210f, widthPx, insetPx, maxFrame))
+
+        // Touch at or right of end inset maps cleanly to maxFrame
+        assertEquals(240, StudioWorkspaceLayoutMath.mapScrubberXToFrame(410f, widthPx, insetPx, maxFrame))
+        assertEquals(240, StudioWorkspaceLayoutMath.mapScrubberXToFrame(460f, widthPx, insetPx, maxFrame))
+
+        // Zero maxFrame stays safe
+        assertEquals(0, StudioWorkspaceLayoutMath.mapScrubberXToFrame(210f, widthPx, insetPx, 0))
+    }
 }
+
+

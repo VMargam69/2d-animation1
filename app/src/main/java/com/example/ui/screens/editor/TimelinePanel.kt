@@ -152,6 +152,7 @@ fun TimelinePanel(
     onToggleClipMultiSelect: (String) -> Unit = {},
     onSelectAllClips: () -> Unit = {},
     onDeleteSelectedClips: () -> Unit = {},
+    landscapeExpandedExtras: LandscapeTimelineHeaderExtras? = null,
     modifier: Modifier = Modifier
 ) {
     val scene = project.activeScene
@@ -428,12 +429,18 @@ fun TimelinePanel(
                 }
         ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Unified Single Control Strip (~42dp): Scene Switcher | Transport + Timecode | Keyframe + Easing + Zoom
-            BoxWithConstraints(
+            // 1. Unified Single Control Strip (~42dp): Scene Switcher | Transport + Timecode | Keyframe + Easing + Zoom (+ pinned Landscape Collapse Chevron)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(42.dp)
-                    .background(StudioCharcoal)
+                    .background(StudioCharcoal),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
             ) {
                 val stripMinWidth = maxWidth
                 Row(
@@ -559,31 +566,69 @@ fun TimelinePanel(
 
                     Spacer(Modifier.width(6.dp))
 
-                    // CENTER: Play/Pause + Live Compact Timecode + Loop Toggle
+                    // CENTER: Prev/Next Frame (Landscape) + Play/Pause + Live Compact Timecode + Loop Toggle
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        FilledIconButton(
-                            onClick = onTogglePlayback,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (isPlaying) CoralPlayhead else ElectricCyan,
-                                contentColor = if (isPlaying) StudioTextPrimary else StudioObsidian
-                            ),
-                            modifier = Modifier
-                                .size(30.dp)
-                                .testTag("timeline_play_pause_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                modifier = Modifier.size(18.dp)
-                            )
+                        if (landscapeExpandedExtras != null) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(StudioPanel)
+                                    .border(1.dp, StudioBorderSubtle, RoundedCornerShape(7.dp))
+                                    .clickable { landscapeExpandedExtras.onStepFrame(-1) }
+                                    .testTag("landscape_timeline_prev_frame_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronLeft,
+                                    contentDescription = "Previous frame",
+                                    tint = StudioTextPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(StudioPanel)
+                                    .border(1.dp, StudioBorderSubtle, RoundedCornerShape(7.dp))
+                                    .clickable { landscapeExpandedExtras.onStepFrame(1) }
+                                    .testTag("landscape_timeline_next_frame_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Next frame",
+                                    tint = StudioTextPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else {
+                            FilledIconButton(
+                                onClick = onTogglePlayback,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = if (isPlaying) CoralPlayhead else ElectricCyan,
+                                    contentColor = if (isPlaying) StudioTextPrimary else StudioObsidian
+                                ),
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("timeline_play_pause_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
 
                         LiveCompactTimecode(
                             playbackFrameFlow = playbackFrameFlow,
-                            fps = project.fps
+                            fps = project.fps,
+                            totalFrames = if (landscapeExpandedExtras != null) scene.durationFrames else null
                         )
 
                         Box(
@@ -638,11 +683,74 @@ fun TimelinePanel(
 
                     Spacer(Modifier.width(6.dp))
 
-                    // RIGHT: Smart Keyframe Diamond Toggle + Easing Pill + Timeline Zoom (- / +)
+                    // RIGHT: Landscape Quick Pills (Motions / Pose) + Keyframe + Easing + Timeline Zoom (- / +)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (landscapeExpandedExtras != null) {
+                            Surface(
+                                color = StudioPanel,
+                                shape = RoundedCornerShape(7.dp),
+                                border = BorderStroke(1.dp, StudioBorderSubtle),
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clickable(onClick = landscapeExpandedExtras.onOpenMotions)
+                                    .testTag("landscape_expanded_motions_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DirectionsRun,
+                                        contentDescription = "Motions",
+                                        tint = ElectricCyan,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Motions",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = StudioTextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = if (landscapeExpandedExtras.isPoseActive) AmberKeyframeDim else StudioPanel,
+                                shape = RoundedCornerShape(7.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (landscapeExpandedExtras.isPoseActive) AmberKeyframe else StudioBorderSubtle
+                                ),
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clickable(onClick = landscapeExpandedExtras.onTogglePose)
+                                    .testTag("landscape_expanded_pose_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccessibilityNew,
+                                        contentDescription = "Pose",
+                                        tint = if (landscapeExpandedExtras.isPoseActive) AmberKeyframe else StudioTextSecondary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Pose",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (landscapeExpandedExtras.isPoseActive) AmberKeyframe else StudioTextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                         Surface(
                             color = if (hasKeyframeHere) AmberKeyframeDim else StudioPanel,
                             shape = RoundedCornerShape(7.dp),
@@ -854,6 +962,24 @@ fun TimelinePanel(
                         }
                     }
                 }
+            }
+            if (landscapeExpandedExtras != null) {
+                VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(width = 42.dp, height = 42.dp)
+                        .clickable(onClick = landscapeExpandedExtras.onCollapseTimeline)
+                        .testTag("landscape_timeline_collapse_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Collapse timeline to mini scrubber",
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
             }
 
             if (isMultiSelectMode) {
@@ -2431,17 +2557,30 @@ private fun layerRowHeight(type: LayerType): Dp =
 private fun shortEasingLabel(easing: EasingType): String = easing.shortLabel
 
 @Composable
-private fun LiveCompactTimecode(
+internal fun LiveCompactTimecode(
     playbackFrameFlow: StateFlow<Int>,
-    fps: Int
+    fps: Int,
+    mmSsOnly: Boolean = false,
+    totalFrames: Int? = null
 ) {
     val frame by playbackFrameFlow.collectAsState()
-    val seconds = frame.toFloat() / fps.coerceAtLeast(1).toFloat()
-    val timecode = String.format(Locale.US, "%02d:%04.1f", (seconds / 60).toInt(), seconds % 60f)
+    val safeFps = fps.coerceAtLeast(1)
+    val label = if (mmSsOnly) {
+        val totalSec = frame / safeFps
+        String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
+    } else {
+        val seconds = frame.toFloat() / safeFps.toFloat()
+        val timecode = String.format(Locale.US, "%02d:%04.1f", (seconds / 60).toInt(), seconds % 60f)
+        if (totalFrames != null) {
+            "$timecode · F${String.format(Locale.US, "%03d", frame + 1)}/$totalFrames"
+        } else {
+            "$timecode • F${frame + 1}"
+        }
+    }
     Text(
-        text = "$timecode • F${frame + 1}",
-        fontSize = 10.5.sp,
-        fontWeight = FontWeight.Medium,
+        text = label,
+        fontSize = if (mmSsOnly) 10.sp else 10.5.sp,
+        fontWeight = if (mmSsOnly) FontWeight.Bold else FontWeight.Medium,
         color = ElectricCyan,
         maxLines = 1
     )

@@ -2443,20 +2443,29 @@ class SceneRenderer(
                     // (runs ONCE on frame 0 when building cachedBg -> zero per-frame cost, razor-sharp painterly details!)
                     if (highQualityMode && scale > 1.08f && targetW >= 1280 && targetW * targetH <= 8_400_000) {
                         runCatching {
-                            val totalPx = targetW * targetH
-                            val srcBuf = IntArray(totalPx)
-                            val dstBuf = IntArray(totalPx)
-                            out.getPixels(srcBuf, 0, targetW, 0, 0, targetW, targetH)
-                            ProVideoRenderEngine.applyEdgePreservingLumaSharpen(
-                                srcPixels = srcBuf,
-                                dstPixels = dstBuf,
-                                width = targetW,
-                                height = targetH,
-                                strength = if (scale > 1.6f) 0.48f else 0.34f,
+                            val sharpenStr = if (scale > 1.6f) 0.48f else 0.34f
+                            val handledNative = NativePixelTurbo.sharpenBitmapInPlace(
+                                bitmap = out,
+                                strength = sharpenStr,
                                 threshold = 5,
                                 maxHalo = 20
                             )
-                            out.setPixels(dstBuf, 0, targetW, 0, 0, targetW, targetH)
+                            if (!handledNative) {
+                                val totalPx = targetW * targetH
+                                val srcBuf = IntArray(totalPx)
+                                val dstBuf = IntArray(totalPx)
+                                out.getPixels(srcBuf, 0, targetW, 0, 0, targetW, targetH)
+                                ProVideoRenderEngine.applyEdgePreservingLumaSharpen(
+                                    srcPixels = srcBuf,
+                                    dstPixels = dstBuf,
+                                    width = targetW,
+                                    height = targetH,
+                                    strength = sharpenStr,
+                                    threshold = 5,
+                                    maxHalo = 20
+                                )
+                                out.setPixels(dstBuf, 0, targetW, 0, 0, targetW, targetH)
+                            }
                         }
                     }
                     if (out.width == targetW && out.height == targetH && !out.isRecycled) {

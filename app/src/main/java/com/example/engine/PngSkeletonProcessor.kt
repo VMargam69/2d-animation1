@@ -94,6 +94,16 @@ object PngSkeletonProcessor {
      */
     fun removeSolidBackgroundToPng(source: Bitmap, outFile: File, tolerance: Int = 36): String? {
         return runCatching {
+            val nativeCopy = source.copy(Bitmap.Config.ARGB_8888, true)
+            if (nativeCopy != null && NativePixelTurbo.removeSolidBackgroundBitmapInPlace(nativeCopy, tolerance)) {
+                FileOutputStream(outFile).use { fos ->
+                    nativeCopy.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
+                nativeCopy.recycle()
+                return outFile.absolutePath
+            }
+            nativeCopy?.recycle()
+
             val w = source.width
             val h = source.height
             val pixels = IntArray(w * h)

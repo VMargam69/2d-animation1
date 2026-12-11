@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.LocalWorkspaceSettings
@@ -28,6 +30,7 @@ import com.example.model.TimelineClip
 import com.example.model.ToolRailStyle
 import com.example.ui.theme.*
 import com.example.viewmodel.ActiveEditorSheet
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Vertically scrollable Landscape Pro Left Tool Rail (Slim Icons 54dp or Icons + Labels 76dp).
@@ -80,6 +83,11 @@ fun LandscapeToolRail(
     onFlipHorizontal: () -> Unit,
     onDeleteClip: () -> Unit,
     onOpenWorkspaceSettings: () -> Unit,
+    playbackFrameFlow: StateFlow<Int>? = null,
+    fps: Int = 24,
+    isPlaying: Boolean = false,
+    onTogglePlayback: (() -> Unit)? = null,
+    pinnedDockHeightDp: Dp = 70.dp,
     modifier: Modifier = Modifier
 ) {
     val wsSettings = LocalWorkspaceSettings.current
@@ -96,9 +104,11 @@ fun LandscapeToolRail(
             .fillMaxHeight()
             .testTag("landscape_tool_rail")
     ) {
+        Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 6.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -418,6 +428,61 @@ fun LandscapeToolRail(
                 tint = ElectricCyan,
                 testTag = "rail_workspace_settings_btn",
                 onClick = onOpenWorkspaceSettings
+            )
+        }
+
+        if (playbackFrameFlow != null && onTogglePlayback != null) {
+            HorizontalDivider(color = StudioBorderSubtle, thickness = 1.dp)
+            PinnedRailPlaybackDock(
+                playbackFrameFlow = playbackFrameFlow,
+                fps = fps,
+                isPlaying = isPlaying,
+                onTogglePlayback = onTogglePlayback,
+                dockHeight = pinnedDockHeightDp
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun PinnedRailPlaybackDock(
+    playbackFrameFlow: StateFlow<Int>,
+    fps: Int,
+    isPlaying: Boolean,
+    onTogglePlayback: () -> Unit,
+    dockHeight: Dp
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(dockHeight)
+            .background(StudioObsidian.copy(alpha = 0.72f))
+            .padding(horizontal = 3.dp, vertical = 3.dp)
+            .testTag("landscape_pinned_play_dock"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceEvenly
+    ) {
+        LiveCompactTimecode(
+            playbackFrameFlow = playbackFrameFlow,
+            fps = fps,
+            mmSsOnly = true
+        )
+        FilledIconButton(
+            onClick = onTogglePlayback,
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = if (isPlaying) CoralPlayhead else ElectricCyan,
+                contentColor = if (isPlaying) StudioTextPrimary else StudioObsidian
+            ),
+            modifier = Modifier
+                .size(44.dp)
+                .testTag("landscape_pinned_play_btn")
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (isPlaying) "Pause playback" else "Start playback",
+                modifier = Modifier.size(24.dp)
             )
         }
     }

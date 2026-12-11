@@ -160,20 +160,28 @@ class AnimationExporter(
             }
 
             // Step 2: Luminance-only edge-preserving unsharp mask (zero hue shift, black ink protected)
-            val src = srcPixels
-            val dst = dstPixels
-            if (src != null && dst != null && sharpenStrength > 0.01f) {
-                outBitmap.getPixels(src, 0, outW, 0, 0, outW, outH)
-                ProVideoRenderEngine.applyEdgePreservingLumaSharpen(
-                    srcPixels = src,
-                    dstPixels = dst,
-                    width = outW,
-                    height = outH,
+            if (sharpenStrength > 0.01f) {
+                val handledNative = NativePixelTurbo.sharpenBitmapInPlace(
+                    bitmap = outBitmap,
                     strength = sharpenStrength,
                     threshold = sharpenThreshold,
                     maxHalo = sharpenMaxHalo
                 )
-                outBitmap.setPixels(dst, 0, outW, 0, 0, outW, outH)
+                if (!handledNative) {
+                    val src = srcPixels ?: IntArray(outW * outH)
+                    val dst = dstPixels ?: IntArray(outW * outH)
+                    outBitmap.getPixels(src, 0, outW, 0, 0, outW, outH)
+                    ProVideoRenderEngine.applyEdgePreservingLumaSharpen(
+                        srcPixels = src,
+                        dstPixels = dst,
+                        width = outW,
+                        height = outH,
+                        strength = sharpenStrength,
+                        threshold = sharpenThreshold,
+                        maxHalo = sharpenMaxHalo
+                    )
+                    outBitmap.setPixels(dst, 0, outW, 0, 0, outW, outH)
+                }
             }
             return outBitmap
         }
@@ -193,13 +201,14 @@ class AnimationExporter(
                 val renderW = if (useSsaa) plan.renderWidth else outW
                 val renderH = if (useSsaa) plan.renderHeight else outH
                 val useSharpen = plan.usesSharpening
+                val needKotlinScratch = useSharpen && !NativePixelTurbo.isNativeLoaded
                 var rBmp: Bitmap? = null
                 var oBmp: Bitmap? = null
                 return try {
                     rBmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
                     oBmp = if (useSsaa) Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888) else rBmp
-                    val srcPix = if (useSharpen) IntArray(outW * outH) else null
-                    val dstPix = if (useSharpen) IntArray(outW * outH) else null
+                    val srcPix = if (needKotlinScratch) IntArray(outW * outH) else null
+                    val dstPix = if (needKotlinScratch) IntArray(outW * outH) else null
                     ProFramePipeline(
                         outW = outW,
                         outH = outH,

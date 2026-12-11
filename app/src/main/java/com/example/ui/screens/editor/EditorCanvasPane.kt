@@ -1,6 +1,11 @@
 package com.example.ui.screens.editor
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -11,9 +16,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -104,6 +112,7 @@ fun EditorCanvasPane(
     isWorldStudioOpen: Boolean = false,
     worldDragTargetLabel: String? = null,
     onWorldDragDelta: (dxNorm: Float, dyNorm: Float) -> Unit = { _, _ -> },
+    landscapeQuickTools: LandscapeCanvasQuickToolsConfig? = null,
     modifier: Modifier = Modifier
 ) {
     val scene = project.activeScene
@@ -344,183 +353,277 @@ fun EditorCanvasPane(
             }
         }
 
-        // Minimal Semi-Transparent Zoom/Fit Pill overlaid inside the bottom-right corner of the canvas viewport
-        Surface(
-            color = StudioObsidian.copy(alpha = 0.74f),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, StudioBorderSubtle.copy(alpha = 0.9f)),
+        // Landscape-Only Smart Floating Left Quick-Tools Strip (auto-hides on zoom, inspector, expanded timeline, or tight margin)
+        val showLeftQuickStrip = landscapeQuickTools != null &&
+            !isPlaying &&
+            !isDrawingMode &&
+            StudioWorkspaceLayoutMath.shouldShowLandscapeCanvasLeftQuickStrip(
+                isLandscapeStudioLayout = true,
+                hasAnyLiveDockOpen = landscapeQuickTools.hasAnyLiveDockOpen,
+                isTimelineExpanded = landscapeQuickTools.isTimelineExpanded,
+                canvasZoom = effectiveZoom,
+                canvasContainerWidthDp = maxWidth.value,
+                canvasContainerHeightDp = maxHeight.value,
+                stageAspectRatio = aspectRatio
+            )
+        AnimatedVisibility(
+            visible = showLeftQuickStrip,
+            enter = fadeIn() + slideInHorizontally { -it },
+            exit = fadeOut() + slideOutHorizontally { -it },
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(8.dp)
+                .align(Alignment.CenterStart)
+                .padding(start = 8.dp, top = 4.dp, bottom = 38.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "${(effectiveZoom * 100).toInt()}%",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = StudioTextPrimary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            // Quick step cycle: 100% -> 150% -> 100%
-                            if (effectiveZoom in 0.95f..1.05f) {
-                                onZoomBy(1.5f)
-                            } else {
-                                localPinchZoom = 1f
-                                localPanX = 0f
-                                localPanY = 0f
-                                onResetViewport()
-                            }
-                        }
-                        .padding(horizontal = 4.dp, vertical = 3.dp)
-                        .testTag("canvas_fit_reset_btn")
+            if (landscapeQuickTools != null) {
+                LandscapeLeftQuickToolsStrip(
+                    onionSkinEnabled = project.onionSkinEnabled,
+                    isIkSkeletonActive = isIkPosingMode,
+                    hasCharacterInScene = landscapeQuickTools.hasCharacterInScene,
+                    showGridOverlay = showGridOverlay,
+                    isCameraKeyMode = isCameraKeyMode,
+                    canFlipClip = selectedClip != null,
+                    onToggleOnionSkin = landscapeQuickTools.onToggleOnionSkin,
+                    onToggleIkSkeleton = landscapeQuickTools.onToggleIkSkeleton,
+                    onToggleGridOverlay = landscapeQuickTools.onToggleGridOverlay,
+                    onToggleCameraKeyMode = landscapeQuickTools.onToggleCameraKeyMode,
+                    onFlipHorizontal = landscapeQuickTools.onFlipHorizontal
                 )
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            localPinchZoom = 1f
-                            localPanX = 0f
-                            localPanY = 0f
-                            onResetViewport()
-                        }
-                        .testTag("canvas_center_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CenterFocusStrong,
-                        contentDescription = "Fit canvas",
-                        tint = ElectricCyan,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
             }
         }
 
-        // Minimal Bottom-Left Active Mode Badge + Direct Stage Drag Pose toggle
+        // Coordinated Bottom Canvas HUD Bar: Left scrollable Mode/Status pills + Right Zoom/Camera slot
+        // Guarantees ZERO floating pill overlap even on narrow landscape stages with an open right inspector.
         val canDirectPoseDrag = !isPlaying && !isDrawingMode && !isCameraKeyMode && !isIkPosingMode &&
             selectedClip?.characterId != null
-        if (canDirectPoseDrag || isDraggingObject || isIkPosingMode || isPoseDragMode || isCameraKeyMode || project.onionSkinEnabled || project.showMotionPaths || scene.vfxConfig.hasActiveVfx) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (canDirectPoseDrag) {
-                    Surface(
-                        color = if (isPoseDragMode) AmberKeyframe.copy(alpha = 0.24f) else StudioObsidian.copy(alpha = 0.76f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, if (isPoseDragMode) AmberKeyframe else StudioBorderSubtle),
-                        modifier = Modifier
-                            .clickable {
-                                val nextDrag = !isPoseDragMode
-                                if (nextDrag && isBonePoseMode) {
-                                    onToggleBonePoseMode()
-                                }
-                                isPoseDragMode = nextDrag
-                                if (!isPoseDragMode) poseDragHudText = null
-                            }
-                            .testTag("stage_drag_pose_toggle_btn")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.TouchApp,
-                                contentDescription = "Toggle Direct Stage Drag Pose",
-                                tint = if (isPoseDragMode) AmberKeyframe else StudioTextSecondary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (isPoseDragMode) "Drag Pose ON" else "Drag Pose",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isPoseDragMode) AmberKeyframe else StudioTextSecondary
-                            )
-                        }
-                    }
+        val showCameraViewportPill = !isPlaying && !isDrawingMode && (isCameraKeyMode || scene.cameraBoxes.isNotEmpty())
+        val hasLeftStatusPills = canDirectPoseDrag || isDraggingObject || isIkPosingMode ||
+            isPoseDragMode || isCameraKeyMode || project.onionSkinEnabled ||
+            project.showMotionPaths || scene.vfxConfig.hasActiveVfx
 
-                    // Bone Pose (Compact 12-bone FK Pose Sliders dock with Auto-Key + Manual +Key)
-                    Surface(
-                        color = if (isBonePoseMode) ElectricCyan.copy(alpha = 0.22f) else StudioObsidian.copy(alpha = 0.76f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, if (isBonePoseMode) ElectricCyan else StudioBorderSubtle),
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .testTag("canvas_coordinated_bottom_hud"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            // Left Slot: horizontally scrollable status & quick pose toggles (never collides with right slot)
+            Box(modifier = Modifier.weight(1f)) {
+                if (hasLeftStatusPills) {
+                    Row(
                         modifier = Modifier
-                            .clickable {
-                                if (!isBonePoseMode) {
-                                    isPoseDragMode = false
-                                    poseDragHudText = null
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (canDirectPoseDrag) {
+                            Surface(
+                                color = if (isPoseDragMode) AmberKeyframe.copy(alpha = 0.24f) else StudioObsidian.copy(alpha = 0.76f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (isPoseDragMode) AmberKeyframe else StudioBorderSubtle),
+                                modifier = Modifier
+                                    .clickable {
+                                        val nextDrag = !isPoseDragMode
+                                        if (nextDrag && isBonePoseMode) {
+                                            onToggleBonePoseMode()
+                                        }
+                                        isPoseDragMode = nextDrag
+                                        if (!isPoseDragMode) poseDragHudText = null
+                                    }
+                                    .testTag("stage_drag_pose_toggle_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TouchApp,
+                                        contentDescription = "Toggle Direct Stage Drag Pose",
+                                        tint = if (isPoseDragMode) AmberKeyframe else StudioTextSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (isPoseDragMode) "Drag Pose ON" else "Drag Pose",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isPoseDragMode) AmberKeyframe else StudioTextSecondary
+                                    )
                                 }
-                                onToggleBonePoseMode()
                             }
-                            .testTag("stage_bone_pose_toggle_btn")
+
+                            // Bone Pose (Compact 12-bone FK Pose Sliders dock with Auto-Key + Manual +Key)
+                            Surface(
+                                color = if (isBonePoseMode) ElectricCyan.copy(alpha = 0.22f) else StudioObsidian.copy(alpha = 0.76f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (isBonePoseMode) ElectricCyan else StudioBorderSubtle),
+                                modifier = Modifier
+                                    .clickable {
+                                        if (!isBonePoseMode) {
+                                            isPoseDragMode = false
+                                            poseDragHudText = null
+                                        }
+                                        onToggleBonePoseMode()
+                                    }
+                                    .testTag("stage_bone_pose_toggle_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccessibilityNew,
+                                        contentDescription = "Toggle Bone Pose Sliders",
+                                        tint = if (isBonePoseMode) ElectricCyan else StudioTextSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (isBonePoseMode) "Bone Pose ON" else "Bone Pose",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isBonePoseMode) ElectricCyan else StudioTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                        poseDragHudText?.let { hudText ->
+                            CanvasStatusPill(
+                                text = hudText,
+                                accent = AmberKeyframe
+                            )
+                        }
+                        if (isDraggingObject && selectedEval != null && poseDragHudText == null) {
+                            CanvasStatusPill(
+                                text = if (isIkPosingMode) {
+                                    activeIkHandle?.let { "IK: ${it.label}" } ?: "IK Pose"
+                                } else {
+                                    "${(selectedEval.x * project.width).toInt()}, ${(selectedEval.y * project.height).toInt()}"
+                                },
+                                accent = ElectricCyan
+                            )
+                        }
+                        if (isIkPosingMode && !isDraggingObject) {
+                            CanvasStatusPill(text = "IK ON", accent = ElectricCyan)
+                        }
+                        if (isCameraKeyMode) {
+                            val activeCamBox = scene.cameraBoxes.firstOrNull { it.id == selectedCameraBoxId }
+                            val modeText = when {
+                                scene.cameraBoxes.isEmpty() -> "CAM KEY"
+                                isCameraPreviewMode -> "CAM PREVIEW"
+                                activeCamBox != null -> "DIRECTOR • CAM ${activeCamBox.label}"
+                                else -> "DIRECTOR STAGE"
+                            }
+                            CanvasStatusPill(text = modeText, accent = Color(0xFFF59E6C))
+                        }
+                        if (project.onionSkinEnabled) {
+                            CanvasStatusPill(text = "ONION ±2", accent = ElectricCyan)
+                        }
+                        if (project.showMotionPaths) {
+                            CanvasStatusPill(text = "PATH", accent = ElectricCyan)
+                        }
+                        if (scene.vfxConfig.hasActiveVfx) {
+                            CanvasStatusPill(text = "VFX", accent = VioletLayer)
+                        }
+                    }
+                }
+            }
+
+            // Right Slot: Camera Stage/Preview Toggle cleanly stacked above Zoom/Fit Pill
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (showCameraViewportPill) {
+                    val isDirectorView = isCameraKeyMode && !isCameraPreviewMode && scene.cameraBoxes.isNotEmpty()
+                    Surface(
+                        color = StudioObsidian.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDirectorView) Color(0xFFF59E6C).copy(alpha = 0.85f) else ElectricCyan.copy(alpha = 0.75f)
+                        ),
+                        modifier = Modifier
+                            .clickable(onClick = onToggleCameraViewportMode)
+                            .testTag("camera_viewport_mode_toggle_btn")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AccessibilityNew,
-                                contentDescription = "Toggle Bone Pose Sliders",
-                                tint = if (isBonePoseMode) ElectricCyan else StudioTextSecondary,
-                                modifier = Modifier.size(13.dp)
+                                imageVector = if (isDirectorView) Icons.Rounded.GridView else Icons.Rounded.Videocam,
+                                contentDescription = if (isDirectorView) "Switch to Camera Preview Mode" else "Switch to Director Stage Mode",
+                                tint = if (isDirectorView) Color(0xFFF59E6C) else ElectricCyan,
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = if (isBonePoseMode) "Bone Pose ON" else "Bone Pose",
-                                fontSize = 10.sp,
+                                text = if (isDirectorView) "Stage" else "Preview",
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isBonePoseMode) ElectricCyan else StudioTextSecondary
+                                color = if (isDirectorView) Color(0xFFF59E6C) else ElectricCyan
                             )
                         }
                     }
                 }
-                poseDragHudText?.let { hudText ->
-                    CanvasStatusPill(
-                        text = hudText,
-                        accent = AmberKeyframe
-                    )
-                }
-                if (isDraggingObject && selectedEval != null && poseDragHudText == null) {
-                    CanvasStatusPill(
-                        text = if (isIkPosingMode) {
-                            activeIkHandle?.let { "IK: ${it.label}" } ?: "IK Pose"
-                        } else {
-                            "${(selectedEval.x * project.width).toInt()}, ${(selectedEval.y * project.height).toInt()}"
-                        },
-                        accent = ElectricCyan
-                    )
-                }
-                if (isIkPosingMode && !isDraggingObject) {
-                    CanvasStatusPill(text = "IK ON", accent = ElectricCyan)
-                }
-                if (isCameraKeyMode) {
-                    val activeCamBox = scene.cameraBoxes.firstOrNull { it.id == selectedCameraBoxId }
-                    val modeText = when {
-                        scene.cameraBoxes.isEmpty() -> "CAM KEY"
-                        isCameraPreviewMode -> "CAM PREVIEW"
-                        activeCamBox != null -> "DIRECTOR • CAM ${activeCamBox.label}"
-                        else -> "DIRECTOR STAGE"
+
+                // Minimal Semi-Transparent Zoom/Fit Pill
+                Surface(
+                    color = StudioObsidian.copy(alpha = 0.74f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, StudioBorderSubtle.copy(alpha = 0.9f))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "${(effectiveZoom * 100).toInt()}%",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StudioTextPrimary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    // Quick step cycle: 100% -> 150% -> 100%
+                                    if (effectiveZoom in 0.95f..1.05f) {
+                                        onZoomBy(1.5f)
+                                    } else {
+                                        localPinchZoom = 1f
+                                        localPanX = 0f
+                                        localPanY = 0f
+                                        onResetViewport()
+                                    }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 3.dp)
+                                .testTag("canvas_fit_reset_btn")
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    localPinchZoom = 1f
+                                    localPanX = 0f
+                                    localPanY = 0f
+                                    onResetViewport()
+                                }
+                                .testTag("canvas_center_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CenterFocusStrong,
+                                contentDescription = "Fit canvas",
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
-                    CanvasStatusPill(text = modeText, accent = Color(0xFFF59E6C))
-                }
-                if (project.onionSkinEnabled) {
-                    CanvasStatusPill(text = "ONION ±2", accent = ElectricCyan)
-                }
-                if (project.showMotionPaths) {
-                    CanvasStatusPill(text = "PATH", accent = ElectricCyan)
-                }
-                if (scene.vfxConfig.hasActiveVfx) {
-                    CanvasStatusPill(text = "VFX", accent = VioletLayer)
                 }
             }
         }
@@ -738,42 +841,7 @@ fun EditorCanvasPane(
             }
         }
 
-        // 1-Tap Viewport Viewing Mode Toggle on Stage: Director/Stage Mode <-> Camera Preview Mode
-        if (!isPlaying && !isDrawingMode && (isCameraKeyMode || scene.cameraBoxes.isNotEmpty())) {
-            val isDirectorView = isCameraKeyMode && !isCameraPreviewMode && scene.cameraBoxes.isNotEmpty()
-            Surface(
-                color = StudioObsidian.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (isDirectorView) Color(0xFFF59E6C).copy(alpha = 0.85f) else ElectricCyan.copy(alpha = 0.75f)
-                ),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 8.dp, bottom = 44.dp)
-                    .clickable(onClick = onToggleCameraViewportMode)
-                    .testTag("camera_viewport_mode_toggle_btn")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isDirectorView) Icons.Rounded.GridView else Icons.Rounded.Videocam,
-                        contentDescription = if (isDirectorView) "Switch to Camera Preview Mode" else "Switch to Director Stage Mode",
-                        tint = if (isDirectorView) Color(0xFFF59E6C) else ElectricCyan,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (isDirectorView) "Stage" else "Preview",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isDirectorView) Color(0xFFF59E6C) else ElectricCyan
-                    )
-                }
-            }
-        }
+        // (Camera Viewport Mode toggle is now cleanly stacked inside the coordinated bottom-right HUD slot above.)
 
         // Sleek Floating On-Stage Camera Control HUD Pill (ONLY when Camera Key Mode is active & not playing)
         if (isCameraKeyMode && !isDrawingMode && !isPlaying) {
@@ -1122,3 +1190,132 @@ private fun CanvasStatusPill(text: String, accent: Color) {
         )
     }
 }
+
+/**
+ * Landscape-only quick-tools state and real action callbacks for the floating left pill
+ * in [EditorCanvasPane]. Null in Portrait mode so Portrait stays 100% untouched.
+ */
+data class LandscapeCanvasQuickToolsConfig(
+    val hasAnyLiveDockOpen: Boolean,
+    val isTimelineExpanded: Boolean,
+    val hasCharacterInScene: Boolean,
+    val onToggleOnionSkin: () -> Unit,
+    val onToggleIkSkeleton: () -> Unit,
+    val onToggleGridOverlay: () -> Unit,
+    val onToggleCameraKeyMode: () -> Unit,
+    val onFlipHorizontal: () -> Unit
+)
+
+@Composable
+private fun LandscapeLeftQuickToolsStrip(
+    onionSkinEnabled: Boolean,
+    isIkSkeletonActive: Boolean,
+    hasCharacterInScene: Boolean,
+    showGridOverlay: Boolean,
+    isCameraKeyMode: Boolean,
+    canFlipClip: Boolean,
+    onToggleOnionSkin: () -> Unit,
+    onToggleIkSkeleton: () -> Unit,
+    onToggleGridOverlay: () -> Unit,
+    onToggleCameraKeyMode: () -> Unit,
+    onFlipHorizontal: () -> Unit
+) {
+    Surface(
+        color = StudioObsidian.copy(alpha = 0.78f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, StudioBorderSubtle),
+        modifier = Modifier
+            .width(42.dp)
+            .testTag("landscape_left_quick_tools_strip")
+    ) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp, horizontal = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            QuickStripIconButton(
+                icon = Icons.Rounded.Layers,
+                contentDescription = "Toggle Onion Skin",
+                active = onionSkinEnabled,
+                enabled = true,
+                tag = "quick_strip_onion_btn",
+                onClick = onToggleOnionSkin
+            )
+            QuickStripIconButton(
+                icon = Icons.Rounded.AccessibilityNew,
+                contentDescription = "Toggle IK Skeleton Overlay",
+                active = isIkSkeletonActive,
+                enabled = hasCharacterInScene,
+                tag = "quick_strip_skeleton_btn",
+                onClick = onToggleIkSkeleton
+            )
+            QuickStripIconButton(
+                icon = Icons.Rounded.GridOn,
+                contentDescription = "Toggle Composition Grid",
+                active = showGridOverlay,
+                enabled = true,
+                tag = "quick_strip_grid_btn",
+                onClick = onToggleGridOverlay
+            )
+            QuickStripIconButton(
+                icon = Icons.Rounded.Videocam,
+                contentDescription = "Toggle Camera Box Mode",
+                active = isCameraKeyMode,
+                enabled = true,
+                tag = "quick_strip_camera_btn",
+                onClick = onToggleCameraKeyMode
+            )
+            QuickStripIconButton(
+                icon = Icons.Rounded.Flip,
+                contentDescription = "Flip Selected Clip Horizontal",
+                active = false,
+                enabled = canFlipClip,
+                tag = "quick_strip_flip_btn",
+                onClick = onFlipHorizontal
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickStripIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    enabled: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val bgColor = when {
+        active -> ElectricCyanDim
+        else -> Color.Transparent
+    }
+    val tintColor = when {
+        !enabled -> StudioTextSecondary.copy(alpha = 0.35f)
+        active -> ElectricCyan
+        else -> StudioTextPrimary.copy(alpha = 0.88f)
+    }
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .then(
+                if (active) Modifier.border(0.9.dp, ElectricCyan.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                else Modifier
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tintColor,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+

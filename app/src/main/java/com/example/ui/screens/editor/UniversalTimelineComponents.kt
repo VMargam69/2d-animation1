@@ -42,11 +42,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
 import com.example.engine.*
 import com.example.model.*
 import com.example.ui.theme.*
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -531,7 +539,7 @@ internal fun UniversalTimelineClipBar(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .padding(start = 8.dp, end = 4.dp, top = 1.dp, bottom = 1.dp)
             ) {
                 if (isMultiSelectMode) {
                     Icon(
@@ -940,3 +948,417 @@ internal fun MagneticSnapGuideOverlay(
         }
     }
 }
+
+/**
+ * Optional Landscape Expanded Header extras injected ONLY in Landscape studio mode
+ * so Portrait TimelinePanel layout remains 100% untouched.
+ */
+data class LandscapeTimelineHeaderExtras(
+    val onStepFrame: (Int) -> Unit,
+    val onOpenMotions: () -> Unit,
+    val onTogglePose: () -> Unit,
+    val isPoseActive: Boolean,
+    val onCollapseTimeline: () -> Unit
+)
+
+private data class MiniScrubberClipSpan(
+    val startFraction: Float,
+    val endFraction: Float,
+    val color: Color,
+    val isSelected: Boolean
+)
+
+/**
+ * Landscape Collapsed Mini-Timeline (~68dp..74dp height):
+ * - Center (`weight(1f)`): Slim meta row (selected clip/layer name + live `00:00 · F001/Total`)
+ *   above an interactive tap+drag horizontal scrubber with clean second ticks, clip bars,
+ *   keyframe ticks, and zero per-frame DrawScope allocations.
+ * - Right Quick-Action Strip: `Motions`, `Pose`, `+ Key` pills + far-right Expand Chevron (`^`).
+ */
+@Composable
+internal fun LandscapeCollapsedMiniTimeline(
+    project: ProjectDocument,
+    currentFrame: Int,
+    playbackFrameFlow: StateFlow<Int>,
+    selectedClipId: String?,
+    selectedLayerId: String?,
+    isPoseActive: Boolean,
+    onSeekFrame: (Int) -> Unit,
+    onOpenMotions: () -> Unit,
+    onTogglePose: () -> Unit,
+    onToggleKeyframe: () -> Unit,
+    onExpandTimeline: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val wsSettings = LocalWorkspaceSettings.current
+    val scene = project.activeScene
+    val fps = project.fps.coerceAtLeast(1)
+    val totalFrames = scene.durationFrames.coerceAtLeast(24)
+    val maxFrame = (totalFrames - 1).coerceAtLeast(0)
+
+    val selectedClip = remember(scene.clips, selectedClipId) {
+        scene.clips.firstOrNull { it.id == selectedClipId }
+    }
+    val selectedLayer = remember(scene.layers, selectedClip, selectedLayerId) {
+        val targetLayerId = selectedClip?.layerId ?: selectedLayerId
+        scene.layers.firstOrNull { it.id == targetLayerId }
+    }
+    val headerLabel = remember(selectedClip, selectedLayer) {
+        selectedClip?.name ?: selectedLayer?.name ?: "Scene Timeline"
+    }
+    val hasKeyframeHere = remember(selectedClip, currentFrame) {
+        selectedClip?.keyframes?.any { it.frame == (currentFrame - selectedClip.startFrame) } == true
+    }
+
+    // Precompute lightweight scrubber overlays outside Canvas to keep DrawScope 0-allocation
+    val clipSpans = remember(scene.clips, scene.layers, selectedClipId, totalFrames) {
+        val layerColors = scene.layers.associate { layer ->
+            layer.id to Color(
+                ProceduralRigRenderer.parseColorSafe(layer.colorHex, 0xFF38BDF8.toInt())
+            )
+        }
+        val denom = totalFrames.toFloat().coerceAtLeast(1f)
+        scene.clips.map { clip ->
+            MiniScrubberClipSpan(
+                startFraction = (clip.startFrame / denom).coerceIn(0f, 1f),
+                endFraction = (clip.endFrame / denom).coerceIn(0f, 1f),
+                color = layerColors[clip.layerId] ?: ElectricCyan,
+                isSelected = clip.id == selectedClipId
+            )
+        }
+    }
+    val keyframeFractions = remember(scene.clips, selectedClipId, totalFrames) {
+        val denom = maxFrame.toFloat().coerceAtLeast(1f)
+        val sourceClips = if (selectedClip != null) listOf(selectedClip) else scene.clips
+        sourceClips
+            .flatMap { clip -> clip.keyframes.map { (clip.startFrame + it.frame).coerceIn(0, maxFrame) } }
+            .distinct()
+            .map { it / denom }
+    }
+
+    val liveFrame by playbackFrameFlow.collectAsState()
+    val latestOnSeekFrame by rememberUpdatedState(onSeekFrame)
+    val density = LocalDensity.current
+
+    // Remembered Paint reused every frame inside Canvas (ZERO per-frame allocations)
+    val tickTextPaint = remember(density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(195, 148, 163, 184)
+            textSize = with(density) { 9.sp.toPx() }
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+        }
+    }
+
+    Surface(
+        color = StudioCharcoal.copy(alpha = wsSettings.panelStyle.panelAlpha),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("landscape_collapsed_timeline")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // CENTER MINI-SCRUBBER AREA (weight 1f)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                // Slim top meta row: Selected Clip/Layer name | Live 00:00 · F001/Total
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (selectedClip != null) ElectricCyan else StudioTextMuted)
+                        )
+                        Text(
+                            text = headerLabel,
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectedClip != null) StudioTextPrimary else StudioTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    LiveMiniMetaTimecode(
+                        playbackFrameFlow = playbackFrameFlow,
+                        fps = fps,
+                        totalFrames = totalFrames
+                    )
+                }
+
+                // Rounded Interactive Horizontal Scrubber with >= 4dp vertical & >= 8dp horizontal inner padding
+                Surface(
+                    color = StudioObsidian,
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, StudioBorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .testTag("landscape_mini_scrubber_container")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .pointerInput(maxFrame, density) {
+                                val insetPx = with(density) { 10.dp.toPx() }
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                    var lastFrame = -1
+                                    fun emitForX(x: Float) {
+                                        val target = StudioWorkspaceLayoutMath.mapScrubberXToFrame(
+                                            touchX = x,
+                                            trackWidthPx = widthPx,
+                                            insetPx = insetPx,
+                                            maxFrame = maxFrame
+                                        )
+                                        if (target != lastFrame) {
+                                            lastFrame = target
+                                            latestOnSeekFrame(target)
+                                        }
+                                    }
+                                    down.consume()
+                                    emitForX(down.position.x)
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (change.changedToUpIgnoreConsumed()) {
+                                            change.consume()
+                                            break
+                                        }
+                                        change.consume()
+                                        emitForX(change.position.x)
+                                    }
+                                }
+                            }
+                            .testTag("landscape_mini_scrubber")
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val w = size.width.coerceAtLeast(1f)
+                            val h = size.height.coerceAtLeast(1f)
+                            val trackInsetPx = 10.dp.toPx().coerceAtMost(w * 0.25f)
+                            val usableW = (w - trackInsetPx * 2f).coerceAtLeast(1f)
+                            val totalSeconds = totalFrames.toFloat() / fps.toFloat()
+                            val minLabelSpacingPx = 44.dp.toPx()
+                            val maxLabels = max(2, (usableW / minLabelSpacingPx).toInt())
+                            val secStep = max(1, ceil(totalSeconds / maxLabels.toFloat()).toInt())
+
+                            val labelBaselineY = (tickTextPaint.textSize + 0.5.dp.toPx()).coerceAtMost(h * 0.44f)
+                            val trackTopY = (labelBaselineY + 4.dp.toPx()).coerceAtMost(h - 6.dp.toPx())
+                            val trackHeight = (h - trackTopY - 1.5.dp.toPx()).coerceAtLeast(4.dp.toPx())
+
+                            // Base rail groove mapped strictly within [trackInsetPx .. w - trackInsetPx]
+                            drawRect(
+                                color = StudioPanel,
+                                topLeft = Offset(trackInsetPx, trackTopY),
+                                size = Size(usableW, trackHeight)
+                            )
+
+                            // Subtle clip range bars
+                            for (span in clipSpans) {
+                                val sx = trackInsetPx + span.startFraction * usableW
+                                val ex = trackInsetPx + span.endFraction * usableW
+                                val barW = (ex - sx).coerceAtLeast(3.dp.toPx())
+                                val maxBarW = (trackInsetPx + usableW - sx).coerceAtLeast(0f)
+                                drawRect(
+                                    color = span.color.copy(alpha = if (span.isSelected) 0.50f else 0.24f),
+                                    topLeft = Offset(sx, trackTopY + 1.dp.toPx()),
+                                    size = Size(barW.coerceAtMost(maxBarW), (trackHeight - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()))
+                                )
+                            }
+
+                            // Second ticks & crisp second labels (`0s, 1s, 2s...`)
+                            val nativeCanvas = drawContext.canvas.nativeCanvas
+                            var sec = 0
+                            while (sec <= ceil(totalSeconds).toInt()) {
+                                val frac = (sec.toFloat() * fps.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
+                                val x = trackInsetPx + frac * usableW
+                                val isMajor = (sec % secStep == 0)
+                                drawLine(
+                                    color = if (isMajor) StudioBorder else StudioBorderSubtle.copy(alpha = 0.65f),
+                                    start = Offset(x, trackTopY - 2.dp.toPx()),
+                                    end = Offset(x, h),
+                                    strokeWidth = if (isMajor) 1.2.dp.toPx() else 0.8.dp.toPx()
+                                )
+                                if (isMajor && x <= w - 18.dp.toPx()) {
+                                    // Extra horizontal clearance on `0s` so frame-0 playhead never clips the "0"
+                                    val labelNudgePx = if (sec == 0) 6.dp.toPx() else 3.dp.toPx()
+                                    nativeCanvas.drawText("${sec}s", x + labelNudgePx, labelBaselineY, tickTextPaint)
+                                }
+                                sec++
+                            }
+
+                            // Subtle amber keyframe tick marks
+                            val kfY = trackTopY + trackHeight * 0.5f
+                            val kfRadius = 2.2.dp.toPx()
+                            for (kfFrac in keyframeFractions) {
+                                val kx = trackInsetPx + kfFrac * usableW
+                                drawCircle(
+                                    color = AmberKeyframe,
+                                    radius = kfRadius,
+                                    center = Offset(kx, kfY)
+                                )
+                            }
+
+                            // Playhead vertical line + crisp top cap anchored on the track bar (below second labels!)
+                            val playFrac = if (maxFrame > 0) (liveFrame.toFloat() / maxFrame.toFloat()).coerceIn(0f, 1f) else 0f
+                            val px = trackInsetPx + playFrac * usableW
+                            val capW = 8.dp.toPx()
+                            val capH = 3.5.dp.toPx()
+                            val capTopY = (trackTopY - capH).coerceAtLeast(labelBaselineY + 1.dp.toPx())
+                            drawLine(
+                                color = CoralPlayhead,
+                                start = Offset(px, capTopY),
+                                end = Offset(px, h),
+                                strokeWidth = 2.dp.toPx()
+                            )
+                            drawRect(
+                                color = CoralPlayhead,
+                                topLeft = Offset((px - capW * 0.5f).coerceIn(0f, (w - capW).coerceAtLeast(0f)), capTopY),
+                                size = Size(capW, capH)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // RIGHT QUICK-ACTION STRIP: Motions | Pose | + Key | Expand Chevron (^)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                MiniTimelineQuickPill(
+                    label = "Motions",
+                    icon = Icons.Rounded.DirectionsRun,
+                    accent = ElectricCyan,
+                    active = false,
+                    testTag = "landscape_mini_motions_btn",
+                    onClick = onOpenMotions
+                )
+                MiniTimelineQuickPill(
+                    label = "Pose",
+                    icon = Icons.Rounded.AccessibilityNew,
+                    accent = AmberKeyframe,
+                    active = isPoseActive,
+                    testTag = "landscape_mini_pose_btn",
+                    onClick = onTogglePose
+                )
+                MiniTimelineQuickPill(
+                    label = "+ Key",
+                    icon = Icons.Rounded.Diamond,
+                    accent = AmberKeyframe,
+                    active = hasKeyframeHere,
+                    testTag = "landscape_mini_key_btn",
+                    onClick = onToggleKeyframe
+                )
+
+                // Far-right Expand Chevron (`^`, >= 40dp touch target)
+                Surface(
+                    color = StudioPanel,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .size(width = 42.dp, height = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onExpandTimeline)
+                        .testTag("landscape_timeline_expand_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "Expand multi-track timeline",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveMiniMetaTimecode(
+    playbackFrameFlow: StateFlow<Int>,
+    fps: Int,
+    totalFrames: Int
+) {
+    val frame by playbackFrameFlow.collectAsState()
+    val safeFps = fps.coerceAtLeast(1)
+    val totalSec = frame / safeFps
+    val mins = totalSec / 60
+    val secs = totalSec % 60
+    val label = String.format(Locale.US, "%02d:%02d · F%03d/%d", mins, secs, frame + 1, totalFrames)
+    Text(
+        text = label,
+        fontSize = 10.sp,
+        lineHeight = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = ElectricCyan,
+        maxLines = 1
+    )
+}
+
+@Composable
+private fun MiniTimelineQuickPill(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    active: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (active) accent.copy(alpha = 0.22f) else StudioPanel,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (active) accent else StudioBorderSubtle),
+        modifier = Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) accent else accent.copy(alpha = 0.9f),
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (active) accent else StudioTextPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}
+

@@ -23,7 +23,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.LocalWorkspaceSettings
 import com.example.model.ProjectDocument
+import com.example.model.StatusBarPreference
 import com.example.ui.theme.*
 
 /**
@@ -52,6 +54,20 @@ fun EditorTopToolbar(
 ) {
     var overflowOpen by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    val wsSettings = LocalWorkspaceSettings.current
+    val landscapeSafeInsets = if (compactLandscape) {
+        val topInsets = if (wsSettings.statusBar == StatusBarPreference.VISIBLE) {
+            WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+        } else {
+            WindowInsets.displayCutout.only(WindowInsetsSides.Top)
+        }
+        val horizontalInsets = WindowInsets.displayCutout
+            .union(WindowInsets.navigationBars)
+            .only(WindowInsetsSides.Horizontal)
+        topInsets.union(horizontalInsets)
+    } else {
+        null
+    }
 
     Column(
         modifier = Modifier
@@ -61,7 +77,13 @@ fun EditorTopToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .then(
+                    if (landscapeSafeInsets != null) {
+                        Modifier.windowInsetsPadding(landscapeSafeInsets)
+                    } else {
+                        Modifier.statusBarsPadding()
+                    }
+                )
                 .height(if (compactLandscape) 42.dp else 50.dp)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -152,28 +174,6 @@ fun EditorTopToolbar(
                 testTag = "editor_onion_skin_btn",
                 onClick = onToggleOnionSkin
             )
-
-            // Zen / Fullscreen Stage Preview Toggle
-            CompactTopIconAction(
-                icon = if (isZenMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                contentDescription = "Fullscreen Zen Preview",
-                tint = if (isZenMode) ElectricCyan else StudioTextSecondary,
-                enabled = true,
-                testTag = "editor_zen_mode_btn",
-                onClick = onToggleZenMode
-            )
-
-            // Direct Studio Workspace Settings shortcut on wide landscape screens
-            if (compactLandscape) {
-                CompactTopIconAction(
-                    icon = Icons.Rounded.Settings,
-                    contentDescription = "Studio Workspace Settings",
-                    tint = ElectricCyan,
-                    enabled = true,
-                    testTag = "editor_workspace_settings_btn",
-                    onClick = onOpenWorkspaceSettings
-                )
-            }
 
             // Zen / Fullscreen Stage Preview Toggle
             CompactTopIconAction(

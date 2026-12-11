@@ -101,6 +101,123 @@ object StudioWorkspaceLayoutMath {
         ToolRailStyle.ICONS_AND_LABELS -> 76f
     }
 
+    /**
+     * Computes Landscape Collapsed Mini-Timeline height in dp (~68dp..74dp scaled with [uiSize]),
+     * clamped safely so the live 2D canvas preview above never collapses on ultra-short screens.
+     */
+    fun computeLandscapeCollapsedTimelineHeightDp(
+        workspaceHeightDp: Float,
+        uiSize: UiSizeScale
+    ): Float {
+        val target = when (uiSize) {
+            UiSizeScale.COMPACT -> 68f
+            UiSizeScale.NORMAL -> 70f
+            UiSizeScale.LARGE -> 74f
+        }
+        val safeWorkspace = workspaceHeightDp.coerceAtLeast(160f)
+        val maxAllowed = (safeWorkspace - 120f).coerceAtLeast(64f)
+        return target.coerceAtMost(maxAllowed).coerceIn(64f, 76f)
+    }
+
+    /**
+     * Computes Landscape Expanded Multi-Track Timeline height in dp (~48%..52% of workspace height),
+     * guaranteeing at least [minCanvasPreviewDp] live canvas preview strip above even on compact
+     * 360dp landscape phones.
+     */
+    fun computeLandscapeExpandedTimelineHeightDp(
+        workspaceHeightDp: Float,
+        minCanvasPreviewDp: Float = 120f
+    ): Float {
+        val safeWorkspace = workspaceHeightDp.coerceAtLeast(200f)
+        val desired = safeWorkspace * 0.50f
+        val maxForCanvas = (safeWorkspace - minCanvasPreviewDp).coerceAtLeast(safeWorkspace * 0.42f)
+        val minExpanded = 136f.coerceAtMost(maxForCanvas)
+        return desired.coerceIn(minExpanded, maxForCanvas)
+    }
+
+    /**
+     * Returns Landscape Expanded Timeline height as a fraction of workspace height.
+     */
+    fun computeLandscapeExpandedTimelineFraction(
+        workspaceHeightDp: Float,
+        minCanvasPreviewDp: Float = 120f
+    ): Float {
+        val safeWorkspace = workspaceHeightDp.coerceAtLeast(200f)
+        return (computeLandscapeExpandedTimelineHeightDp(safeWorkspace, minCanvasPreviewDp) / safeWorkspace)
+            .coerceIn(0.36f, 0.58f)
+    }
+
+    /**
+     * Returns right slide-over inspector drawer width in dp for Landscape mode,
+     * leaving at least 55% of the stage width for live 2D canvas preview.
+     */
+    fun computeLandscapeRightInspectorWidthDp(availableStageWidthDp: Float): Float {
+        val safeStage = availableStageWidthDp.coerceAtLeast(320f)
+        val desired = (safeStage * 0.38f).coerceIn(248f, 360f)
+        return desired.coerceAtMost(safeStage * 0.45f)
+    }
+
+    const val MIN_LANDSCAPE_LEFT_QUICK_STRIP_MARGIN_DP = 52f
+
+    /**
+     * Computes exact free horizontal pillarbox margin (in dp) on the left of the aspect-fitted
+     * stage rect inside `EditorCanvasPane`'s container.
+     */
+    fun computeLandscapeCanvasLeftMarginDp(
+        canvasContainerWidthDp: Float,
+        canvasContainerHeightDp: Float,
+        stageAspectRatio: Float
+    ): Float {
+        if (canvasContainerWidthDp <= 0f || canvasContainerHeightDp <= 0f) return 0f
+        val safeAspect = stageAspectRatio.coerceIn(0.4f, 2.5f)
+        val availW = (canvasContainerWidthDp - 12f).coerceAtLeast(100f)
+        val availH = (canvasContainerHeightDp - 10f).coerceAtLeast(88f)
+        val fitWidth = minOf(availW, availH * safeAspect).coerceAtLeast(100f)
+        return ((canvasContainerWidthDp - fitWidth) * 0.5f).coerceAtLeast(0f)
+    }
+
+    /**
+     * Pure anti-overlap visibility guard for the Landscape Left-Side Smart Floating Quick-Tools Strip.
+     * Returns `true` ONLY when Landscape mode is active, no right inspector is open, timeline is
+     * collapsed, zoom is near default (`<= 1.05f`), and free left pillarbox margin is `>= 52.dp`.
+     */
+    fun shouldShowLandscapeCanvasLeftQuickStrip(
+        isLandscapeStudioLayout: Boolean,
+        hasAnyLiveDockOpen: Boolean,
+        isTimelineExpanded: Boolean,
+        canvasZoom: Float,
+        canvasContainerWidthDp: Float,
+        canvasContainerHeightDp: Float,
+        stageAspectRatio: Float
+    ): Boolean {
+        if (!isLandscapeStudioLayout) return false
+        if (hasAnyLiveDockOpen) return false
+        if (isTimelineExpanded) return false
+        if (canvasZoom > 1.05f) return false
+        val leftMarginDp = computeLandscapeCanvasLeftMarginDp(
+            canvasContainerWidthDp = canvasContainerWidthDp,
+            canvasContainerHeightDp = canvasContainerHeightDp,
+            stageAspectRatio = stageAspectRatio
+        )
+        return leftMarginDp >= MIN_LANDSCAPE_LEFT_QUICK_STRIP_MARGIN_DP
+    }
+
+    /**
+     * Maps horizontal touch X coordinate inside an inset mini-scrubber track accurately to `[0..maxFrame]`.
+     */
+    fun mapScrubberXToFrame(
+        touchX: Float,
+        trackWidthPx: Float,
+        insetPx: Float,
+        maxFrame: Int
+    ): Int {
+        if (maxFrame <= 0) return 0
+        val safeInset = insetPx.coerceAtLeast(0f).coerceAtMost(trackWidthPx * 0.45f)
+        val usableWidth = (trackWidthPx - safeInset * 2f).coerceAtLeast(1f)
+        val frac = ((touchX - safeInset) / usableWidth).coerceIn(0f, 1f)
+        return kotlin.math.round(frac * maxFrame).toInt().coerceIn(0, maxFrame)
+    }
+
     fun parseStatusBar(name: String?): StatusBarPreference =
         StatusBarPreference.entries.firstOrNull { it.name == name } ?: StatusBarPreference.VISIBLE
 

@@ -803,6 +803,11 @@ object CharacterRecolorAndroid {
     ): Bitmap {
         val targetRgb = CharacterRecolorCore.parseHexRgb(targetSkinHex) ?: return source
         val baseRgb = baseSkinHex?.let { CharacterRecolorCore.parseHexRgb(it) }
+        val nativeOut = source.copy(Bitmap.Config.ARGB_8888, true)
+        if (nativeOut != null && NativePixelTurbo.recolorBitmapSkinInPlace(nativeOut, targetRgb, baseRgb)) {
+            return nativeOut
+        }
+        nativeOut?.recycle()
         val w = source.width
         val h = source.height
         val pixels = IntArray(w * h)
@@ -831,10 +836,21 @@ object CharacterRecolorAndroid {
             val ry = (box.v0 * h).roundToInt().coerceIn(0, h - 1)
             val rw = ((box.u1 * w).roundToInt() - rx).coerceIn(1, w - rx)
             val rh = ((box.v1 * h).roundToInt() - ry).coerceIn(1, h - ry)
-            val region = IntArray(rw * rh)
-            out.getPixels(region, 0, rw, rx, ry, rw, rh)
-            val recolored = CharacterRecolorCore.recolorGarmentPixels(region, targetRgb, protectSkin = protectSkin)
-            out.setPixels(recolored, 0, rw, rx, ry, rw, rh)
+            val handledNative = NativePixelTurbo.recolorBitmapGarmentRegionInPlace(
+                bitmap = out,
+                rx = rx,
+                ry = ry,
+                rw = rw,
+                rh = rh,
+                targetGarmentRgb = targetRgb,
+                protectSkin = protectSkin
+            )
+            if (!handledNative) {
+                val region = IntArray(rw * rh)
+                out.getPixels(region, 0, rw, rx, ry, rw, rh)
+                val recolored = CharacterRecolorCore.recolorGarmentPixels(region, targetRgb, protectSkin = protectSkin)
+                out.setPixels(recolored, 0, rw, rx, ry, rw, rh)
+            }
         }
         return out
     }
@@ -847,6 +863,20 @@ object CharacterRecolorAndroid {
         val targetRgb = CharacterRecolorCore.parseHexRgb(targetGarmentHex) ?: return source
         val w = source.width
         val h = source.height
+        val nativeOut = source.copy(Bitmap.Config.ARGB_8888, true)
+        if (nativeOut != null && NativePixelTurbo.recolorBitmapGarmentRegionInPlace(
+                bitmap = nativeOut,
+                rx = 0,
+                ry = 0,
+                rw = w,
+                rh = h,
+                targetGarmentRgb = targetRgb,
+                protectSkin = protectSkin
+            )
+        ) {
+            return nativeOut
+        }
+        nativeOut?.recycle()
         val pixels = IntArray(w * h)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
         val recolored = CharacterRecolorCore.recolorGarmentPixels(pixels, targetRgb, protectSkin = protectSkin)

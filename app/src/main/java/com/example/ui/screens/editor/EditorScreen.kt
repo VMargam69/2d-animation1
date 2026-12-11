@@ -6,6 +6,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -215,6 +218,7 @@ fun EditorScreen(
     var isBonePoseMode by remember { mutableStateOf(false) }
     var isBoneSocketDockOpen by remember { mutableStateOf(false) }
     var bonePoseAutoKey by remember { mutableStateOf(true) }
+    var isLandscapeTimelineExpanded by remember { mutableStateOf(false) }
     val bonePoseState = remember { EditorBonePoseState() }
 
     val activeScene = state.project.activeScene
@@ -328,6 +332,13 @@ fun EditorScreen(
         if (isInlineInspectorSheetOpen) {
             isBonePoseMode = false
             isBoneSocketDockOpen = false
+        }
+    }
+
+    // Keep Landscape Right Slide-Over Inspector spacious while preserving interactive Collapsed Mini-Timeline
+    LaunchedEffect(hasAnyLiveDockOpen) {
+        if (hasAnyLiveDockOpen && isLandscapeTimelineExpanded) {
+            isLandscapeTimelineExpanded = false
         }
     }
 
@@ -767,9 +778,50 @@ fun EditorScreen(
                     val workspaceHeightPx = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(240f) }
 
                     if (isLandscapeWide) {
-                        val (canvasWeight, rightDockWeight) =
-                            StudioWorkspaceLayoutMath.computeLandscapeSplitWeights(hasAnyLiveDockOpen)
-                        Row(modifier = Modifier.fillMaxSize()) {
+                        val collapsedTimelineHeightDp = StudioWorkspaceLayoutMath.computeLandscapeCollapsedTimelineHeightDp(
+                            workspaceHeightDp = maxHeight.value,
+                            uiSize = workspaceSettings.uiSize
+                        )
+                        val expandedTimelineHeightDp = StudioWorkspaceLayoutMath.computeLandscapeExpandedTimelineHeightDp(
+                            workspaceHeightDp = maxHeight.value
+                        )
+                        val animatedTimelineHeight by animateDpAsState(
+                            targetValue = if (isLandscapeTimelineExpanded) expandedTimelineHeightDp.dp else collapsedTimelineHeightDp.dp,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "landscape_timeline_height"
+                        )
+                        val openLandscapeMotions: () -> Unit = {
+                            val charClip = selectedCharacterClip ?: activeScene.clips.firstOrNull { it.characterId != null }
+                            val charId = charClip?.characterId
+                            if (charClip != null && charId != null) {
+                                if (state.selectedClipId != charClip.id) onSelectClip(charClip.id)
+                                onOpenPresetsForSelectedChar(charId, charClip.id)
+                            } else {
+                                onOpenCharacterLibrary()
+                            }
+                        }
+                        val toggleLandscapePose: () -> Unit = {
+                            val charClip = selectedCharacterClip ?: activeScene.clips.firstOrNull { it.characterId != null }
+                            if (charClip != null) {
+                                if (state.selectedClipId != charClip.id) onSelectClip(charClip.id)
+                                if (isInlineInspectorSheetOpen) onCloseSheet()
+                                isBoneSocketDockOpen = false
+                                isBonePoseMode = !isBonePoseMode
+                            } else {
+                                onOpenCharacterLibrary()
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(
+                                    WindowInsets.displayCutout
+                                        .union(WindowInsets.navigationBars)
+                                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                                )
+                        ) {
+                            // LEFT: Scrollable Tool Rail above Pinned Bottom-Left Timecode + Play/Pause Dock
                             LandscapeToolRail(
                                 selectedClip = state.selectedClip,
                                 activeSheet = state.activeSheet,
@@ -832,154 +884,226 @@ fun EditorScreen(
                                 onDuplicateClip = onDuplicateClip,
                                 onFlipHorizontal = { onFlipClip(true) },
                                 onDeleteClip = onDeleteClip,
-                                onOpenWorkspaceSettings = { onOpenSheet(ActiveEditorSheet.WORKSPACE_SETTINGS) }
+                                onOpenWorkspaceSettings = { onOpenSheet(ActiveEditorSheet.WORKSPACE_SETTINGS) },
+                                playbackFrameFlow = playbackFrameFlow,
+                                fps = state.project.fps,
+                                isPlaying = state.isPlaying,
+                                onTogglePlayback = onTogglePlayback,
+                                pinnedDockHeightDp = collapsedTimelineHeightDp.dp
                             )
                             VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
-                        EditorCanvasPane(
-                            project = state.project,
-                            currentFrame = state.currentFrame,
-                            playbackFrameFlow = playbackFrameFlow,
-                            bitmapVersionFlow = bitmapVersionFlow,
-                            isPlaying = state.isPlaying,
-                            charactersById = state.charactersById,
-                            selectedClipId = state.selectedClipId,
-                            canvasZoom = state.canvasZoom,
-                            canvasPanX = state.canvasPanX,
-                            canvasPanY = state.canvasPanY,
-                            isDrawingMode = state.isDrawingMode,
-                            isIkPosingMode = state.isIkPosingMode,
-                            ikFlipBend = state.ikFlipBend,
-                            ikJointLimitsEnabled = state.ikJointLimitsEnabled,
-                            isCameraKeyMode = state.isCameraKeyMode,
-                            selectedCameraBoxId = state.selectedCameraBoxId,
-                            isCameraPreviewMode = state.isCameraPreviewMode,
-                            isBonePoseMode = isBonePoseMode,
-                            liveBonePoseState = bonePoseState,
-                            showGridOverlay = showGridOverlay,
-                            brushColorHex = state.brushColorHex,
-                            brushWidthRatio = state.brushWidthRatio,
-                            brushStyle = state.brushStyle,
-                            sceneRenderer = sceneRenderer,
-                            onSelectClip = onSelectClip,
-                            onCommitClipTranslation = onCommitClipTranslation,
-                            onCommitIkPose = onCommitIkPose,
-                            onCommitCameraPan = onCommitCameraPan,
-                            onSelectCameraBox = onSelectCameraBox,
-                            onAddCameraBox = onAddCameraBox,
-                            onToggleCameraViewportMode = onToggleCameraViewportMode,
-                            onCommitCameraBoxTransform = onCommitCameraBoxTransform,
-                            onUpdateCamera = onUpdateCamera,
-                            onOpenCameraStudio = { onOpenSheet(ActiveEditorSheet.CAMERA_CHROMA_STUDIO) },
-                            onResetCamera = onResetAllCameraKeyframes,
-                            onExitCameraKeyMode = onToggleCameraKeyMode,
-                            onToggleIkFlipBend = onToggleIkFlipBend,
-                            onToggleIkJointLimits = onToggleIkJointLimits,
-                            onMirrorIkPose = onMirrorIkPose,
-                            onStampPoseKey = onStampPoseKey,
-                            onResetPoseAtFrame = onResetPoseAtCurrentFrame,
-                            onOpenIkStudio = onOpenIkStudio,
-                            onExitIkPosingMode = onToggleIkPosingMode,
-                            onToggleBonePoseMode = { isBonePoseMode = !isBonePoseMode },
-                            onFinishStroke = onFinishStroke,
-                            onBrushStyleChange = onBrushStyleChange,
-                            onUndoStroke = onUndoStroke,
-                            onClearStrokes = onClearStrokes,
-                            onExitDrawingMode = onToggleDrawingMode,
-                            onZoomBy = onZoomCanvas,
-                            onResetViewport = onResetViewport,
-                            onQuickAddCharacter = onOpenCharacterLibrary,
-                            isWorldStudioOpen = isWorldVfxDockOpen,
-                            worldDragTargetLabel = activeWorldDragTarget?.label,
-                            onWorldDragDelta = handleWorldDragDelta,
-                            modifier = Modifier
-                                .weight(canvasWeight)
-                                .fillMaxHeight()
-                        )
-                        VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
-                        if (hasAnyLiveDockOpen) {
-                            renderActiveLiveDock(
-                                false,
-                                Modifier
-                                    .weight(rightDockWeight)
-                                    .fillMaxHeight()
-                            )
-                        } else {
-                            TimelinePanel(
-                            project = state.project,
-                            currentFrame = state.currentFrame,
-                            playbackFrameFlow = playbackFrameFlow,
-                            isPlaying = state.isPlaying,
-                            isLooping = state.isLooping,
-                            playbackSpeed = state.playbackSpeed,
-                            selectedClipId = state.selectedClipId,
-                            selectedLayerId = state.selectedLayerId,
-                            timelineZoom = state.timelineZoom,
-                            onSelectScene = onSelectScene,
-                            onAddScene = onAddScene,
-                            onDuplicateScene = onDuplicateScene,
-                            onTogglePlayback = onTogglePlayback,
-                            onSeekFrame = onSeekFrame,
-                            onToggleLoop = onToggleLoop,
-                            onCyclePlaybackSpeed = onCyclePlaybackSpeed,
-                            onToggleKeyframe = onToggleKeyframe,
-                            onSelectKeyframeNode = onSelectKeyframeNode,
-                            onCycleSelectedKeyframeEasing = onCycleSelectedKeyframeEasing,
-                            onOpenEasingEditor = { onOpenSheet(ActiveEditorSheet.EASING_CURVE_EDITOR) },
-                            onAdjustTimelineZoom = onAdjustTimelineZoom,
-                            onSelectClip = { onSelectClip(it) },
-                            onToggleLayerVisibility = onToggleLayerVisibility,
-                            onToggleLayerLock = onToggleLayerLock,
-                            onBringLayerToFront = onBringLayerToFront,
-                            onSendLayerToBack = onSendLayerToBack,
-                            onBringLayerForward = onBringLayerForward,
-                            onSendLayerBackward = onSendLayerBackward,
-                            onMoveLayerToPosition = onMoveLayerToPosition,
-                            onDuplicateLayer = onDuplicateLayer,
-                            onDeleteLayer = onDeleteLayer,
-                            onOpenLayerManager = { onOpenSheet(ActiveEditorSheet.LAYER_MANAGER) },
-                            onTrimAudioClip = onTrimAudioClip,
-                            waveformSensitivity = state.waveformSensitivity,
-                            onWaveformSensitivityChange = onWaveformSensitivityChange,
-                            onDropFacialExpression = onDropFacialExpression,
-                            onSetFacialShapeOverride = onSetFacialShapeOverride,
-                            onClearFacialShapeOverrides = onClearFacialShapeOverrides,
-                            onToggleCameraLayerEnabled = onToggleCameraLayerEnabled,
-                            onToggleCameraLayerLocked = onToggleCameraLayerLocked,
-                            onSelectCameraKeyframe = onSelectCameraKeyframe,
-                            onStampCameraKeyframe = { onUpdateCamera { it } },
-                            onOpenCameraStudio = { onOpenSheet(ActiveEditorSheet.CAMERA_CHROMA_STUDIO) },
-                            isCameraKeyMode = state.isCameraKeyMode,
-                            selectedCameraBoxId = state.selectedCameraBoxId,
-                            onAddCameraBox = onAddCameraBox,
-                            onSelectCameraBox = onSelectCameraBox,
-                            onTrimOrMoveCameraBox = onTrimOrMoveCameraBox,
-                            onDuplicateCameraBox = onDuplicateCameraBox,
-                            onSplitCameraBox = onSplitCameraBox,
-                            onDeleteCameraBox = onDeleteCameraBox,
-                            onDeleteCameraBoxRipple = onDeleteCameraBoxRipple,
-                            onTrimCameraBoxToPlayhead = onTrimCameraBoxToPlayhead,
-                            onCycleCameraBoxEasing = onCycleCameraBoxEasing,
-                            onSetTimelineZoom = onSetTimelineZoom,
-                            onToggleClipHoldCut = onToggleClipHoldCut,
-                            onSplitClip = onSplitClipById,
-                            onDuplicateClip = onDuplicateClipById,
-                            onTrimClipToPlayhead = onTrimClipToPlayhead,
-                            onDeleteClip = onDeleteClipById,
-                            onTrimOrMoveClip = onTrimOrMoveClip,
-                            onMoveClipAcrossTracks = onMoveClipAcrossTracks,
-                            isMultiSelectMode = state.isTimelineMultiSelectMode,
-                            selectedClipIds = state.selectedTimelineClipIds,
-                            onToggleMultiSelectMode = onToggleTimelineMultiSelectMode,
-                            onToggleClipMultiSelect = onToggleTimelineClipMultiSelect,
-                            onSelectAllClips = onSelectAllTimelineClips,
-                            onDeleteSelectedClips = onDeleteSelectedTimelineClips,
+
+                            // RIGHT WORKSPACE: Live 2D Canvas (+ Right Slide-Over Inspector) stacked above Collapsible NLE Timeline
+                            Column(
                                 modifier = Modifier
-                                    .weight(rightDockWeight)
+                                    .weight(1f)
                                     .fillMaxHeight()
-                            )
+                            ) {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                ) {
+                                    val rightInspectorWidthDp =
+                                        StudioWorkspaceLayoutMath.computeLandscapeRightInspectorWidthDp(maxWidth.value)
+                                    Row(modifier = Modifier.fillMaxSize()) {
+                                        EditorCanvasPane(
+                                            project = state.project,
+                                            currentFrame = state.currentFrame,
+                                            playbackFrameFlow = playbackFrameFlow,
+                                            bitmapVersionFlow = bitmapVersionFlow,
+                                            isPlaying = state.isPlaying,
+                                            charactersById = state.charactersById,
+                                            selectedClipId = state.selectedClipId,
+                                            canvasZoom = state.canvasZoom,
+                                            canvasPanX = state.canvasPanX,
+                                            canvasPanY = state.canvasPanY,
+                                            isDrawingMode = state.isDrawingMode,
+                                            isIkPosingMode = state.isIkPosingMode,
+                                            ikFlipBend = state.ikFlipBend,
+                                            ikJointLimitsEnabled = state.ikJointLimitsEnabled,
+                                            isCameraKeyMode = state.isCameraKeyMode,
+                                            selectedCameraBoxId = state.selectedCameraBoxId,
+                                            isCameraPreviewMode = state.isCameraPreviewMode,
+                                            isBonePoseMode = isBonePoseMode,
+                                            liveBonePoseState = bonePoseState,
+                                            showGridOverlay = showGridOverlay,
+                                            brushColorHex = state.brushColorHex,
+                                            brushWidthRatio = state.brushWidthRatio,
+                                            brushStyle = state.brushStyle,
+                                            sceneRenderer = sceneRenderer,
+                                            onSelectClip = onSelectClip,
+                                            onCommitClipTranslation = onCommitClipTranslation,
+                                            onCommitIkPose = onCommitIkPose,
+                                            onCommitCameraPan = onCommitCameraPan,
+                                            onSelectCameraBox = onSelectCameraBox,
+                                            onAddCameraBox = onAddCameraBox,
+                                            onToggleCameraViewportMode = onToggleCameraViewportMode,
+                                            onCommitCameraBoxTransform = onCommitCameraBoxTransform,
+                                            onUpdateCamera = onUpdateCamera,
+                                            onOpenCameraStudio = { onOpenSheet(ActiveEditorSheet.CAMERA_CHROMA_STUDIO) },
+                                            onResetCamera = onResetAllCameraKeyframes,
+                                            onExitCameraKeyMode = onToggleCameraKeyMode,
+                                            onToggleIkFlipBend = onToggleIkFlipBend,
+                                            onToggleIkJointLimits = onToggleIkJointLimits,
+                                            onMirrorIkPose = onMirrorIkPose,
+                                            onStampPoseKey = onStampPoseKey,
+                                            onResetPoseAtFrame = onResetPoseAtCurrentFrame,
+                                            onOpenIkStudio = onOpenIkStudio,
+                                            onExitIkPosingMode = onToggleIkPosingMode,
+                                            onToggleBonePoseMode = { isBonePoseMode = !isBonePoseMode },
+                                            onFinishStroke = onFinishStroke,
+                                            onBrushStyleChange = onBrushStyleChange,
+                                            onUndoStroke = onUndoStroke,
+                                            onClearStrokes = onClearStrokes,
+                                            onExitDrawingMode = onToggleDrawingMode,
+                                            onZoomBy = onZoomCanvas,
+                                            onResetViewport = onResetViewport,
+                                            onQuickAddCharacter = onOpenCharacterLibrary,
+                                            isWorldStudioOpen = isWorldVfxDockOpen,
+                                            worldDragTargetLabel = activeWorldDragTarget?.label,
+                                            onWorldDragDelta = handleWorldDragDelta,
+                                            landscapeQuickTools = LandscapeCanvasQuickToolsConfig(
+                                                hasAnyLiveDockOpen = hasAnyLiveDockOpen,
+                                                isTimelineExpanded = isLandscapeTimelineExpanded,
+                                                hasCharacterInScene = activeScene.clips.any { it.characterId != null },
+                                                onToggleOnionSkin = onToggleOnionSkin,
+                                                onToggleIkSkeleton = {
+                                                    val charClip = selectedCharacterClip
+                                                        ?: activeScene.clips.firstOrNull { it.characterId != null }
+                                                    if (charClip != null) {
+                                                        if (state.selectedClipId != charClip.id) onSelectClip(charClip.id)
+                                                        onToggleIkPosingMode()
+                                                    }
+                                                },
+                                                onToggleGridOverlay = { showGridOverlay = !showGridOverlay },
+                                                onToggleCameraKeyMode = onToggleCameraKeyMode,
+                                                onFlipHorizontal = { onFlipClip(true) }
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                        )
+
+                                        if (hasAnyLiveDockOpen) {
+                                            VerticalDivider(color = StudioBorderSubtle, thickness = 1.dp)
+                                            renderActiveLiveDock(
+                                                false,
+                                                Modifier
+                                                    .width(rightInspectorWidthDp.dp)
+                                                    .fillMaxHeight()
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = StudioBorderSubtle, thickness = 1.dp)
+
+                                // Two-State Collapsible Landscape Timeline (Collapsed Mini-Scrubber <-> Expanded Multi-Track NLE)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(animatedTimelineHeight)
+                                ) {
+                                    if (isLandscapeTimelineExpanded) {
+                                        TimelinePanel(
+                                            project = state.project,
+                                            currentFrame = state.currentFrame,
+                                            playbackFrameFlow = playbackFrameFlow,
+                                            isPlaying = state.isPlaying,
+                                            isLooping = state.isLooping,
+                                            playbackSpeed = state.playbackSpeed,
+                                            selectedClipId = state.selectedClipId,
+                                            selectedLayerId = state.selectedLayerId,
+                                            timelineZoom = state.timelineZoom,
+                                            onSelectScene = onSelectScene,
+                                            onAddScene = onAddScene,
+                                            onDuplicateScene = onDuplicateScene,
+                                            onTogglePlayback = onTogglePlayback,
+                                            onSeekFrame = onSeekFrame,
+                                            onToggleLoop = onToggleLoop,
+                                            onCyclePlaybackSpeed = onCyclePlaybackSpeed,
+                                            onToggleKeyframe = onToggleKeyframe,
+                                            onSelectKeyframeNode = onSelectKeyframeNode,
+                                            onCycleSelectedKeyframeEasing = onCycleSelectedKeyframeEasing,
+                                            onOpenEasingEditor = { onOpenSheet(ActiveEditorSheet.EASING_CURVE_EDITOR) },
+                                            onAdjustTimelineZoom = onAdjustTimelineZoom,
+                                            onSelectClip = { onSelectClip(it) },
+                                            onToggleLayerVisibility = onToggleLayerVisibility,
+                                            onToggleLayerLock = onToggleLayerLock,
+                                            onBringLayerToFront = onBringLayerToFront,
+                                            onSendLayerToBack = onSendLayerToBack,
+                                            onBringLayerForward = onBringLayerForward,
+                                            onSendLayerBackward = onSendLayerBackward,
+                                            onMoveLayerToPosition = onMoveLayerToPosition,
+                                            onDuplicateLayer = onDuplicateLayer,
+                                            onDeleteLayer = onDeleteLayer,
+                                            onOpenLayerManager = { onOpenSheet(ActiveEditorSheet.LAYER_MANAGER) },
+                                            onTrimAudioClip = onTrimAudioClip,
+                                            waveformSensitivity = state.waveformSensitivity,
+                                            onWaveformSensitivityChange = onWaveformSensitivityChange,
+                                            onDropFacialExpression = onDropFacialExpression,
+                                            onSetFacialShapeOverride = onSetFacialShapeOverride,
+                                            onClearFacialShapeOverrides = onClearFacialShapeOverrides,
+                                            onToggleCameraLayerEnabled = onToggleCameraLayerEnabled,
+                                            onToggleCameraLayerLocked = onToggleCameraLayerLocked,
+                                            onSelectCameraKeyframe = onSelectCameraKeyframe,
+                                            onStampCameraKeyframe = { onUpdateCamera { it } },
+                                            onOpenCameraStudio = { onOpenSheet(ActiveEditorSheet.CAMERA_CHROMA_STUDIO) },
+                                            isCameraKeyMode = state.isCameraKeyMode,
+                                            selectedCameraBoxId = state.selectedCameraBoxId,
+                                            onAddCameraBox = onAddCameraBox,
+                                            onSelectCameraBox = onSelectCameraBox,
+                                            onTrimOrMoveCameraBox = onTrimOrMoveCameraBox,
+                                            onDuplicateCameraBox = onDuplicateCameraBox,
+                                            onSplitCameraBox = onSplitCameraBox,
+                                            onDeleteCameraBox = onDeleteCameraBox,
+                                            onDeleteCameraBoxRipple = onDeleteCameraBoxRipple,
+                                            onTrimCameraBoxToPlayhead = onTrimCameraBoxToPlayhead,
+                                            onCycleCameraBoxEasing = onCycleCameraBoxEasing,
+                                            onSetTimelineZoom = onSetTimelineZoom,
+                                            onToggleClipHoldCut = onToggleClipHoldCut,
+                                            onSplitClip = onSplitClipById,
+                                            onDuplicateClip = onDuplicateClipById,
+                                            onTrimClipToPlayhead = onTrimClipToPlayhead,
+                                            onDeleteClip = onDeleteClipById,
+                                            onTrimOrMoveClip = onTrimOrMoveClip,
+                                            onMoveClipAcrossTracks = onMoveClipAcrossTracks,
+                                            isMultiSelectMode = state.isTimelineMultiSelectMode,
+                                            selectedClipIds = state.selectedTimelineClipIds,
+                                            onToggleMultiSelectMode = onToggleTimelineMultiSelectMode,
+                                            onToggleClipMultiSelect = onToggleTimelineClipMultiSelect,
+                                            onSelectAllClips = onSelectAllTimelineClips,
+                                            onDeleteSelectedClips = onDeleteSelectedTimelineClips,
+                                            landscapeExpandedExtras = LandscapeTimelineHeaderExtras(
+                                                onStepFrame = onStepFrame,
+                                                onOpenMotions = openLandscapeMotions,
+                                                onTogglePose = toggleLandscapePose,
+                                                isPoseActive = isBonePoseMode || state.isIkPosingMode,
+                                                onCollapseTimeline = { isLandscapeTimelineExpanded = false }
+                                            ),
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        LandscapeCollapsedMiniTimeline(
+                                            project = state.project,
+                                            currentFrame = state.currentFrame,
+                                            playbackFrameFlow = playbackFrameFlow,
+                                            selectedClipId = state.selectedClipId,
+                                            selectedLayerId = state.selectedLayerId,
+                                            isPoseActive = isBonePoseMode || state.isIkPosingMode,
+                                            onSeekFrame = onSeekFrame,
+                                            onOpenMotions = openLandscapeMotions,
+                                            onTogglePose = toggleLandscapePose,
+                                            onToggleKeyframe = onToggleKeyframe,
+                                            onExpandTimeline = { isLandscapeTimelineExpanded = true },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                } else {
+                    } else {
                     // Portrait Resizable Vertical Split: 0% Viewport Blocking (52% Half / 64% Compact when Dock open)
                     val (effectiveCanvasFrac, effectiveDockFrac) =
                         StudioWorkspaceLayoutMath.computePortraitSplitFractions(
