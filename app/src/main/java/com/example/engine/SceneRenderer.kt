@@ -400,15 +400,17 @@ class SceneRenderer(
         }
         val hasSceneBgBitmap = sceneBgBitmap != null && !sceneBgBitmap.isRecycled && sceneBgBitmap.width > 0 && sceneBgBitmap.height > 0
         val worldConfig = effectiveVfxConfig.worldConfig
-        val hasProceduralWorld = !isChromaActive && worldConfig.isActive
-        val bgPlan = if (hasSceneBgBitmap || hasProceduralWorld) {
+        val hasBiomeWorld = !isChromaActive && worldConfig.enabled && worldConfig.biome != World2DBiome.NONE
+        val hasCustomWorldLayers = !isChromaActive && worldConfig.customLayers.any { it.visible }
+        val hasProceduralWorld = hasBiomeWorld || hasCustomWorldLayers
+        val bgPlan = if (hasSceneBgBitmap || hasBiomeWorld) {
             prePlan.copy(shouldDrawEmptyStageGrid = false)
         } else {
             prePlan
         }
         val hasSceneProceduralBg = !isChromaActive && !bgPlan.bgLayerExplicitlyHidden && !hasSceneBgBitmap && normalizedSceneBgKey != null
 
-        if (hasProceduralWorld) {
+        if (hasBiomeWorld) {
             ProceduralWorld2DEngine.drawWorldBackdropLayers(
                 canvas = canvas,
                 width = w,
@@ -420,31 +422,46 @@ class SceneRenderer(
                 isDirectorStage = isDirectorStage,
                 totalFrames = scene.durationFrames
             )
-        } else if (hasSceneBgBitmap || hasSceneProceduralBg) {
-            val bgParallax = bgGrading.parallaxDepth
-            val bgSave = if (bgParallax != null && !effectiveCamera.isIdentity && !ParallaxCameraMath.isStagePlane(bgParallax)) {
-                val pCam = ParallaxCameraMath.computeLayerCamera(effectiveCamera, bgParallax)
-                val sc = canvas.save()
-                canvas.translate(effectiveCamera.x * w, effectiveCamera.y * h)
-                canvas.rotate(effectiveCamera.rotation)
-                val invZoom = 1f / effectiveCamera.zoom.coerceAtLeast(0.05f)
-                canvas.scale(invZoom, invZoom)
-                canvas.translate(-w * 0.5f, -h * 0.5f)
-                canvas.translate(w * 0.5f, h * 0.5f)
-                canvas.scale(pCam.zoom, pCam.zoom)
-                canvas.rotate(-pCam.rotation)
-                canvas.translate(-pCam.x * w, -pCam.y * h)
-                sc
-            } else -1
+        } else {
+            if (hasSceneBgBitmap || hasSceneProceduralBg) {
+                val bgParallax = bgGrading.parallaxDepth
+                val bgSave = if (bgParallax != null && !effectiveCamera.isIdentity && !ParallaxCameraMath.isStagePlane(bgParallax)) {
+                    val pCam = ParallaxCameraMath.computeLayerCamera(effectiveCamera, bgParallax)
+                    val sc = canvas.save()
+                    canvas.translate(effectiveCamera.x * w, effectiveCamera.y * h)
+                    canvas.rotate(effectiveCamera.rotation)
+                    val invZoom = 1f / effectiveCamera.zoom.coerceAtLeast(0.05f)
+                    canvas.scale(invZoom, invZoom)
+                    canvas.translate(-w * 0.5f, -h * 0.5f)
+                    canvas.translate(w * 0.5f, h * 0.5f)
+                    canvas.scale(pCam.zoom, pCam.zoom)
+                    canvas.rotate(-pCam.rotation)
+                    canvas.translate(-pCam.x * w, -pCam.y * h)
+                    sc
+                } else -1
 
-            if (hasSceneBgBitmap) {
-                drawBackgroundBitmapWithGrading(canvas, sceneBgBitmap, width, height, 255, bgGrading, scratch)
-            } else if (normalizedSceneBgKey != null) {
-                ProceduralBackgroundRenderer.drawToCanvas(canvas, w, h, normalizedSceneBgKey, 255, bgGrading, scratch.fillPaint, scratch.path)
+                if (hasSceneBgBitmap) {
+                    drawBackgroundBitmapWithGrading(canvas, sceneBgBitmap, width, height, 255, bgGrading, scratch)
+                } else if (normalizedSceneBgKey != null) {
+                    ProceduralBackgroundRenderer.drawToCanvas(canvas, w, h, normalizedSceneBgKey, 255, bgGrading, scratch.fillPaint, scratch.path)
+                }
+
+                if (bgSave >= 0) {
+                    canvas.restoreToCount(bgSave)
+                }
             }
-
-            if (bgSave >= 0) {
-                canvas.restoreToCount(bgSave)
+            if (hasCustomWorldLayers) {
+                ProceduralWorld2DEngine.drawWorldBackdropLayers(
+                    canvas = canvas,
+                    width = w,
+                    height = h,
+                    frame = frame,
+                    fps = fps,
+                    camera = effectiveCamera,
+                    config = worldConfig,
+                    isDirectorStage = isDirectorStage,
+                    totalFrames = scene.durationFrames
+                )
             }
         }
 

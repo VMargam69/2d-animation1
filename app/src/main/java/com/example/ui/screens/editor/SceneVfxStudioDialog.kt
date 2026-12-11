@@ -159,6 +159,14 @@ fun SceneVfxInlineDock(
                         onClick = { activeTab = 0 }
                     )
                     DockTabChip(
+                        title = "Packs",
+                        icon = Icons.Rounded.GridView,
+                        selected = activeTab == 5,
+                        accent = Color(0xFFF59E0B),
+                        testTag = "vfx_tab_packs",
+                        onClick = { activeTab = 5 }
+                    )
+                    DockTabChip(
                         title = "Animate",
                         icon = Icons.Rounded.Animation,
                         selected = activeTab == 1,
@@ -294,6 +302,17 @@ fun SceneVfxInlineDock(
                         onUpdateWorld = { transform ->
                             onUpdateVfx { cfg -> cfg.copy(worldConfig = transform(cfg.worldConfig)) }
                         }
+                    )
+                    5 -> WorldStoryPacksTab(
+                        vfxConfig = vfxConfig,
+                        activeDragTarget = activeDragTarget,
+                        onSelectDragTarget = onSelectDragTarget,
+                        onOpenLayerTuner = { layer ->
+                            selectedCustomLayerId = layer.id
+                            onSelectDragTarget(WorldDragTarget.CustomLayer(layer.id, layer.name))
+                            activeTab = 2
+                        },
+                        onUpdateVfx = onUpdateVfx
                     )
                     else -> VfxAndWeatherTab(
                         vfxConfig = vfxConfig,
